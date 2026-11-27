@@ -543,6 +543,27 @@ def obter_estado_config_z():
 # Um unico intertravamento protege criacao, troca de modo, testes e todos os pulsos.
 trava_gpio_z = threading.RLock()
 
+# A reserva da operacao (job/manual) ja impede outra acao pela interface.
+# Este sinal tambem protege a fronteira serial contra comandos de linha
+# durante os pulsos, sem bloquear Abortar e bytes de tempo real.
+z_em_execucao = threading.Event()
+
+from contextlib import contextmanager
+
+@contextmanager
+def reservar_pulsos_z():
+    """Publica a fase Z sob a mesma trava usada pelo envio de linhas GRBL."""
+    grbl = globals().get("_grbl_global")
+    if grbl is None:
+        z_em_execucao.set()
+    else:
+        with grbl.lock:
+            z_em_execucao.set()
+    try:
+        yield
+    finally:
+        z_em_execucao.clear()
+
 
 def obter_modo_z_efetivo():
     """Estados exclusivos derivados da conexao efetiva; nunca de lista de objetos GPIO."""
@@ -643,7 +664,7 @@ def habilitar_z_fisico():
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
         if abortar_job_evento.is_set() or _job_abortar:
             return False, "Operacao abortada: Z fisico nao habilitado."
-        status, leitura = consultar_status_para_z(grbl)
+        status, leitura = obter_status_xy_para_z(grbl)
         if not status:
             return False, "Z nao habilitado: GRBL sem resposta completa ao '?'; ausencia de Pn em status valido e normal."
         if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
@@ -677,13 +698,28 @@ def consultar_status_para_z(grbl):
             if not _job_em_execucao and _tipo_operacao in (None, "manual"):
                 status = grbl._status_parado_nolock()
             else:
-                # Antes de cada pulso, XY ja deve estar parado. Aguarda a
-                # telemetria nova sem iniciar sondagem modal no job.
+                # Se a leitura anterior expirou, atualiza com XY parado,
+                # sem iniciar sondagem modal no job.
                 status = grbl._ler_status_nolock(
                     timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         else:
             status = grbl._ler_status_nolock(timeout=0.7, prazo_apos_envio=True)
         return status, grbl.capturar_posicao()
+
+
+def obter_status_xy_para_z(grbl):
+    """Reutiliza a publicacao Idle ja confirmada, se ainda valida.
+    So consulta USB quando a leitura nao permite confirmar a posicao.
+    A reserva exclusiva impede outro movimento durante a fase Z.
+    """
+    with grbl.lock:
+        leitura = grbl.capturar_posicao()
+        if (leitura.estado == "IDLE"
+                and not grbl._status_pendente
+                and grbl._comando_pendente is None
+                and grbl.posicao_trabalho_confirmada(leitura)):
+            return leitura.ultimo_status_raw, leitura
+    return consultar_status_para_z(grbl)
 
 
 def validar_conexao_fisica_z(alvo_xy=None):
@@ -699,7 +735,7 @@ def validar_conexao_fisica_z(alvo_xy=None):
     grbl = globals()["_grbl_global"]
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
-    status, leitura = consultar_status_para_z(grbl)
+    status, leitura = obter_status_xy_para_z(grbl)
     if not status:
         return False, "Z bloqueado: GRBL sem resposta completa ao '?'; nao e necessario existir campo Pn."
     if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
@@ -745,7 +781,7 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
         return False, info
 
     t_inicio = time.perf_counter()
-    with trava_gpio_z:
+    with trava_gpio_z, reservar_pulsos_z():
         permitido, motivo = validar_conexao_fisica_z(alvo_xy)
         if not permitido:
             info["erro"] = motivo
@@ -785,7 +821,8 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
             for i in range(num_batidas):
                 if not aguardar_liberacao_z():
                     break
-                # Reavaliar autorizacao imediatamente ANTES de cada pulso fisico.
+                # Reavalia estado local antes de cada pulso. A consulta USB
+                # so ocorre se a posicao ja confirmada deixou de ser valida.
                 pronto, motivo = validar_conexao_fisica_z(alvo_xy)
                 if not pronto:
                     info["erro"] = motivo
@@ -793,7 +830,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set():
                     break
                 if _job_pausado:
-                    # Nao perder pulsos: aguardar retomada e obter status novo.
+                    # Nao perder pulsos: aguardar retomada e revalidar.
                     while _job_pausado:
                         if not aguardar_liberacao_z():
                             break
@@ -865,7 +902,7 @@ def testar_reles_um_a_um(tempo_ligado_s=0.5):
     if not (0.01 <= float(tempo_ligado_s) <= 2.0):
         registrar_log("Teste Z rejeitado: tempo fora de 0.01..2.0s.", "erro")
         return False
-    with trava_gpio_z:
+    with trava_gpio_z, reservar_pulsos_z():
         permitido, erro = validar_conexao_fisica_z()
         if not permitido:
             registrar_log(f"Teste sequencial Z bloqueado: {erro}", "erro")
@@ -2484,6 +2521,8 @@ class ControladorGRBL:
 
         linhas_resposta = []
         with self.lock:
+            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$", "$G", "$#", "$I", "$N"):
+                return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
             if not self._serial_sincronizada:
@@ -2513,6 +2552,9 @@ class ControladorGRBL:
                             n = self.ser.write(dados)
                             if n is not None and n != len(dados):
                                 raise OSError("Escrita serial parcial")
+                            if (cmd_limpo.upper().startswith("$J=")
+                                    or re.search(r"\bG0?[01](?![\d.])", cmd_limpo.upper())):
+                                self._invalidar_leitura_posicao()
                             break
                     abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout
