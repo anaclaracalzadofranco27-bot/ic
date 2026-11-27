@@ -593,7 +593,7 @@ def obter_estado_modo_z():
         "simulado": modo == "simulacao",
         "mensagem": {
             "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
-            "teste_xy": "Teste fisico XY: relés Z bloqueados.",
+            "teste_xy": "Plotagem somente XY; testes manuais Z por comando explicito.",
             "completo": "Z fisico habilitado: operar somente apos Home XY.",
             "desconectado": "GRBL desconectado; Z fisico bloqueado.",
             "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
@@ -760,6 +760,27 @@ def validar_conexao_fisica_z(alvo_xy=None):
     return True, ""
 
 
+@contextmanager
+def preparar_teste_manual_z(alvo_xy=None):
+    """O clique de teste e a autorizacao explicita, sem etapa de armar.
+    Somente testes manuais podem preparar os GPIOs temporariamente.
+    O modo de plotagem nao muda ao terminar; simulacao nunca arma GPIO.
+    """
+    temporario = False
+    try:
+        if (alvo_xy is None and not _job_em_execucao
+                and obter_modo_z_efetivo() == "teste_xy"):
+            ok, motivo = habilitar_z_fisico()
+            if not ok:
+                yield False, motivo
+                return
+            temporario = True
+        yield True, ""
+    finally:
+        if temporario:
+            bloquear_z_fisico("Teste manual Z encerrado; modo de plotagem XY preservado.")
+
+
 def aguardar_liberacao_z():
     """Intertravamento de Z: pausa nao permite iniciar o proximo pulso."""
     while _job_pausado and not _job_abortar and not abortar_job_evento.is_set() and sistema_ativo.is_set():
@@ -785,7 +806,10 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
         return False, info
 
     t_inicio = time.perf_counter()
-    with trava_gpio_z, reservar_pulsos_z():
+    with trava_gpio_z, reservar_pulsos_z(), preparar_teste_manual_z(alvo_xy) as (ok_teste, erro_teste):
+        if not ok_teste:
+            info["erro"] = erro_teste
+            return False, info
         permitido, motivo = validar_conexao_fisica_z(alvo_xy)
         if not permitido:
             info["erro"] = motivo
@@ -906,7 +930,10 @@ def testar_reles_um_a_um(tempo_ligado_s=0.5):
     if not (0.01 <= float(tempo_ligado_s) <= 2.0):
         registrar_log("Teste Z rejeitado: tempo fora de 0.01..2.0s.", "erro")
         return False
-    with trava_gpio_z, reservar_pulsos_z():
+    with trava_gpio_z, reservar_pulsos_z(), preparar_teste_manual_z() as (ok_teste, erro_teste):
+        if not ok_teste:
+            registrar_log(f"Teste sequencial Z bloqueado: {erro_teste}", "erro")
+            return False
         permitido, erro = validar_conexao_fisica_z()
         if not permitido:
             registrar_log(f"Teste sequencial Z bloqueado: {erro}", "erro")
@@ -5048,13 +5075,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div style="border:1px solid rgba(148,163,184,.3);padding:8px;border-radius:6px;margin:5px 0 9px;">
         <div style="display:flex;gap:7px;margin-top:7px;flex-wrap:wrap;">
-          <button class="btn btn-sky" onclick="alterarModoZ(false)">Somente XY (bloquear Z)</button>
-          <button class="btn btn-amber" onclick="alterarModoZ(true)">Habilitar Z físico</button>
+          <button class="btn btn-sky" onclick="alterarModoZ(false)">Plotagem somente XY</button>
+          <button class="btn btn-amber" onclick="alterarModoZ(true)">Plotagem com Z</button>
         </div>
         <div style="font-size:10px;color:var(--muted);margin-top:6px;">
-          Simulacao GRBL: Z sempre virtual. Teste fisico XY: Z desativado.
-          Z físico: o botão habilita os relés em repouso; os pulsos exigem comando próprio.
-          Mantenha a área livre e a parada de emergência acessível.
+          Os botões acima definem o modo da plotagem.
+          Para testar Z, clique diretamente em um GPIO abaixo: na CNC real, o clique aciona o teste físico.
+          Posicione o cabeçote em condição segura, com área livre; na simulação, não há acionamento real.
         </div>
       </div>
       <div class="gpio-grid">
@@ -5826,7 +5853,7 @@ async function atualizarStatus() {
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
-        teste_xy: 'Teste fisico XY — Z bloqueado',
+        teste_xy: 'Plotagem somente XY — teste manual Z disponível',
         completo: 'Operacao fisica completa — Z habilitado',
         desconectado: 'GRBL desconectado — Z bloqueado',
         inconsistente: 'Falha de modo — Z bloqueado'
