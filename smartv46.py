@@ -4375,13 +4375,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </select>
       </div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border:1px solid rgba(148,163,184,.32);border-radius:6px;margin-bottom:6px;">
-      <strong style="font-size:11px;">Fonte da próxima plotagem:</strong>
-      <button id="bot-fonte-matriz" class="btn btn-sky" onclick="selecionarFonteJob('matriz')">Matriz 100 × 100</button>
-      <button id="bot-fonte-gcode" class="btn" onclick="selecionarFonteJob('gcode')">G-code importado</button>
-      <span id="fonte-job-info" style="font-size:11px;flex:1;min-width:150px;" title="O G-code importado fica salvo na memoria ate ser removido ou o servidor reiniciar.">Matriz selecionada</span>
-      <button id="bot-remover-gcode" class="btn btn-rose" onclick="removerGcodeSelecionado()">Remover G-code</button>
-    </div>
+    <div id="trabalho-atual" role="status" style="font-size:11px;color:#cbd5e1;margin:4px 2px 8px;overflow-wrap:anywhere;">Nenhum trabalho carregado</div>
 
     <div class="viz-split">
       <div class="canvas-card">
@@ -4465,6 +4459,7 @@ let configCoord = { origem_x_na_direita: true, sinal_eixo_x: 1.0, inverter_jog_x
 let fonteJobAtiva = 'matriz';
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
+let descricaoTrabalho = null;
 
 function abrirModal(id) {
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
@@ -4693,7 +4688,8 @@ async function salvarConfigCabecote() {
 
 async function iniciarJob() {
   if (revisaoProjeto === null) { alert('Atualize o estado antes de iniciar uma plotagem.'); return; }
-  const descricao = fonteJobAtiva === 'gcode' ? (nomeGcodeCarregado || 'G-code importado') : 'matriz 100 × 100';
+  if (!descricaoTrabalho) { alert('Carregue uma imagem ou um G-code antes de iniciar.'); return; }
+  const descricao = descricaoTrabalho;
   if (!confirm('Iniciar plotagem usando: ' + descricao + '?\nA fonte e os parametros serao congelados ate o fim do job.')) return;
   const resposta = await apiPost('iniciar_job', {
     fonte_esperada: fonteJobAtiva, revisao_esperada: revisaoProjeto
@@ -4705,21 +4701,8 @@ async function iniciarJob() {
   atualizarStatus();
 }
 
-async function selecionarFonteJob(fonte) {
-  const resposta = await apiPost('selecionar_fonte_job', { fonte });
-  if (!resposta.ok) { alert(resposta.erro || 'Fonte nao selecionada.'); return; }
-  await carregarEstadoInicial();
-}
-
-async function removerGcodeSelecionado() {
-  // Remove somente o arquivo importado em memoria, sem movimentar motores.
-  const resposta = await apiPost('remover_gcode_importado', { confirmado: true });
-  if (!resposta.ok) { alert(resposta.erro || 'Nao foi possivel remover o G-code.'); return; }
-  await carregarEstadoInicial();
-}
-
 async function alterarPreferenciaGcode() {
-  if (!nomeGcodeCarregado) return; // antes de importar: a caixa escolhe a preferencia do novo arquivo
+  if (fonteJobAtiva !== 'gcode' || !nomeGcodeCarregado) return; // preferencia para o proximo arquivo
   const escolha = !!document.getElementById('usar-parametros-gcode').checked;
   const resposta = await apiPost('definir_parametros_gcode', { usar_parametros_arquivo: escolha });
   if (!resposta.ok) alert(resposta.erro || 'Preferencia de parametros nao alterada.');
@@ -4739,6 +4722,7 @@ async function acaoReset(subcmd) {
 
 async function reprocessarProfundidade() {
   const modo = document.getElementById('sel-profundidade').value;
+  if (fonteJobAtiva === 'gcode') return; // apenas escolhe o modo da proxima imagem IA
   const resp = await apiPost('mudar_profundidade', { modo });
   if (!resp.ok) { alert(resp.erro || 'Nao foi possivel reprocessar.'); return; }
   await carregarEstadoInicial();
@@ -4772,7 +4756,7 @@ async function enviarImagemIA(input, processamento = 'ia') {
   const reader = new FileReader();
   reader.onload = async function(e) {
     const modo = document.getElementById('sel-profundidade').value;
-    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, processamento });
+    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, processamento, nome: arquivo.name });
     if (!resp.ok) { alert(resp.erro || 'Falha ao carregar imagem.'); return; }
     await carregarEstadoInicial();
   };
@@ -4943,14 +4927,10 @@ async function carregarEstadoInicial() {
     fonteJobAtiva = f.fonte_ativa;
     revisaoProjeto = f.revisao;
     nomeGcodeCarregado = f.nome_gcode;
-    const nome = f.nome_gcode || '(nenhum arquivo importado)';
-    document.getElementById('fonte-job-info').textContent = fonteJobAtiva === 'gcode'
-      ? 'Selecionado: ' + nome + ' · Z: ' + (f.usar_parametros_arquivo ? 'arquivo' : 'painel')
-      : 'Selecionado: matriz física · G-code guardado: ' + nome;
-    document.getElementById('bot-fonte-gcode').disabled = !f.gcode_importado;
-    document.getElementById('bot-remover-gcode').disabled = !f.gcode_importado;
-    document.getElementById('bot-fonte-matriz').style.opacity = fonteJobAtiva === 'matriz' ? '1' : '.6';
-    document.getElementById('bot-fonte-gcode').style.opacity = fonteJobAtiva === 'gcode' ? '1' : '.6';
+    descricaoTrabalho = f.trabalho_atual || null;
+    document.getElementById('trabalho-atual').textContent = descricaoTrabalho
+      ? 'Trabalho atual: ' + descricaoTrabalho
+      : 'Nenhum trabalho carregado';
   }
   if (d.coord) {
     configCoord = d.coord;
@@ -4993,8 +4973,8 @@ async function carregarEstadoInicial() {
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
   const seletorProf = document.getElementById('sel-profundidade');
-  seletorProf.disabled = cinzaDireto;
-  seletorProf.title = cinzaDireto ? 'Tons de cinza diretos: niveis fixos, sem IA. Carregue uma imagem IA para usar estes modos.' : 'Modo de profundidade da imagem IA.';
+  seletorProf.disabled = cinzaDireto && fonteJobAtiva !== 'gcode';
+  seletorProf.title = fonteJobAtiva === 'gcode' ? 'Modo para a proxima imagem IA; nao altera o G-code.' : (cinzaDireto ? 'Tons de cinza diretos: niveis fixos, sem IA. Carregue uma imagem IA para usar estes modos.' : 'Modo de profundidade da imagem IA.');
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
   const info = document.getElementById('preview-gcode-info');
@@ -5020,7 +5000,7 @@ async function carregarEstadoInicial() {
   document.getElementById('badge-qtd-pinos').textContent = previaGcode
     ? String(previaGcode.pinos_ativos) + ' pinos no G-code'
     : String(d.pinos_ativos || 0) + ' pinos';
-  if (d.gcode_importado) document.getElementById('usar-parametros-gcode').checked = !!d.usar_parametros_arquivo;
+  if (fonteJobAtiva === 'gcode' && d.gcode_importado) document.getElementById('usar-parametros-gcode').checked = !!d.usar_parametros_arquivo;
   desenharMatriz();
 }
 
@@ -5149,12 +5129,21 @@ class RepositorioProjetoStudio:
         self.lock = lock
         self._fonte = "matriz"
         self._revisao = 0
+        self._nome_matriz = None
         self.importacao = estado_importacao_gcode
 
     def resumo(self):
         with self.lock:
             importado = self.importacao["programa"] is not None
+            trabalho = None
+            if self._fonte == "gcode" and importado:
+                trabalho = "G-code — " + (self.importacao.get("nome") or "arquivo.gcode")
+            elif self._fonte == "matriz" and _modo_operacao_atual not in ("Aguardando imagem", "Matriz vazia"):
+                trabalho = _modo_operacao_atual
+                if self._nome_matriz:
+                    trabalho += " — " + self._nome_matriz
             return {
+                "trabalho_atual": trabalho,
                 "fonte_ativa": self._fonte,
                 "revisao": self._revisao,
                 "gcode_importado": importado,
@@ -5168,48 +5157,30 @@ class RepositorioProjetoStudio:
         with self.lock:
             return self._fonte
 
-    def selecionar(self, fonte):
-        if fonte not in ("matriz", "gcode"):
-            raise ValueError("Fonte deve ser matriz ou gcode.")
-        with self.lock:
-            if fonte == "gcode" and self.importacao["programa"] is None:
-                raise ValueError("Nenhum G-code importado selecionavel.")
-            if fonte == "matriz" and _matriz_atual is None:
-                raise ValueError("Nenhuma matriz disponivel.")
-            if fonte != self._fonte:
-                self._fonte = fonte
-                self._revisao += 1
-            return self.resumo()
-
-    def remover_importacao(self):
-        with self.lock:
-            self.importacao.update({
-                "linhas": None, "programa": None, "nome": None,
-                "usar_parametros_arquivo": False,
-            })
-            self._fonte = "matriz"
-            self._revisao += 1
-            return self.resumo()
-
-    def publicar_matriz(self, nova_matriz, modo_operacao, selecionar_matriz):
+    def publicar_matriz(self, nova_matriz, modo_operacao, selecionar_matriz, nome_imagem=None):
         global _matriz_atual, _matriz_bruta, _modo_operacao_atual
         global _gcode_atual, _trajetoria_atual
         nova = np.array(nova_matriz, dtype=np.uint8, copy=True)
         if nova.ndim != 2 or any(not 1 <= d <= 100 for d in nova.shape):
             raise ValueError("Imagem processada deve ter ate 100x100 pixels, sem deformar proporcao.")
         with self.lock:
-            _matriz_bruta = nova
-            _modo_operacao_atual = modo_operacao or _modo_operacao_atual
+            modo_novo = modo_operacao or _modo_operacao_atual
             matriz_efetiva = aplicar_janela_na_matriz(nova)
-            # O resultado e publicado somente se toda a compilacao concluir.
+            # Publicar somente apos compilacao bem-sucedida.
             linhas, trajetoria, _ = compilar_matriz_para_estudio(
-                matriz_efetiva, _modo_operacao_atual
+                matriz_efetiva, modo_novo
             )
+            _matriz_bruta = nova
+            _modo_operacao_atual = modo_novo
             _matriz_atual = matriz_efetiva
             _gcode_atual = list(linhas)
             _trajetoria_atual = list(trajetoria)
             if selecionar_matriz:
                 self._fonte = "matriz"
+                self._nome_matriz = str(nome_imagem or "")[:120] or None
+                self.importacao.update({"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False})
+            elif modo_novo in ("Aguardando imagem", "Matriz vazia"):
+                self._nome_matriz = None
             self._revisao += 1
 
     def importar(self, conteudo, nome, usar_parametros_arquivo=False):
@@ -5231,7 +5202,7 @@ class RepositorioProjetoStudio:
         if not isinstance(valor, bool):
             raise ValueError("A preferencia deve ser um booleano.")
         with self.lock:
-            if self.importacao["programa"] is None:
+            if self._fonte != "gcode" or self.importacao["programa"] is None:
                 raise ValueError("Importe um G-code antes de definir seus parametros.")
             if self.importacao["usar_parametros_arquivo"] != valor:
                 self.importacao["usar_parametros_arquivo"] = valor
@@ -5301,21 +5272,13 @@ def obter_estado_fontes_job():
     return _repositorio_projeto.resumo()
 
 
-def selecionar_fonte_job(fonte):
-    return _repositorio_projeto.selecionar(fonte)
-
-
-def remover_gcode_importado():
-    return _repositorio_projeto.remover_importacao()
-
-
-def atualizar_matriz_global(nova_matriz, modo_operacao=None, descartar_importacao=False):
-    """descartar_importacao e um alias historico de selecionar_matriz."""
+def atualizar_matriz_global(nova_matriz, modo_operacao=None, descartar_importacao=False, nome_imagem=None):
+    """Uma nova imagem seleciona a matriz e substitui o G-code anterior."""
     # Recompilar a matriz publicada (ex.: apos mudar calibracao/janela) deve partir
     # da imagem BRUTA; reaplicar 'encaixar' sobre a ja encaixada a encolheria de novo.
     if _matriz_atual is not None and nova_matriz is _matriz_atual and _matriz_bruta is not None:
         nova_matriz = _matriz_bruta
-    return _repositorio_projeto.publicar_matriz(nova_matriz, modo_operacao, descartar_importacao)
+    return _repositorio_projeto.publicar_matriz(nova_matriz, modo_operacao, descartar_importacao, nome_imagem)
 
 
 def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
@@ -5586,19 +5549,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True, "blocos": estado["blocos_gcode"], "fontes_job": estado})
             return
 
-        if acao == "selecionar_fonte_job":
-            estado = selecionar_fonte_job(dados.get("fonte"))
-            self._enviar_json({"ok": True, "fontes_job": estado})
-            return
-
-        if acao == "remover_gcode_importado":
-            if dados.get("confirmado") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirmacao explicita necessaria para remover o G-code."}, 400)
-                return
-            estado = remover_gcode_importado()
-            self._enviar_json({"ok": True, "fontes_job": estado})
-            return
-
         if acao == "definir_parametros_gcode":
             estado = definir_preferencia_parametros_gcode(dados.get("usar_parametros_arquivo"))
             self._enviar_json({"ok": True, "fontes_job": estado})
@@ -5821,6 +5771,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if not _grbl_global.home_xy_referenciado:
                 raise ValueError("Execute Home antes do teste XY.")
             with _estado_projeto_lock:
+                if _repositorio_projeto.fonte_ativa() != "matriz":
+                    raise ValueError("Teste XY de matriz indisponivel com G-code ativo. Importe uma imagem para testar a matriz.")
                 if _matriz_atual is None or not np.any(_matriz_atual): raise ValueError("Importe imagem primeiro.")
                 linhas,_,_=compilar_matriz_para_estudio(_matriz_atual)
                 prog=[b for b in analisar_gcode_hibrido("\n".join(linhas)) if b["tipo"]!="z"]
@@ -5882,6 +5834,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "mudar_profundidade":
+            if _repositorio_projeto.fonte_ativa() == "gcode":
+                self._enviar_json({"ok": False, "erro": "G-code ativo: profundidade nao altera este trabalho."}, 409)
+                return
             if _modo_operacao_atual == "Imagem em tons de cinza (sem IA)":
                 self._enviar_json({"ok": False, "erro": "Imagem sem IA usa niveis fixos de cinza. Carregue uma imagem IA para mudar a profundidade."}, 409)
                 return
@@ -5919,14 +5874,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 pil_img = arquivo.convert("RGBA" if processamento == "cinza" else "RGB")
             if processamento == "cinza":
                 nova, _ = processar_imagem_cinza_para_matriz(pil_img)
-                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True)
+                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True, nome_imagem=dados.get("nome"))
                 _imagem_origem = None
             else:
                 modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
                 if modo not in ("distancia", "luminancia", "binario"):
                     raise ValueError("Modo de profundidade invalido.")
                 nova, _ = processar_imagem_para_matriz(pil_img, modo_profundidade=modo)
-                atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True)
+                atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True, nome_imagem=dados.get("nome"))
                 _imagem_origem = pil_img.copy()
                 MODO_PROFUNDIDADE = modo
             self._enviar_json({"ok": True})

@@ -28,12 +28,21 @@ class RepositorioProjetoStudio:
         self.lock = lock
         self._fonte = "matriz"
         self._revisao = 0
+        self._nome_matriz = None
         self.importacao = estado_importacao_gcode
 
     def resumo(self):
         with self.lock:
             importado = self.importacao["programa"] is not None
+            trabalho = None
+            if self._fonte == "gcode" and importado:
+                trabalho = "G-code — " + (self.importacao.get("nome") or "arquivo.gcode")
+            elif self._fonte == "matriz" and _modo_operacao_atual not in ("Aguardando imagem", "Matriz vazia"):
+                trabalho = _modo_operacao_atual
+                if self._nome_matriz:
+                    trabalho += " — " + self._nome_matriz
             return {
+                "trabalho_atual": trabalho,
                 "fonte_ativa": self._fonte,
                 "revisao": self._revisao,
                 "gcode_importado": importado,
@@ -47,48 +56,30 @@ class RepositorioProjetoStudio:
         with self.lock:
             return self._fonte
 
-    def selecionar(self, fonte):
-        if fonte not in ("matriz", "gcode"):
-            raise ValueError("Fonte deve ser matriz ou gcode.")
-        with self.lock:
-            if fonte == "gcode" and self.importacao["programa"] is None:
-                raise ValueError("Nenhum G-code importado selecionavel.")
-            if fonte == "matriz" and _matriz_atual is None:
-                raise ValueError("Nenhuma matriz disponivel.")
-            if fonte != self._fonte:
-                self._fonte = fonte
-                self._revisao += 1
-            return self.resumo()
-
-    def remover_importacao(self):
-        with self.lock:
-            self.importacao.update({
-                "linhas": None, "programa": None, "nome": None,
-                "usar_parametros_arquivo": False,
-            })
-            self._fonte = "matriz"
-            self._revisao += 1
-            return self.resumo()
-
-    def publicar_matriz(self, nova_matriz, modo_operacao, selecionar_matriz):
+    def publicar_matriz(self, nova_matriz, modo_operacao, selecionar_matriz, nome_imagem=None):
         global _matriz_atual, _matriz_bruta, _modo_operacao_atual
         global _gcode_atual, _trajetoria_atual
         nova = np.array(nova_matriz, dtype=np.uint8, copy=True)
         if nova.ndim != 2 or any(not 1 <= d <= 100 for d in nova.shape):
             raise ValueError("Imagem processada deve ter ate 100x100 pixels, sem deformar proporcao.")
         with self.lock:
-            _matriz_bruta = nova
-            _modo_operacao_atual = modo_operacao or _modo_operacao_atual
+            modo_novo = modo_operacao or _modo_operacao_atual
             matriz_efetiva = aplicar_janela_na_matriz(nova)
-            # O resultado e publicado somente se toda a compilacao concluir.
+            # Publicar somente apos compilacao bem-sucedida.
             linhas, trajetoria, _ = compilar_matriz_para_estudio(
-                matriz_efetiva, _modo_operacao_atual
+                matriz_efetiva, modo_novo
             )
+            _matriz_bruta = nova
+            _modo_operacao_atual = modo_novo
             _matriz_atual = matriz_efetiva
             _gcode_atual = list(linhas)
             _trajetoria_atual = list(trajetoria)
             if selecionar_matriz:
                 self._fonte = "matriz"
+                self._nome_matriz = str(nome_imagem or "")[:120] or None
+                self.importacao.update({"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False})
+            elif modo_novo in ("Aguardando imagem", "Matriz vazia"):
+                self._nome_matriz = None
             self._revisao += 1
 
     def importar(self, conteudo, nome, usar_parametros_arquivo=False):
@@ -110,7 +101,7 @@ class RepositorioProjetoStudio:
         if not isinstance(valor, bool):
             raise ValueError("A preferencia deve ser um booleano.")
         with self.lock:
-            if self.importacao["programa"] is None:
+            if self._fonte != "gcode" or self.importacao["programa"] is None:
                 raise ValueError("Importe um G-code antes de definir seus parametros.")
             if self.importacao["usar_parametros_arquivo"] != valor:
                 self.importacao["usar_parametros_arquivo"] = valor
@@ -180,21 +171,13 @@ def obter_estado_fontes_job():
     return _repositorio_projeto.resumo()
 
 
-def selecionar_fonte_job(fonte):
-    return _repositorio_projeto.selecionar(fonte)
-
-
-def remover_gcode_importado():
-    return _repositorio_projeto.remover_importacao()
-
-
-def atualizar_matriz_global(nova_matriz, modo_operacao=None, descartar_importacao=False):
-    """descartar_importacao e um alias historico de selecionar_matriz."""
+def atualizar_matriz_global(nova_matriz, modo_operacao=None, descartar_importacao=False, nome_imagem=None):
+    """Uma nova imagem seleciona a matriz e substitui o G-code anterior."""
     # Recompilar a matriz publicada (ex.: apos mudar calibracao/janela) deve partir
     # da imagem BRUTA; reaplicar 'encaixar' sobre a ja encaixada a encolheria de novo.
     if _matriz_atual is not None and nova_matriz is _matriz_atual and _matriz_bruta is not None:
         nova_matriz = _matriz_bruta
-    return _repositorio_projeto.publicar_matriz(nova_matriz, modo_operacao, descartar_importacao)
+    return _repositorio_projeto.publicar_matriz(nova_matriz, modo_operacao, descartar_importacao, nome_imagem)
 
 
 def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):

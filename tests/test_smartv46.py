@@ -70,5 +70,31 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual((linhas, pontos), ([], []))
         self.assertIn('inp-file-cinza', m.HTML_CONCEITUAL)
 
+    def test_ultima_importacao_selecionada(self):
+        import threading
+        import copy
+        with patch.object(m, 'estado_importacao_gcode', {"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False}), patch.object(m, '_matriz_atual', None), patch.object(m, '_matriz_bruta', None), patch.object(m, '_modo_operacao_atual', "Aguardando imagem"), patch.object(m, '_gcode_atual', []), patch.object(m, '_trajetoria_atual', []), patch.object(m, 'ESTADO_ESTUDIO', copy.deepcopy(m.ESTADO_ESTUDIO)):
+            repo = m.RepositorioProjetoStudio(threading.RLock())
+            self.assertIsNone(repo.resumo()['trabalho_atual'])
+            repo.publicar_matriz(np.ones((3, 3), dtype=np.uint8), "Imagem IA (ONNX)", True, "foto.png")
+            self.assertEqual(repo.fonte_ativa(), 'matriz')
+            self.assertIn('foto.png', repo.resumo()['trabalho_atual'])
+            repo.importar("G21\nG90\nG54\nG1 X-130.6 Y50.7\nZ3", "teste.gcode")
+            self.assertEqual(repo.fonte_ativa(), 'gcode')
+            self.assertIn('teste.gcode', repo.resumo()['trabalho_atual'])
+            antes = repo.resumo()
+            with self.assertRaises(ValueError):
+                repo.importar("G91", "invalido.gcode")
+            self.assertEqual(repo.resumo(), antes)
+            repo.publicar_matriz(np.ones((3, 3), dtype=np.uint8), "Imagem em tons de cinza (sem IA)", True, "relevo.png")
+            self.assertEqual(repo.fonte_ativa(), 'matriz')
+            self.assertIn('relevo.png', repo.resumo()['trabalho_atual'])
+            self.assertFalse(repo.resumo()['gcode_importado'])
+            repo.publicar_matriz(np.ones((3, 3), dtype=np.uint8), None, False)
+            self.assertIn('relevo.png', repo.resumo()['trabalho_atual'])
+        self.assertIn('id="trabalho-atual"', m.HTML_CONCEITUAL)
+        for antigo in ('Fonte da próxima plotagem', 'bot-fonte-matriz', 'bot-fonte-gcode', 'bot-remover-gcode', 'selecionarFonteJob'):
+            self.assertNotIn(antigo, m.HTML_CONCEITUAL)
+
 if __name__ == '__main__':
     unittest.main()
