@@ -32,6 +32,12 @@ python -m unittest discover -s tests -v
 
 O gerador concatena os 11 fragmentos em ordem explicita (o executor vem apos a trajetoria) e valida a sintaxe. O resultado e um script autocontido, preservando o namespace compartilhado e o comportamento do arquivo V46 enviado. Nao sao modulos Python independentes. Nao edite diretamente o arquivo gerado. O nome smartv42.py continua disponivel como copia identica para chamadas antigas; ambos executam a V46.
 
+## Atualizacao automatica pelo ChatGPT ou Codex
+
+Ao solicitar uma alteracao no projeto com o GitHub conectado, o assistente pode editar e publicar os fragmentos em smartv46_src/ diretamente na main. O bot GitHub Actions inicia automaticamente a cada push na main, reconstrui smartv46.py e smartv42.py, valida a sintaxe e executa os testes sem hardware. Se houver mudancas nos arquivos finais e todos os testes passarem, publica um commit automatico. Nao e necessario executar o gerador manualmente.
+
+Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot. Caso uma verificacao falhe, o bot nao publica os arquivos gerados. Consulte a aba [Actions](https://github.com/anaclaracalzadofranco27-bot/ic/actions) para acompanhar o resultado; a execucao manual do workflow na main tambem permite resincronizar. Uma atualizacao no GitHub nao instala automaticamente o codigo na Raspberry Pi.
+
 ## Coordenadas e protecoes
 
 X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.
