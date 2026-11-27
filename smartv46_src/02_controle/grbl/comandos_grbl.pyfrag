@@ -169,7 +169,7 @@
 
         linhas_resposta = []
         with self.lock:
-            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$", "$G", "$#", "$I", "$N"):
+            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N"):
                 return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
@@ -185,7 +185,7 @@
                         or self._comando_pendente is not None or operacao_cancelada()):
                     return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
             if self._status_pendente:
-                consulta = cmd_limpo.upper() in ("$", "$G", "$#", "$I", "$N", "$X")
+                consulta = cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X")
                 status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
@@ -240,7 +240,7 @@
                             self._comando_pendente = None
                             enviado = False
                             if linha == "ok":
-                                if cmd_limpo == "$":
+                                if cmd_limpo == "$$":
                                     self.config_eeprom = cfg_nova
                                 if ajuste_xy:
                                     self.config_eeprom["$" + ajuste_xy[1]] = ajuste_xy[2]

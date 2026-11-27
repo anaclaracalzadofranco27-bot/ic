@@ -139,7 +139,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
             registrar_terminal("SYS", msg, "ok")
             return {"ok": True, "resposta": msg}
         return {"ok": False, "resposta": resp}
-    if up not in ("$","$#","$G","$I","$N","$X","G21","G90","G54"):
+    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
