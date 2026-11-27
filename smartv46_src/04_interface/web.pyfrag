@@ -598,7 +598,7 @@ let estadoMatriz = [];
 let previaGcode = null;
 let sondaY2AnteriorAtiva = false;
 let modoVista3D = false;
-let posCabecote = { x_mm: 0, y_mm: 0, x_idx: 99, y_idx: 0, nivel_z: 0 };
+let posCabecote = { valido: false, x_mm: null, y_mm: null, x_idx: null, y_idx: null, nivel_z: 0 };
 let configCoord = { origem_x_na_direita: true, sinal_eixo_x: 1.0, inverter_jog_x: false };
 let fonteJobAtiva = 'matriz';
 let revisaoProjeto = null;
@@ -1058,13 +1058,26 @@ function desenharMatriz() {
       ctx.fillText(`${infDir[0]}(${infDir[1][0]}, ${infDir[1][1]})`, W - pad - 92, H - 8);
     }
 
-    const cx = pad + (posCabecote.x_idx + 0.5) * cellW;
-    const cy = pad + (posCabecote.y_idx + 0.5) * cellH;
-    ctx.strokeStyle = '#f43f5e';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 7, 0, Math.PI * 2);
-    ctx.stroke();
+    // A origem de trabalho nao e necessariamente um centro de pino.
+    const [gx, gy] = configCoord.grade_top_left || [-297, 297];
+    const passo = configCoord.passo_nominal_mm || 3;
+    const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
+    const [hx,hy] = projetar(0,0);
+    ctx.save();
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(hx-3, hy-3, 6, 6);
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText('Home (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
+    ctx.restore();
+    if (posCabecote.valido) {
+      const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   } else {
     const cx0 = W * 0.5, cy0 = H * 0.16;
     const scale = Math.min(W, H) * (2.65 / 620);
@@ -1168,15 +1181,17 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     if(st.coord) document.getElementById('v44-ref').textContent = (st.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + st.coord.pino_ref.join(', ') + (st.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
-    document.getElementById('dro-wx').textContent = `${st.wpos[0].toFixed(2)} mm`;
-    document.getElementById('dro-wy').textContent = `${st.wpos[1].toFixed(2)} mm`;
+    const posicaoValida = st.posicao_valida === true;
+    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(2)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
+    document.getElementById('dro-wx').textContent = textoXY(0);
+    document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
-    document.getElementById('dro-mx').textContent = `${st.mpos[0].toFixed(2)} mm`;
-    document.getElementById('dro-gx').textContent = `${st.wpos_grbl[0].toFixed(2)} mm`;
-    document.getElementById('dro-my').textContent = `${st.mpos[1].toFixed(2)} mm`;
+    document.getElementById('dro-mx').textContent = st.mpos_valido ? st.mpos[0].toFixed(2)+' mm' : '—';
+    document.getElementById('dro-gx').textContent = st.wpos_valido ? st.wpos_grbl[0].toFixed(2)+' mm (bruto)' : '—';
+    document.getElementById('dro-my').textContent = st.mpos_valido ? st.mpos[1].toFixed(2)+' mm' : '—';
     const estado = document.getElementById('grbl-state-badge');
-    estado.textContent = `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${st.home_xy?.referenciado ? 'Home OK' : 'Sem Home'}`;
-    estado.style.color = st.home_xy?.referenciado ? '#34d399' : '#fbbf24';
+    estado.textContent = !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
+    estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'}`;
     primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
     document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
@@ -1193,17 +1208,17 @@ async function atualizarStatus() {
       el.style.color = st.modo_z.fisico_habilitado ? '#fbbf24' : '#38bdf8';
     }
 
-    const x_idx_calc = st.idx ? st.idx[0] : 0;   // coluna, calculada no servidor pelos 4 cantos
-    const y_idx_calc = st.idx ? st.idx[1] : 0;   // linha
-
     posCabecote = {
-      x_mm: st.wpos[0],
-      y_mm: st.wpos[1],
-      x_idx: st.job.ativo ? st.job.x_idx : x_idx_calc,
-      y_idx: st.job.ativo ? st.job.y_idx : y_idx_calc,
+      valido: posicaoValida,
+      x_mm: posicaoValida ? st.wpos[0] : null,
+      y_mm: posicaoValida ? st.wpos[1] : null,
+      x_idx: posicaoValida && st.idx ? st.idx[0] : null,
+      y_idx: posicaoValida && st.idx ? st.idx[1] : null,
       nivel_z: st.job.nivel_z || 0
     };
-    document.getElementById('dro-pn').textContent = `Pn:${st.pinos_ativos || 'Nenhum'} | Col:${posCabecote.x_idx},Lin:${posCabecote.y_idx}`;
+    document.getElementById('dro-pn').textContent = st.status_recente
+      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida && st.idx ? ' | Col:'+st.idx[0]+',Lin:'+st.idx[1] : '')
+      : 'Pn: sem leitura';
 
     if (st.sonda_y2) {
       const s = st.sonda_y2;
@@ -1240,6 +1255,12 @@ async function atualizarStatus() {
     }
     desenharMatriz();
   } catch (e) {
+    posCabecote.valido = false;
+    document.getElementById('dro-wx').textContent = 'Sem leitura';
+    document.getElementById('dro-wy').textContent = 'Sem leitura';
+    document.getElementById('grbl-state-badge').textContent = 'Sem comunicação';
+    document.getElementById('grbl-state-badge').style.color = '#fbbf24';
+    desenharMatriz();
     console.error('Falha ao atualizar telemetria Smart Matrix:', e);
     document.getElementById('info-progresso').textContent = 'Telemetria indisponivel';
   } finally { statusEmCurso45 = false; }

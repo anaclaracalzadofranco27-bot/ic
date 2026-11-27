@@ -119,5 +119,41 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('const usar = true;', html)
         self.assertIn("const modo = 'encaixar';", html)
 
+    def test_status_quatro_eixos_e_offset_antigo(self):
+        grbl = m.ControladorGRBL()
+        self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0|WCO:-703.573,-728.323,0,0>'))
+        self.assertAlmostEqual(grbl.wpos[0], -703.573)
+        self.assertAlmostEqual(grbl.wpos[1], 728.323)
+        self.assertFalse(grbl.posicao_trabalho_confirmada())
+        with patch.object(m, 'PINO_REF_CONFIRMADO', False), patch.object(m, 'MODO_Z_FISICO_HABILITADO', False):
+            grbl.invalidar_home_xy('Reconexao')
+            self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0>'))
+            self.assertTrue(grbl.mpos_valido)
+            self.assertFalse(grbl.wpos_valido)
+            self.assertFalse(grbl.posicao_trabalho_confirmada())
+            self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:5,15,0,0>'))
+            grbl._wco_home_xy = tuple(grbl.wco[:2])
+            grbl.home_xy_referenciado = True
+            self.assertTrue(grbl.posicao_trabalho_confirmada())
+            self.assertEqual(grbl.wpos[:2], [0,0])
+            self.assertTrue(grbl._parse_status('<Idle|MPos:129.6,62.7,0,0>'))
+            self.assertAlmostEqual(grbl.wpos[0], -124.6)
+            self.assertAlmostEqual(grbl.wpos[1], 47.7)
+            self.assertFalse(grbl._parse_status('<Idle|MPos:1,2,3,'))
+            self.assertFalse(grbl.posicao_trabalho_confirmada())
+            grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:10,15,0,0>')
+            self.assertFalse(grbl.home_xy_referenciado)
+
+    def test_serpentina_inferior_direita(self):
+        mat = np.array([[1,0,3],[4,0,0],[6,0,8]], dtype=np.uint8)
+        self.assertEqual(m.montar_pontos(mat), [(2,2,8),(2,0,3),(0,0,1),(0,1,4),(0,2,6)])
+        c0,c1,r0,r1,_ = m.obter_indices_janela_plotagem()
+        mat = np.zeros(m.TAMANHO_MATRIZ, dtype=np.uint8)
+        mat[r0:r1+1,c0:c1+1] = 1
+        _,pontos,_ = m.compilar_matriz_para_estudio(mat)
+        self.assertEqual((pontos[0]['x'], pontos[0]['y']), (c1,r1))
+        self.assertAlmostEqual(pontos[1]['y_mm']-pontos[0]['y_mm'], 3.0)
+        self.assertEqual(m.xy_logico_grbl(-124.6,47.7), (124.6,47.7))
+
 if __name__ == '__main__':
     unittest.main()

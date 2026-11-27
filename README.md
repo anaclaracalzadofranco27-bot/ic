@@ -54,6 +54,10 @@ O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada prese
 
 A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cabecote Z, Reset dos pinos e Configuracoes. Posicao, estado Z, Home XY, confirmacao do primeiro pino e comandos de plotagem permanecem acessiveis em todas as abas. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
 
+## Referencia de posicao
+
+A placa pode conservar G54 antigo na EEPROM mesmo com MPos zerado. O programa invalida a referencia e o cache de WCO ao reconectar/resetar, aceita relatorios de tres ou quatro eixos, e exige MPos/WCO/WPos coerentes apos G10 L20 P1 X0 Y0. XY e Z dependem de leitura confirmada, Home e intertravamentos existentes. A interface distingue a posicao bruta do GRBL da posicao fisica referenciada; nao desenha cabecote sem posicao valida. A origem Home (0,0) e independente dos centros da grade de 3 mm. A serpentina parte da coluna ativa mais a direita, de baixo para cima, ignorando Z0. Nao altera parametros EEPROM nem sentidos ou recuos de Home. Confirme alimentacao dos drivers antes do Home: o GRBL nao mede deslocamento real por encoder.
+
 ## Coordenadas e protecoes
 
 X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.

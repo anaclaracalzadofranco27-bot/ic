@@ -389,6 +389,7 @@ def obter_estado_coordenadas():
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
         "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
         "pino_ref": [PINO_REF_X,PINO_REF_Y],
+        "envelope_xy": [XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX],
         "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
         "tolerancia_xy_mm": TOL_POSICAO_XY_MM,

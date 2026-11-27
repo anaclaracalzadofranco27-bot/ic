@@ -270,6 +270,9 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
 def validar_programa_antes_movimento(grbl, programa):
     """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
     posicao = None
+    st = ler_status_com_retentativa(grbl)
+    if not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada():
+        raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
     wx, wy = grbl.wpos[:2]
     for bloco in programa:
         if bloco["tipo"] == "xy":
@@ -416,7 +419,7 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
                 raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
             if not _job_pausado and time.monotonic() >= proxima_leitura:
                 st = ler_status_com_retentativa(grbl)
-                if (not avaliar_status_para_mover(st)[0] or not (RE_WPOS.search(st) or RE_MPOS.search(st))
+                if (not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada()
                         or math.hypot(grbl.wpos[0]-x,grbl.wpos[1]-y)>TOL_POSICAO_XY_MM):
                     raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
                 proxima_leitura = time.monotonic() + 0.5
@@ -435,7 +438,7 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
         raise RuntimeError("Ciclo interrompido ou Z nao armado.")
     st = ler_status_com_retentativa(grbl)
-    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or not (RE_WPOS.search(st) or RE_MPOS.search(st)):
+    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or not grbl.posicao_trabalho_confirmada():
         raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
     x, y = grbl.wpos[:2]
     if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:

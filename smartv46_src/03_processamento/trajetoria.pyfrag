@@ -3,16 +3,8 @@
 # ==============================================================================
 
 def montar_pontos(matriz):
-    """
-    Ordena os pontos ativos (nivel > 0) em varredura serpentina (zig-zag) ao longo de Y.
-    CORRECAO ESSENCIAL PARA ORIGEM (0,0) NA EXTREMIDADE DIREITA:
-      - Quando ORIGEM_X_NA_DIREITA == True, a coluna da direita da imagem (x_idx = 99)
-        corresponde a coordenada fisica X = 0.0 mm (onde o cabecote ja comeca!).
-      - Portanto, iteramos x_idx de (cols - 1) ate 0 (da direita para a esquerda),
-        para que o cabecote comece a plotar imediatamente perto do (0,0) na direita
-        e avance suavemente para a esquerda ate 247.5 mm, sem precisar atravessar
-        toda a mesa em vazio no inicio!
-      - Quando ORIGEM_X_NA_DIREITA == False, iteramos de 0 ate (cols - 1) normalmente.
+    """Serpentina: primeira coluna ativa da direita, de baixo para cima.
+    Alterna por coluna ativa; ignora Z0. Home G54 fica no inferior direito.
     """
     pontos = []
     alt, larg = matriz.shape
@@ -20,7 +12,7 @@ def montar_pontos(matriz):
 
     passo_col = 0
     for x in colunas_x:
-        ys = range(alt) if (passo_col % 2 == 0) else range(alt - 1, -1, -1)
+        ys = range(alt - 1, -1, -1) if (passo_col % 2 == 0) else range(alt)
         algum_na_coluna = False
         for y in ys:
             nivel = int(matriz[y, x])
@@ -47,7 +39,6 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
     on_ms = cfg_z["z_on_ms"]
     off_ms = cfg_z["z_off_ms"]
 
-    origem_desc = "DIREITA (colunas espelhadas)" if ORIGEM_X_NA_DIREITA else "ESQUERDA (colunas normais)"
     linhas_gcode = [
         "G21 ; unidades em mm",
         "G90 ; posicionamento absoluto",

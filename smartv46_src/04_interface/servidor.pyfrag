@@ -54,7 +54,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             # A interface le a ultima telemetria sem criar fila de comandos ?.
             if not (_job_em_execucao or _operacao_manual):
                 _grbl_global.atualizar_status()
+            posicao_valida = (_grbl_global.posicao_trabalho_confirmada()
+                              and not fora_dos_limites(*_grbl_global.wpos[:2]))
             self._enviar_json({
+                "status_recente": _grbl_global.status_recente(),
+                "mpos_valido": _grbl_global.mpos_valido and _grbl_global.status_recente(),
+                "wpos_valido": _grbl_global.wpos_valido and _grbl_global.status_recente(),
+                "posicao_valida": posicao_valida,
                 "porta_grbl": _grbl_global.porta_atual,
                 "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
                 "modo_z": obter_estado_modo_z(),
@@ -65,7 +71,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "pinos_ativos": _grbl_global.pinos_pn,
                 "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
-                "idx": list(mm_fisico_para_indice(_grbl_global.wpos[0], _grbl_global.wpos[1])),
+                "idx": list(mm_fisico_para_indice(*_grbl_global.wpos[:2])) if posicao_valida else None,
                 "job": _job_progresso,
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
                 "sonda_y2": dict(_estado_sonda_y2),
@@ -176,7 +182,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Home valido e confirmacao visual do centro exigidos.")
             bloquear_z_fisico("Referencia de pino alterada")
             st=ler_status_com_retentativa(_grbl_global)
-            if not avaliar_status_para_mover(st)[0] or not (RE_WPOS.search(st) or RE_MPOS.search(st)):
+            if not avaliar_status_para_mover(st)[0] or not _grbl_global.posicao_trabalho_confirmada():
                 raise ValueError("GRBL nao confirmou posicao Idle.")
             x,y=_grbl_global.wpos[:2]
             if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
