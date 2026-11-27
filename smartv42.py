@@ -990,6 +990,7 @@ class PortaSimulada:
         self.fila = deque([("Grbl 1.1h ['$' for help]", 0.0)])
         self.is_open = True
         self.ocupado_ate = 0.0
+        self.tipo_movimento = "Run"
         self.estado = "Idle"
         self.perder_proximos_status = 0
         self.atraso_proximo_status_s = 0.0
@@ -1080,7 +1081,7 @@ class PortaSimulada:
             if self.check_mode:
                 self.estado = "Check"
             elif self.estado not in ("Hold", "Alarm", "Sleep"):
-                self.estado = "Run" if agora < self.ocupado_ate else "Idle"
+                self.estado = self.tipo_movimento if agora < self.ocupado_ate else "Idle"
             wx = self.mpos[0] - self.wco[0]
             wy = self.mpos[1] - self.wco[1]
             wz = self.mpos[2] - self.wco[2]
@@ -1277,6 +1278,7 @@ class PortaSimulada:
                 continue
 
             if up.startswith("$J="):
+                self.tipo_movimento = "Jog"
                 corpo_jog = up[3:]
                 inc = "G91" in corpo_jog or (self.modo_distancia == "G91" and "G90" not in corpo_jog)
                 mx = re.search(r"X(-?[\d.]+)", corpo_jog)
@@ -1299,6 +1301,7 @@ class PortaSimulada:
                 continue
 
             if re.search(r"\bG0?[01]\b", up):
+                self.tipo_movimento = "Run"
                 mx = re.search(r"X(-?[\d.]+)", up)
                 my = re.search(r"Y(-?[\d.]+)", up)
                 mz = re.search(r"Z(-?[\d.]+)", up)
@@ -2673,10 +2676,19 @@ class ControladorGRBL:
         if passos is not None:
             self.home_xy_estado["passos"] = passos
 
-    def _status_home_xy(self):
-        """Uma perda durante Home interrompe a busca, nunca aceita Pn antigo."""
+    def _status_home_xy(self, parado=False):
+        """Espera longa somente sem jog pendente; nunca usa Pn antigo."""
         if operacao_cancelada() or _job_pausado:
             raise RuntimeError("Home XY cancelado pelo operador/Hold.")
+        if parado:
+            status = self.status_pre_home()
+            leitura = self.capturar_posicao()
+            if (status.startswith("<Idle|") and leitura.mpos_valido
+                    and leitura.recente() and leitura.ultimo_status_raw == status
+                    and not operacao_cancelada()):
+                return status
+            raise RuntimeError("Home aguardava Idle sem jog pendente: "
+                               + (status or self.erro_serial or "sem resposta"))
         status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S)
         if status:
             if not status.startswith(("<Idle", "<Jog")):
@@ -2699,7 +2711,7 @@ class ControladorGRBL:
             for eixo, delta in deslocamentos.items()
         ):
             raise RuntimeError("Passo de Home XY invalido ou excede o limite.")
-        estado = self._status_home_xy()
+        estado = self._status_home_xy(parado=True)
         if not estado.startswith("<Idle"):
             raise RuntimeError("GRBL nao esta Idle antes do passo de Home XY.")
         antes = dict(zip(("X", "Y"), self.mpos[:2]))
@@ -2768,7 +2780,7 @@ class ControladorGRBL:
         for tentativa in range(12):
             if tentativa:
                 time.sleep(0.15)
-            estado = self._status_home_xy()
+            estado = self._status_home_xy(parado=True)
             if not estado.startswith("<Idle"):
                 raise RuntimeError(
                     f"GRBL saiu de Idle durante verificacao da chave {eixo}: {estado}"
@@ -2788,7 +2800,7 @@ class ControladorGRBL:
         e chave fisica antes de repetir o Home.
         """
         self._estado_home_xy(fase, eixo)
-        self._status_home_xy()
+        self._status_home_xy(parado=True)
         indice = 0 if eixo == "X" else 1
         posicao_antes = self.mpos[indice]
         deslocamento = -direcao * recuo
@@ -2886,9 +2898,11 @@ class ControladorGRBL:
         e cancelamento imediato de toda a fila no primeiro contato.
         """
         pendentes = tuple(pendentes)
-        estado = self._status_home_xy()
+        if len(pendentes) != 1:
+            raise RuntimeError("Busca independente exige exatamente um eixo.")
+        estado = self._status_home_xy(parado=True)
         if not estado.startswith("<Idle"):
-            raise RuntimeError("GRBL precisa estar Idle para iniciar fluxo Home XY.")
+            raise RuntimeError("GRBL precisa estar Idle antes de iniciar fluxo Home.")
         inicio = {e: self.mpos[0 if e == "X" else 1] for e in pendentes}
         saldos = {e: cursos[e] - percorrido[e] for e in pendentes}
         planejado = {e: 0.0 for e in pendentes}
@@ -2902,9 +2916,12 @@ class ControladorGRBL:
         )
         ultimo_log = 0.0
         algum_jog = False
+        # Idle permite espera longa apenas sem novo jog enviado.
+        fila_vazia_confirmada = True
 
         while time.monotonic() < prazo:
-            estado = self._status_home_xy()
+            estado = self._status_home_xy(parado=fila_vazia_confirmada)
+            fila_vazia_confirmada = estado.startswith("<Idle")
             contatos = set(pendentes).intersection(pinos_ativos(estado))
             if contatos:
                 registrar_log(
@@ -2954,12 +2971,9 @@ class ControladorGRBL:
                 comando = "$J=G91 G21 " + " ".join(
                     f"{e}{deslocamentos[e]:.3f}" for e in pendentes
                 ) + f" F{feed:.1f}"
-                if len(pendentes) == 2 and not getattr(self, "_home_duplo_registrado", False):
-                    registrar_log(
-                        "HOME XY FLUXO CONJUNTO: " + comando +
-                        " (X/Y juntos, sem esperar Idle a cada jog)", "info"
-                    )
-                    self._home_duplo_registrado = True
+                if not algum_jog:
+                    registrar_log("HOME BUSCA INDEPENDENTE: " + comando, "info")
+                fila_vazia_confirmada = False
                 ok, resposta = self.enviar_comando(
                     comando, timeout=5.0, logar=False
                 )
@@ -2991,76 +3005,38 @@ class ControladorGRBL:
             "Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento."
         )
 
-    def _home_xy_busca_sincronizada(self, direcoes, cursos, passo, feed, recuos):
-        """Busca X/Y juntos; ao achar uma chave, recua seu eixo e o retira da busca."""
-        estado = self._status_home_xy()
-        if not estado.startswith("<Idle"):
-            raise RuntimeError("GRBL precisa estar Idle antes da busca XY.")
-        pinos_iniciais = pinos_ativos(estado)
-        registrar_log(
-            "Home XY: inicio em " + estado.split("|", 1)[0] +
-            "; chaves iniciais: " + (pinos_iniciais or "livres") +
-            ". Comandos conjuntos exigem ambos os eixos sem chave pressionada.",
-            "info",
-        )
-        iniciais_acionadas = {e for e in ("X", "Y") if e in pinos_iniciais}
-        if iniciais_acionadas:
-            self._recuar_chaves_home(
-                iniciais_acionadas, direcoes, feed, recuos,
-                "Liberando chaves inicialmente acionadas",
-            )
-            estado = self._status_home_xy()
-
-        percorrido = {"X": 0.0, "Y": 0.0}
+    def _home_xy_busca_independente(self, direcoes, cursos, passo, feed, recuos):
+        """Busca X e depois Y; registra cada contato e recuo confirmado."""
+        estado = self._status_home_xy(parado=True)
+        registrar_log("Home independente: X, depois Y; chaves iniciais: "
+                      + (pinos_ativos(estado) or "livres"), "info")
         encontrados = set()
-        while len(encontrados) < 2:
-            pendentes = tuple(e for e in ("X", "Y") if e not in encontrados)
-            for eixo in pendentes:
-                if cursos[eixo] - percorrido[eixo] < 1e-6:
-                    raise RuntimeError(
-                        f"Busca do eixo {eixo} encerrada por limite: "
-                        f"{percorrido[eixo]:.1f}/{cursos[eixo]:.1f} mm percorridos "
-                        f"sem detectar Pn:{eixo}. "
-                        f"Eixos ja encontrados: {('/'.join(sorted(encontrados)) or 'nenhum')}. "
-                        f"Confira 'Busca max {eixo}' e o sentido fisico."
-                    )
-            self._estado_home_xy(
-                "Iniciando busca continua " + "/".join(pendentes),
-                "/".join(pendentes),
-            )
-            antes = {e: self.mpos[0 if e == "X" else 1] for e in pendentes}
+        # Libera chaves iniciais antes da busca. Pn:Y pode ser compartilhado
+        # pelas duas extremidades; nao presume origem so por Pn inicial.
+        for eixo in ("X", "Y"):
+            estado = self._status_home_xy(parado=True)
+            if eixo in pinos_ativos(estado):
+                self._recuar_chave_home(eixo, direcoes[eixo], feed, recuos[eixo],
+                                       "Liberando chave inicial " + eixo)
+        for eixo in ("X", "Y"):
+            self._estado_home_xy("Buscando chave " + eixo, eixo)
             contatos, estado = self._buscar_xy_em_fluxo_home(
-                pendentes, direcoes, cursos, percorrido, passo, feed
+                (eixo,), direcoes, cursos, {eixo: 0.0}, passo, feed
             )
-            for eixo in pendentes:
-                delta = self.mpos[0 if eixo == "X" else 1] - antes[eixo]
-                percorrido[eixo] += min(
-                    cursos[eixo] - percorrido[eixo], abs(delta)
-                )
-            if not contatos:
-                eixo = next(
-                    (e for e in pendentes if percorrido[e] >= cursos[e] - 0.1),
-                    pendentes[0],
-                )
-                raise RuntimeError(
-                    f"Busca do eixo {eixo} encerrada por limite: "
-                    f"{percorrido[eixo]:.1f}/{cursos[eixo]:.1f} mm percorridos "
-                    f"sem detectar Pn:{eixo}. "
-                    f"Eixos ja encontrados: {('/'.join(sorted(encontrados)) or 'nenhum')}. "
-                    f"Confira 'Busca max {eixo}' e o sentido fisico."
-                )
-            self._recuar_chaves_home(
-                contatos, direcoes, feed, recuos,
-                "Recuando " + "/".join(sorted(contatos)) +
-                " apos cancelar e esvaziar a fila de jog",
-            )
-            encontrados.update(contatos)
-            registrar_log(
-                "HOME XY: chaves encontradas e liberadas " +
-                "/".join(sorted(encontrados)) + "; pendente(s): " +
-                ("/".join(e for e in ("X", "Y") if e not in encontrados) or "nenhum"),
-                "info",
-            )
+            if eixo not in contatos:
+                raise RuntimeError(f"Busca do eixo {eixo} encerrada por limite de {cursos[eixo]:.1f} mm sem Pn:{eixo}.")
+            registrar_log("HOME: Pn:" + eixo + " detectado; eixo localizado.", "ok")
+            self._recuar_chave_home(eixo, direcoes[eixo], feed, recuos[eixo],
+                                   "Recuando " + eixo + " apos contato")
+            encontrados.add(eixo)
+            self.home_xy_estado["chaves_encontradas"] = sorted(encontrados)
+            registrar_log("HOME: chaves encontradas e liberadas "
+                          + "/".join(sorted(encontrados))
+                          + "; pendente(s): "
+                          + ("/".join(e for e in ("X","Y") if e not in encontrados) or "nenhum"), "ok")
+        if encontrados != {"X", "Y"}:
+            raise RuntimeError("Home incompleto: faltam chaves X/Y.")
+
 
     def _verificar_origem_home(self, mpos_home):
         """Consulta persistencia de G54 e modo ativo; aceita 3 ou 4 eixos."""
@@ -3102,6 +3078,7 @@ class ControladorGRBL:
         self.home_xy_estado.update({
             "ativo": True, "concluido": False, "erro": "",
             "fase": "Validando configuracao GRBL", "eixo": "", "passos": 0,
+            "chaves_encontradas": [],
         })
         busca_iniciada = False
         try:
@@ -3148,7 +3125,7 @@ class ControladorGRBL:
                 f"recuo apos contato X={recuo:.1f}, Y={recuo_y:.1f} mm.", "info"
             )
             busca_iniciada = True
-            self._home_xy_busca_sincronizada(
+            self._home_xy_busca_independente(
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
@@ -3157,7 +3134,7 @@ class ControladorGRBL:
             for amostra in range(2):
                 if amostra:
                     time.sleep(0.15)
-                estado = self._status_home_xy()
+                estado = self._status_home_xy(parado=True)
                 if not estado.startswith("<Idle") or any(eixo in pinos_ativos(estado) for eixo in "XY"):
                     raise RuntimeError("Home XY exige duas leituras Idle com ambas as chaves livres.")
             mpos_home = self.capturar_posicao().mpos[:2]
@@ -3174,7 +3151,7 @@ class ControladorGRBL:
             # sem enviar movimento nem presumir WCO=0.
             prazo_origem = time.monotonic() + 4.0
             while True:
-                estado = self._status_home_xy()
+                estado = self._status_home_xy(parado=True)
                 if not estado.startswith("<Idle") or any(e in pinos_ativos(estado) for e in "XY"):
                     raise RuntimeError("GRBL nao confirmou Idle e chaves livres apos gravar G54.")
                 leitura = self.capturar_posicao()

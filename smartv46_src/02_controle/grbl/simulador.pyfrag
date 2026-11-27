@@ -7,6 +7,7 @@ class PortaSimulada:
         self.fila = deque([("Grbl 1.1h ['$' for help]", 0.0)])
         self.is_open = True
         self.ocupado_ate = 0.0
+        self.tipo_movimento = "Run"
         self.estado = "Idle"
         self.perder_proximos_status = 0
         self.atraso_proximo_status_s = 0.0
@@ -97,7 +98,7 @@ class PortaSimulada:
             if self.check_mode:
                 self.estado = "Check"
             elif self.estado not in ("Hold", "Alarm", "Sleep"):
-                self.estado = "Run" if agora < self.ocupado_ate else "Idle"
+                self.estado = self.tipo_movimento if agora < self.ocupado_ate else "Idle"
             wx = self.mpos[0] - self.wco[0]
             wy = self.mpos[1] - self.wco[1]
             wz = self.mpos[2] - self.wco[2]
@@ -294,6 +295,7 @@ class PortaSimulada:
                 continue
 
             if up.startswith("$J="):
+                self.tipo_movimento = "Jog"
                 corpo_jog = up[3:]
                 inc = "G91" in corpo_jog or (self.modo_distancia == "G91" and "G90" not in corpo_jog)
                 mx = re.search(r"X(-?[\d.]+)", corpo_jog)
@@ -316,6 +318,7 @@ class PortaSimulada:
                 continue
 
             if re.search(r"\bG0?[01]\b", up):
+                self.tipo_movimento = "Run"
                 mx = re.search(r"X(-?[\d.]+)", up)
                 my = re.search(r"Y(-?[\d.]+)", up)
                 mz = re.search(r"Z(-?[\d.]+)", up)
