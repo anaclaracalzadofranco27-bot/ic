@@ -55,7 +55,6 @@ except ImportError:
 # CONFIGURAÇÕES E CONSTANTES GLOBAIS (SINCRONIZADAS COM A FOTO / SMARTV13)
 # =============================================================================
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
-PORTA_ARDUINO_RESET = os.environ.get("SMART_MATRIX_PORTA_RESET", "SIMULADO")
 BAUD = 115200
 FEED_RATE = 900.0
 JOG_FEED_RATE = 900.0
@@ -151,7 +150,6 @@ TIMEOUT_BOOT_GRBL_S = 3.0
 
 VOLTAR_ORIGEM = True
 IGNORAR_FIM_DE_CURSO = False
-AUTO_RESET_APOS_PLOT = False
 
 RELE_ATIVO_ALTO = False
 NIVEIS_MAX = 8
@@ -236,8 +234,6 @@ ESTADO_ESTUDIO = {
     },
     "progresso_idx": 0,
     "z_atual": 0,
-    "em_reset": False,
-    "etapa_reset": 0,
     "logs": deque(maxlen=100),
     "terminal": deque(maxlen=250),
 }
@@ -3351,7 +3347,7 @@ class ControladorGRBL:
         finally:
             self.home_xy_estado["ativo"] = False
 
-def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
+def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     cmd = (texto_cmd or "").strip()
     if not cmd:
         return {"ok": True, "resposta": ""}
@@ -3568,150 +3564,6 @@ def iniciar_home_xy_em_background(grbl, **parametros):
         liberar_operacao()
         return False, f"Nao foi possivel iniciar Home XY: {exc}"
     return True, "Home XY iniciou; acompanhe o estado e use Abortar para interromper."
-
-
-# ==============================================================================
-# SECAO 3: CONTROLADOR ARDUINO DE RESET SUPERIOR (4 ATUADORES + EIXO X')
-# ==============================================================================
-
-class ControladorResetArduino:
-    """
-    Controlador Serial para o Arduino Mega 2560 responsavel pelos 4 atuadores
-    lineares do mecanismo de reset superior e pelo motor de passo do eixo X'.
-    Compativel com os comandos de firmware do portal EESC-USP:
-      - D / D1 / D2 (ciclo completo ou individual dos modulos 1 e 2)
-      - M1_01 (descer Mod 1), M1_00 (subir Mod 1), M2_01 (descer Mod 2), M2_00 (subir Mod 2)
-      - FC=NO / FC=NC (logica do fim de curso do portal)
-      - Comandos legados RESET_FULL, ACT_DOWN, ACT_UP, X_SWEEP, X_HOME
-    """
-    def __init__(self):
-        self.ser = None
-        self.porta = PORTA_ARDUINO_RESET
-        self.simulado = True
-        self.estado_atuadores = "RECUADOS (TOPO)"
-        self.posicao_x_linha = 0.0
-        self.em_ciclo = False
-        self.lock = threading.Lock()
-
-    def conectar(self, porta=None):
-        with self.lock:
-            if porta is not None:
-                self.porta = str(porta).strip()
-            if self.ser is not None:
-                try:
-                    self.ser.close()
-                except Exception:
-                    pass
-                self.ser = None
-
-            if not self.porta or self.porta.upper() == "SIMULADO" or serial is None:
-                self.simulado = True
-                registrar_log("Arduino de Reset (4 Atuadores + Eixo X') em MODO SIMULADO.")
-                return True
-
-            try:
-                self.ser = serial.Serial(self.porta, BAUD, timeout=2.0)
-                time.sleep(1.5)
-                self.ser.reset_input_buffer()
-                self.simulado = False
-                registrar_log(f"Arduino de Reset conectado em {self.porta} ({BAUD} bps).")
-                return True
-            except Exception as e:
-                self.simulado = True
-                self.ser = None
-                registrar_log(f"Aviso Reset ({self.porta}): {e}. Operando Reset em modo simulado.")
-                return False
-
-    def _enviar_cmd(self, cmd, tempo_simulado=0.5):
-        with self.lock:
-            if operacao_cancelada():
-                return False, "Reset nao enviado: operacao interrompida."
-            if self.simulado or self.ser is None:
-                time.sleep(tempo_simulado)
-                registrar_log(f"[RESET SIMULADO] Comando '{cmd}' concluido.")
-                return True, f"SIM_OK:{cmd}"
-            try:
-                self.ser.write(f"{cmd}\n".encode("utf-8"))
-                self.ser.flush()
-                t0 = time.monotonic()
-                respostas = []
-                while (time.monotonic() - t0) < 12.0:
-                    linha = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                    if linha:
-                        respostas.append(linha)
-                        if any(k in linha.upper() for k in ("OK", "DONE", "CONCLUIDO", "PAROU")):
-                            break
-                resp_str = " | ".join(respostas) if respostas else "SEM RESPOSTA"
-                confirmado = any(k in resp_str.upper() for k in ("OK", "DONE", "CONCLUIDO"))
-                if "PAROU" in resp_str.upper():
-                    confirmado = False
-                registrar_log(f"[RESET ARDUINO] {cmd} -> {resp_str}", "ok" if confirmado else "erro")
-                return confirmado, resp_str
-            except Exception as e:
-                registrar_log(f"Erro na serial do Arduino de Reset: {e}")
-                return False, str(e)
-
-    def descer_atuadores(self):
-        self.estado_atuadores = "DESCENDO (PRESSIONANDO)"
-        ok, msg = self._enviar_cmd("M1_01", 0.3)
-        ok2, msg2 = self._enviar_cmd("M2_01", 0.3)
-        if ok and ok2:
-            self.estado_atuadores = "AVANCADOS (BASE)"
-        return bool(ok and ok2), msg + " | " + msg2
-
-    def subir_atuadores(self):
-        self.estado_atuadores = "SUBINDO (RECUANDO)"
-        ok, msg = self._enviar_cmd("M1_00", 0.3)
-        ok2, msg2 = self._enviar_cmd("M2_00", 0.3)
-        if ok and ok2:
-            self.estado_atuadores = "RECUADOS (TOPO)"
-        return bool(ok and ok2), msg + " | " + msg2
-
-    def varrer_eixo_x_linha(self, destino_mm=250.0):
-        self.estado_atuadores = f"VARRENDO EIXO X' -> {destino_mm:.0f}mm"
-        ok, msg = self._enviar_cmd(f"X_SWEEP:{destino_mm:.1f}", 0.5)
-        if ok:
-            self.posicao_x_linha = float(destino_mm)
-        return ok, msg
-
-    def home_eixo_x_linha(self):
-        self.estado_atuadores = "RETORNANDO X' (HOME)"
-        ok, msg = self._enviar_cmd("X_HOME", 0.4)
-        if ok:
-            self.posicao_x_linha = 0.0
-            self.estado_atuadores = "RECUADOS (TOPO)"
-        return ok, msg
-
-    def ciclo_completo_reset(self, matriz_ref=None):
-        """D e comando de ciclo COMPLETO: nao repete as etapas individuais."""
-        if self.em_ciclo:
-            return False, "Ciclo de reset ja em andamento."
-        if self.simulado and not SIMULADO:
-            return False, "Arduino de reset nao conectado fisicamente."
-        self.em_ciclo = True
-        try:
-            registrar_log("Iniciando ciclo completo de reset mecanico (apenas comando D).")
-            ok, resposta = self._enviar_cmd("D", 0.4)
-            if not ok:
-                return False, f"Arduino nao confirmou D: {resposta}"
-            # Somente DONE/CONCLUIDO confirma que o ciclo fisico foi finalizado.
-            if not self.simulado and not any(chave in resposta.upper() for chave in ("DONE", "CONCLUIDO")):
-                return False, f"Arduino recebeu D, mas conclusao nao confirmada: {resposta}"
-            if matriz_ref is not None:
-                matriz_ref.fill(0)
-            registrar_log("Reset mecanico concluido pelo Arduino.", "ok")
-            return True, "Reset completo executado."
-        finally:
-            self.em_ciclo = False
-
-    def fechar(self):
-        with self.lock:
-            if self.ser is not None:
-                try:
-                    self.ser.close()
-                except Exception:
-                    pass
-                self.ser = None
 
 
 # ==============================================================================
@@ -4387,7 +4239,6 @@ class ConfiguracaoExecucao:
     on_ms: float
     off_ms: float
     pausa_ms: float
-    auto_reset_apos_plot: bool
     assinatura_geometria: tuple
     espera_apos_z_ms: float = 0.0
 
@@ -4404,7 +4255,6 @@ class ConfiguracaoExecucao:
             "on_ms": self.on_ms,
             "off_ms": self.off_ms,
             "pausa_ms": self.pausa_ms,
-            "auto_reset_apos_plot": self.auto_reset_apos_plot,
             "assinatura_geometria": self.assinatura_geometria,
             "espera_apos_z_ms": self.espera_apos_z_ms,
         }
@@ -4420,7 +4270,6 @@ class ConfiguracaoExecucao:
             pulsos_por_nivel=tuple(int(v) for v in valores["pulsos_por_nivel"]),
             on_ms=float(valores["on_ms"]), off_ms=float(valores["off_ms"]),
             pausa_ms=float(valores["pausa_ms"]),
-            auto_reset_apos_plot=bool(valores["auto_reset_apos_plot"]),
             assinatura_geometria=assinatura,
             espera_apos_z_ms=float(valores.get("espera_apos_z_ms", 0.0)),
         )
@@ -4434,7 +4283,6 @@ def capturar_snapshot_parametros_job():
         pulsos_por_nivel=tuple(int(v) for v in z["pulsos_por_nivel"]),
         on_ms=float(z["z_on_ms"]), off_ms=float(z["z_off_ms"]),
         pausa_ms=float(z["pausa_z_ms"]),
-        auto_reset_apos_plot=bool(AUTO_RESET_APOS_PLOT),
         assinatura_geometria=assinatura_geometria_execucao(),
         espera_apos_z_ms=max(0.0, float(ESPERA_APOS_Z_S)) * 1000.0,
     )
@@ -4593,18 +4441,17 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
 
 
 class MotorExecucaoGCode:
-    """Executor unico: controla preflight, reserva, progresso, blocos e reset.
+    """Executor unico: controla preflight, reserva, progresso, blocos.
 
     Nunca recebe a matriz ou referencias para programas da interface: somente
     um programa copiado e uma ConfiguracaoExecucao congelada.
     O GRBL e o controlador Z continuam responsaveis pelos intertravamentos.
     """
-    def __init__(self, grbl, programa, reset_ctrl=None, origem="gcode",
+    def __init__(self, grbl, programa, origem="gcode",
                  usar_parametros_arquivo=False, parametros_job=None,
                  nome_programa=None):
         self.grbl = grbl
         self.programa = copy.deepcopy(list(programa)) if programa is not None else []
-        self.reset_ctrl = reset_ctrl
         self.origem = origem
         self.usar_parametros_arquivo = bool(usar_parametros_arquivo)
         self.config_job = ConfiguracaoExecucao.de_snapshot(
@@ -4625,11 +4472,6 @@ class MotorExecucaoGCode:
             sentido_ok, motivo = self.grbl.validar_sentido_home_plotagem()
             if not sentido_ok:
                 registrar_log(motivo, "erro")
-                return False
-            if (self.config_job["auto_reset_apos_plot"] and self.origem == "matriz"
-                    and self.reset_ctrl is not None
-                    and bool(getattr(self.grbl, "modo_simulacao", False)) != bool(self.reset_ctrl.simulado)):
-                registrar_log("Reset mecanico inconsistente com modo real/simulado do GRBL; job bloqueado.", "erro")
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
@@ -4667,7 +4509,6 @@ class MotorExecucaoGCode:
         global _job_em_execucao, _job_pausado
         grbl = self.grbl
         programa = self.programa
-        reset_ctrl = self.reset_ctrl
         origem = self.origem
         config_job = self.config_job
         usar_parametros_arquivo = self.usar_parametros_arquivo
@@ -4680,7 +4521,6 @@ class MotorExecucaoGCode:
                 "feed_rate": config_job["feed_rate"], "on_ms": config_job["on_ms"],
                 "off_ms": config_job["off_ms"], "pausa_ms": config_job["pausa_ms"],
                 "pulsos_por_nivel": list(config_job["pulsos_por_nivel"]),
-                "auto_reset_apos_plot": config_job["auto_reset_apos_plot"],
                 "espera_apos_z_ms": config_job["espera_apos_z_ms"],
             },
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
@@ -4728,13 +4568,7 @@ class MotorExecucaoGCode:
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
             if operacao_cancelada():
-                raise RuntimeError("Execucao cancelada antes do reset final.")
-            if config_job["auto_reset_apos_plot"] and origem == "matriz" and reset_ctrl is not None:
-                if bool(getattr(grbl, "modo_simulacao", False)) != bool(reset_ctrl.simulado):
-                    raise RuntimeError("Reset mecanico cancelado: modo GRBL e Arduino reset diferentes.")
-                ok_reset, detalhe_reset = reset_ctrl.ciclo_completo_reset()
-                if not ok_reset:
-                    raise RuntimeError(f"Reset mecanico falhou: {detalhe_reset}")
+                raise RuntimeError("Execucao cancelada antes da conclusao.")
             with _job_lock:
                 if operacao_cancelada():
                     raise RuntimeError("Execucao cancelada antes da conclusao.")
@@ -4752,12 +4586,12 @@ class MotorExecucaoGCode:
             liberar_operacao()
 
 
-def executar_job_gcode_em_background(grbl, programa, reset_ctrl=None, origem="gcode",
+def executar_job_gcode_em_background(grbl, programa, origem="gcode",
                                       usar_parametros_arquivo=False, parametros_job=None,
                                       nome_programa=None):
     """Interface compativel: ambos os tipos de trabalho usam MotorExecucaoGCode."""
     return MotorExecucaoGCode(
-        grbl, programa, reset_ctrl=reset_ctrl, origem=origem,
+        grbl, programa, origem=origem,
         usar_parametros_arquivo=usar_parametros_arquivo,
         parametros_job=parametros_job, nome_programa=nome_programa,
     ).iniciar()
@@ -4993,7 +4827,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <button class="nav-btn" id="tab-posicionamento" role="tab" aria-selected="false" aria-controls="aba-posicionamento" onclick="abrirAba('posicionamento')">↔ Posicionamento XY</button>
     <button class="nav-btn" id="tab-area" role="tab" aria-selected="false" aria-controls="aba-area" onclick="abrirAba('area')">▧ Área de plotagem</button>
     <button class="nav-btn" id="tab-z" role="tab" aria-selected="false" aria-controls="aba-z" onclick="abrirAba('z')">▤ Cabeçote Z</button>
-    <button class="nav-btn" id="tab-reset" role="tab" aria-selected="false" aria-controls="aba-reset" onclick="abrirAba('reset')">↻ Reset dos pinos</button>
     <button class="nav-btn" id="tab-config" role="tab" aria-selected="false" aria-controls="aba-config" onclick="abrirAba('config')">⚙ Configurações</button>
   </aside>
 
@@ -5161,25 +4994,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
 
       </div>
-      <div id="aba-reset" class="painel-aba" role="tabpanel" aria-labelledby="tab-reset" hidden>
-    <!-- RESET SUPERIOR -->
-    <div class="card">
-      <div class="card-title">
-        <span>Reset dos pinos</span>
-        <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="chk-auto-reset"> Após plotagem
-        </label>
-      </div>
-      <button class="btn btn-purple" style="width:100%;margin-bottom:5px;" onclick="executarResetCompleto()">↻ Resetar pinos</button>
-      <div class="grid-4" style="margin-bottom:0;">
-        <button class="btn" onclick="acaoReset('descer')">↓ Descer</button>
-        <button class="btn" onclick="acaoReset('subir')">↑ Subir</button>
-        <button class="btn" onclick="acaoReset('varrer')">→ Varrer X'</button>
-        <button class="btn" onclick="acaoReset('home')">← Retornar X' (reset)</button>
-      </div>
-    </div>
-
-      </div>
       <div id="aba-config" class="painel-aba" role="tabpanel" aria-labelledby="tab-config" hidden>
     <!-- PORTAS USB -->
     <div class="card">
@@ -5193,12 +5007,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
           <option value="SIMULADO">GRBL: SIMULADO</option>
-        </select>
-        <select id="sel-porta-reset">
-          <option value="SIMULADO">RESET: SIMULADO</option>
-          <option value="/dev/ttyACM1">RESET: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">RESET: /dev/ttyUSB0</option>
-          <option value="/dev/ttyACM0">RESET: /dev/ttyACM0</option>
         </select>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
       </div>
@@ -5418,9 +5226,8 @@ async function aplicarJanelaPlotagem() {
 
 async function conectarPortas() {
   const pGrbl = document.getElementById('sel-porta-grbl').value;
-  const pReset = document.getElementById('sel-porta-reset').value;
-  const resp = await apiPost('conectar_portas', { porta_grbl: pGrbl, porta_reset: pReset });
-  if (!resp.ok) alert('Falha ao conectar: GRBL=' + resp.grbl + ', reset=' + resp.reset);
+  const resp = await apiPost('conectar_portas', { porta_grbl: pGrbl });
+  if (!resp.ok) alert('Falha ao conectar GRBL. Confira a porta USB.');
   atualizarStatus();
 }
 
@@ -5530,17 +5337,6 @@ async function alterarPreferenciaGcode() {
   const resposta = await apiPost('definir_parametros_gcode', { usar_parametros_arquivo: escolha });
   if (!resposta.ok) alert(resposta.erro || 'Preferencia de parametros nao alterada.');
   await carregarEstadoInicial();
-}
-
-async function executarResetCompleto() {
-  const resp = await apiPost('reset_mecanico', { subcmd: 'completo' });
-  if (!resp.ok) { alert(resp.erro || 'Reset nao confirmado pelo Arduino.'); return; }
-  await carregarEstadoInicial();
-}
-
-async function acaoReset(subcmd) {
-  const resp = await apiPost('reset_mecanico', { subcmd });
-  if (!resp.ok) alert(resp.erro || 'Comando de reset nao confirmado.');
 }
 
 async function reprocessarProfundidade() {
@@ -5942,7 +5738,6 @@ window.addEventListener('DOMContentLoaded', async () => {
 # ==============================================================================
 
 _grbl_global = None
-_reset_global = None
 # Adaptadores legados para a API, telemetria e testes: centralizar MUTACOES
 # em RepositorioProjetoStudio, sem mudar o formato HTTP nem o HTML atual.
 _matriz_atual = None
@@ -6149,7 +5944,7 @@ class PreparadorJobStudio:
     def __init__(self, repositorio):
         self.repositorio = repositorio
 
-    def iniciar(self, grbl, reset_ctrl, fonte_esperada=None, revisao_esperada=None):
+    def iniciar(self, grbl, fonte_esperada=None, revisao_esperada=None):
         # Preserva lock da fonte ate confirmar a reserva do executor,
         # evitando um job de outra revisao por corrida entre requests.
         with self.repositorio.lock:
@@ -6158,7 +5953,6 @@ class PreparadorJobStudio:
                 return False, erro
             ok = executar_job_gcode_em_background(
                 grbl, plano.programa(),
-                reset_ctrl=reset_ctrl if plano.origem == "matriz" else None,
                 origem=plano.origem,
                 usar_parametros_arquivo=plano.usar_parametros_arquivo,
                 parametros_job=plano.configuracao,
@@ -6172,8 +5966,8 @@ class PreparadorJobStudio:
 _preparador_jobs = PreparadorJobStudio(_repositorio_projeto)
 
 
-def iniciar_job_selecionado(grbl, reset_ctrl, fonte_esperada=None, revisao_esperada=None):
-    return _preparador_jobs.iniciar(grbl, reset_ctrl, fonte_esperada, revisao_esperada)
+def iniciar_job_selecionado(grbl, fonte_esperada=None, revisao_esperada=None):
+    return _preparador_jobs.iniciar(grbl, fonte_esperada, revisao_esperada)
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
@@ -6268,7 +6062,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
     def do_POST(self):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE
         tamanho = int(self.headers.get("Content-Length", 0))
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
@@ -6327,7 +6121,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE, _imagem_origem
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
@@ -6369,12 +6163,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "conectar_portas":
             p_grbl = dados.get("porta_grbl", _grbl_global.porta_atual)
-            p_reset = dados.get("porta_reset", _reset_global.porta)
+            p_reset = dados.get("porta_reset".porta)
             ok_grbl = _grbl_global.conectar(p_grbl)
             # Conectar() desarma e fecha SEMPRE os GPIOs fisicos antes de trocar a porta.
-            ok_reset = _reset_global.conectar(p_reset)
-            self._enviar_json({"ok": bool(ok_grbl and ok_reset), "grbl": ok_grbl,
-                               "reset": ok_reset, "modo_z": obter_estado_modo_z()})
+            self._enviar_json({"ok": bool(ok_grbl), "grbl": ok_grbl,
+                               "modo_z": obter_estado_modo_z()})
             return
 
         if acao == "jog":
@@ -6425,8 +6218,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             elif cmd in ("abort", "jog_cancel", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica. "
-                            "Arduino de reset nao e interrompido por este comando."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -6497,10 +6289,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if _matriz_atual is None or not np.any(_matriz_atual): raise ValueError("Importe imagem primeiro.")
                 linhas,_,_=compilar_matriz_para_estudio(_matriz_atual)
                 prog=[b for b in analisar_gcode_hibrido("\n".join(linhas)) if b["tipo"]!="z"]
-                # Feed baixo fixo para primeiro teste. Nenhum GPIO/Arduino reset.
+                # Feed baixo fixo para primeiro teste. Nenhum GPIO Z.
                 for b in prog:
                     if b["tipo"]=="xy": b["feed"]=100.0
-                ok=executar_job_gcode_em_background(_grbl_global,prog,reset_ctrl=None,origem="teste_xy",nome_programa="Teste XY sem Z")
+                ok=executar_job_gcode_em_background(_grbl_global,prog,origem="teste_xy",nome_programa="Teste XY sem Z")
             self._enviar_json({"ok":ok,"erro":None if ok else "Teste XY nao iniciado; confira log."},200 if ok else 409)
             return
         if acao == "iniciar_job":
@@ -6508,42 +6300,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": False, "erro": "Home XY por chaves nao confirmado nesta conexao. Execute Home XY antes da plotagem."}, 409)
                 return
             ok, mensagem = iniciar_job_selecionado(
-                _grbl_global, _reset_global,
+                _grbl_global,
                 fonte_esperada=dados.get("fonte_esperada"),
                 revisao_esperada=dados.get("revisao_esperada"),
             )
             self._enviar_json({"ok": ok, "mensagem": mensagem,
                                "erro": None if ok else mensagem}, 200 if ok else 409)
-            return
-
-        if acao == "reset_mecanico":
-            if _grbl_global.modo_simulacao and not _reset_global.simulado:
-                self._enviar_json({"ok": False, "erro": "GRBL simulado: Arduino de reset REAL bloqueado."}, 409)
-                return
-            if not _grbl_global.modo_simulacao and _reset_global.simulado:
-                self._enviar_json({"ok": False, "erro": "Arduino de reset fisico nao conectado."}, 409)
-                return
-            sub = dados.get("subcmd", "completo")
-            if sub == "completo":
-                ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
-                if ok_reset:
-                    _imagem_origem = None
-                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8), "Matriz vazia")
-                else:
-                    self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
-                    return
-            elif sub == "descer":
-                ok_reset, _ = _reset_global.descer_atuadores()
-            elif sub == "subir":
-                ok_reset, _ = _reset_global.subir_atuadores()
-            elif sub == "varrer":
-                ok_reset, _ = _reset_global.varrer_eixo_x_linha(250.0)
-            elif sub == "home":
-                ok_reset, _ = _reset_global.home_eixo_x_linha()
-            else:
-                self._enviar_json({"ok": False, "erro": "Subcomando reset desconhecido."}, 400)
-                return
-            self._enviar_json({"ok": bool(ok_reset)})
             return
 
         if acao == "gerar_padrao":
@@ -6610,7 +6372,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "terminal_cmd":
             cmd = dados.get("cmd", "")
-            res = executar_comando_terminal_integrado(cmd, _grbl_global, _reset_global)
+            res = executar_comando_terminal_integrado(cmd, _grbl_global)
             if _matriz_atual is not None and res.get("atualizar_matriz"):
                 atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({
@@ -6630,7 +6392,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    global _grbl_global, _reset_global, SIMULADO
+    global _grbl_global, SIMULADO
 
     parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
@@ -6643,13 +6405,10 @@ def main():
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
-    # O operador habilita Z explicitamente na interface somente apos Home XY.
+    # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
     if not grbl_conectado:
         registrar_log("GRBL nao esta pronto; Z mantido bloqueado.", "erro")
-
-    _reset_global = ControladorResetArduino()
-    _reset_global.conectar("SIMULADO" if SIMULADO else PORTA_ARDUINO_RESET)
 
     # Inicializa sem imagem ou trajetoria de demonstracao.
     matriz_inicial = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
@@ -6675,7 +6434,6 @@ def main():
     finally:
         sistema_ativo.clear()
         _grbl_global.parar_grbl()
-        _reset_global.fechar()
 
 
 if __name__ == "__main__":
