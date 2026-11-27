@@ -5350,8 +5350,7 @@ async function testarXY44(){
 
 async function alterarModoZ(habilitar) {
   if (habilitar && !confirm(
-    'Habilitar GPIOs e reles Z REAIS na Raspberry Pi?\n' +
-    'Confirme Home XY concluido, area livre, parada fisica independente e cabecote protegido.'
+    'Ativar Z físico? Mantenha a área livre e a parada de emergência acessível.'
   )) return;
   const resposta = await apiPost('definir_modo_z', { habilitar, confirmado: habilitar });
   if (!resposta.ok) alert(resposta.erro || 'Nao foi possivel alterar o modo Z.');
