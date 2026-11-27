@@ -720,5 +720,55 @@ class SmartV46Tests(unittest.TestCase):
                     self.assertTrue(m.executar_comando_terminal_integrado(consulta,grbl,None)['ok'])
                 self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$$\n',b'$G\n',b'$#\n'])
 
+    def test_recuperacao_aceita_status_intercalado_com_modal(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            porta.estado='Alarm'
+            self.assertTrue(grbl.ler_status_grbl().startswith('<Alarm'))
+            porta.perder_proximos_status=1
+            self.assertFalse(grbl.ler_status_grbl(.05))
+            original=porta.write
+            def escrever(dado):
+                if dado==b'$G\n':
+                    porta.fila.append(('<Alarm|MPos:0,0,0|FS:0,0>',0))
+                    original(dado)
+                    porta.fila.insert(len(porta.fila)-1,('<Alarm|MPos:0,0,0|FS:0,0>',0))
+                    return len(dado)
+                return original(dado)
+            porta.write=escrever
+            ok,msg=grbl.consultar_status_diagnostico()
+            self.assertTrue(ok,msg)
+            self.assertIn('<Alarm',msg)
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+
+    def test_reset_sem_banner_sem_ack_incerto_recupera_alarm(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_em_execucao',False), patch.object(m,'_operacao_manual',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            original=porta.write
+            def escrever(dado):
+                if dado==b'\x18':
+                    porta.estado='Alarm'
+                    return len(dado)
+                return original(dado)
+            porta.write=escrever
+            self.assertTrue(grbl.parar_grbl())
+            self.assertTrue(m.reservar_operacao('manual'))
+            try:
+                ok,msg=grbl.consultar_status_diagnostico()
+                self.assertTrue(ok,msg)
+                self.assertIn('<Alarm',msg)
+                self.assertTrue(grbl._serial_sincronizada)
+                self.assertFalse(grbl.home_xy_referenciado)
+                self.assertEqual(porta.estado,'Alarm')
+            finally:
+                m.liberar_operacao()
+
 if __name__ == '__main__':
     unittest.main()
