@@ -779,6 +779,19 @@ class SmartV46Tests(unittest.TestCase):
             finally:
                 m.liberar_operacao()
 
+    def test_home_idle_timeout_longo_somente_com_idle_confirmado(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl,'_ler_status_nolock',wraps=grbl._ler_status_nolock) as ler:
+                self.assertTrue(grbl.status_pre_home().startswith('<Idle|'))
+                self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_IDLE_S)
+                self.assertGreater(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
+                self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
+                self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
+                self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,0.5)
+
     def test_status_atrasado_parado_evitar_recuperacao_modal(self):
         import threading
         grbl=m.ControladorGRBL()

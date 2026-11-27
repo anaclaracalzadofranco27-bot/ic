@@ -594,7 +594,7 @@ class ControladorGRBL:
                     return self._status_sem_resposta_nolock(epoch, anterior)
             if diagnostico_parado:
                 # A espera da resposta anterior e a cadencia nao consomem
-                # os 3 segundos de resposta da nova consulta.
+                # o prazo de resposta da nova consulta.
                 limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
             if not self._consultar_status_nolock(limite, epoch):
                 return ""
@@ -619,7 +619,11 @@ class ControladorGRBL:
             registrar_log(
                 f"Status ?#{self._status_seq} sem leitura atualizada "
                 f"(espera {self._faltas_status}/3; pendente={self._status_pendente}; "
-                f"buffer={len(self._rx_buffer)} bytes). Ultimo: {self.ultimo_status_raw or 'nenhum'}",
+                f"buffer={len(self._rx_buffer)} bytes; "
+                f"tempo desde envio de ?={time.perf_counter()-self._ultimo_envio_status:.3f}s). "
+                f"Ultimo: {self.ultimo_status_raw or 'nenhum'}"
+                if self._ultimo_envio_status is not None else
+                f"Status sem resposta atualizada; nenhum '?' enviado nesta sessao. Ultimo: {self.ultimo_status_raw or 'nenhum'}",
                 "aviso")
             # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
             # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
@@ -663,7 +667,13 @@ class ControladorGRBL:
             return ""
         # Primeiro aproveita um report atrasado e solicita outro fresco.
         # So usa $G se o report antigo realmente nao chegou.
-        st = self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+        # Prazo longo apenas com Home reservado/sem jog pendente e ultimo
+        # Idle. Recuperacao de perda em movimento conserva o prazo anterior.
+        timeout = (TIMEOUT_STATUS_HOME_IDLE_S
+                   if pre_home and self.ultimo_status_raw.startswith("<Idle|")
+                   and not self._status_pendente and self._comando_pendente is None
+                   else TIMEOUT_STATUS_PARADO_S)
+        st = self._ler_status_nolock(timeout, diagnostico_parado=True)
         if st and not self._status_pendente and not st.startswith("<Alarm:"):
             return st
         if (self._serial_sincronizada and self._status_pendente
