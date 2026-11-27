@@ -593,7 +593,7 @@ def obter_estado_modo_z():
         "simulado": modo == "simulacao",
         "mensagem": {
             "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
-            "teste_xy": "Plotagem somente XY; testes manuais Z por comando explicito.",
+            "teste_xy": "GPIOs Z em repouso; acionamento preparado por operacao.",
             "completo": "Z fisico habilitado: operar somente apos Home XY.",
             "desconectado": "GRBL desconectado; Z fisico bloqueado.",
             "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
@@ -731,7 +731,7 @@ def validar_conexao_fisica_z(alvo_xy=None):
     if modo == "desconectado":
         return False, "Bloqueado: GRBL fisico nao conectado."
     if modo == "teste_xy":
-        return False, "Teste fisico XY: Z fisico bloqueado; habilite-o expressamente apos Home XY."
+        return False, "GPIOs Z nao preparados para esta operacao."
     grbl = globals()["_grbl_global"]
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
@@ -4598,8 +4598,8 @@ class MotorExecucaoGCode:
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
-                if modo_z not in ("simulacao", "completo"):
-                    registrar_log(f"Job com Z bloqueado no modo {modo_z}. Habilite Z fisico apos Home XY.", "erro")
+                if modo_z not in ("simulacao", "completo", "teste_xy"):
+                    registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
             validar_programa_antes_movimento(self.grbl, self.programa)
         except (ValueError, RuntimeError) as exc:
@@ -4657,14 +4657,23 @@ class MotorExecucaoGCode:
             if not ok_cal:
                 raise RuntimeError(erro_cal)
             validar_snapshot_geometria_job(config_job)
-            if any(b.get("tipo") == "z" for b in programa) and obter_modo_z_efetivo() not in ("simulacao", "completo"):
-                raise RuntimeError("Modo Z alterado antes do job; reles Z bloqueados.")
+            usa_z = any(b.get("tipo") == "z" for b in programa)
+            if usa_z and obter_modo_z_efetivo() not in ("simulacao", "completo", "teste_xy"):
+                raise RuntimeError("Conexao Z indisponivel antes do job.")
             if self.origem == "teste_xy":
                 bloquear_z_fisico("Teste de trajetoria somente XY")
             if not grbl.preparar_grbl():
                 raise RuntimeError("GRBL nao ficou pronto; nenhum comando executado.")
             validar_programa_antes_movimento(grbl, programa)
             validar_snapshot_geometria_job(config_job)
+            # O Iniciar da plotagem ja solicita a execucao do programa.
+            # Inicializa GPIOs em repouso somente se o programa contem Z.
+            if usa_z and obter_modo_z_efetivo() == "teste_xy":
+                ok_z, detalhe_z = habilitar_z_fisico()
+                if not ok_z:
+                    raise RuntimeError(detalhe_z)
+            if usa_z and obter_modo_z_efetivo() not in ("simulacao", "completo"):
+                raise RuntimeError("GPIOs Z nao preparados para a operacao.")
             contexto = {
                 "usar_parametros_arquivo": usar_parametros_arquivo,
                 "config_job": config_job,
@@ -4699,9 +4708,11 @@ class MotorExecucaoGCode:
         except Exception as exc:
             _job_progresso["erro"] = str(exc)
             registrar_log(f"JOB {origem} INTERROMPIDO: {exc}", "erro")
-            if obter_modo_z_efetivo() == "completo":
-                bloquear_z_fisico("Ciclo interrompido: confira diagnostico antes de rearmar")
         finally:
+            # Libera os GPIOs tanto no sucesso quanto na falha, sem exigir
+            # que o operador altere um modo manual entre trabalhos.
+            if MODO_Z_FISICO_HABILITADO or reles_z:
+                bloquear_z_fisico("Operacao encerrada")
             _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
             liberar_operacao()
 
@@ -4967,7 +4978,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
           <div id="dro-pn" style="color:#fbbf24;">Pn: —</div>
-          <div id="estado-modo-z" style="font-size:10px;color:var(--accent);">Z físico bloqueado por padrão</div>
+          <div id="estado-modo-z" style="font-size:10px;color:var(--accent);">Cabeçote Z em repouso</div>
         </div>
       </div>
     </div>
@@ -4983,7 +4994,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
 
       <div class="row"><button class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home XY</button></div>
-      <div id="v44-ref" style="font-size:10px;color:#fbbf24;">Grade provisoria; ciclo pode iniciar no Home.</div>
+      <div id="v44-ref" style="font-size:10px;color:var(--muted);">Origem da grade</div>
       <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
       <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
 
@@ -4995,14 +5006,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div class="card-title">Operação</div>
       <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
 
-          <div style="font-size:11px;color:var(--muted);line-height:1.5;">Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar. O modo físico Z é configurado na aba Cabeçote Z.</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.5;">Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar. Use o teste somente XY para percorrer sem pulsos.</div>
         </div>
       </div>
       <div id="aba-posicionamento" class="painel-aba" role="tabpanel" aria-labelledby="tab-posicionamento" hidden>
     <div class="card" style="border-color:#10b981;">
       <div class="card-title">Mover para coordenadas XY</div>
       <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Mover para XY</button></div>
-      <div class="row"><button class="btn btn-emerald" onclick="confirmarPino44()">Confirmar centro do pino atual</button></div>
     </div>
     <!-- JOG MANUAL UGS & CALIBRACAO ZERO -->
     <div class="card">
@@ -5073,17 +5083,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <span>Cabeçote Z</span>
         <span style="font-size:10px;color:var(--accent);">Acionamento protegido</span>
       </div>
-      <div style="border:1px solid rgba(148,163,184,.3);padding:8px;border-radius:6px;margin:5px 0 9px;">
-        <div style="display:flex;gap:7px;margin-top:7px;flex-wrap:wrap;">
-          <button class="btn btn-sky" onclick="alterarModoZ(false)">Plotagem somente XY</button>
-          <button class="btn btn-amber" onclick="alterarModoZ(true)">Plotagem com Z</button>
-        </div>
-        <div style="font-size:10px;color:var(--muted);margin-top:6px;">
-          Os botões acima definem o modo da plotagem.
-          Para testar Z, clique diretamente em um GPIO abaixo: na CNC real, o clique aciona o teste físico.
-          Posicione o cabeçote em condição segura, com área livre; na simulação, não há acionamento real.
-        </div>
-      </div>
+      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste direto dos GPIOs. Na CNC real, o clique aciona o cabeçote; mantenha a área livre.</div>
       <div class="gpio-grid">
         <button class="gpio-btn" onclick="testarNivelZ(1)">1:GPIO5</button>
         <button class="gpio-btn" onclick="testarNivelZ(2)">2:GPIO6</button>
@@ -5433,10 +5433,6 @@ async function irXY44(){
   if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
   const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
 }
-async function confirmarPino44(){
-  if(!confirm('O cabecote esta visualmente sobre o centro de um pino dentro da area Z? Confirme apenas apos medir e verificar fisicamente.'))return;
-  const r=await apiPost('confirmar_pino_ref',{confirmado:true});if(!r.ok)alert(r.erro); await carregarEstadoInicial();
-}
 let primeiroPinoPendente44 = null;
 async function confirmarPrimeiroPino44(){
   const alvo = primeiroPinoPendente44;
@@ -5448,14 +5444,6 @@ async function confirmarPrimeiroPino44(){
 async function testarXY44(){
   if(!confirm('Percorrer a imagem sem pulsos Z, a F100? Confirme caminho livre e parada fisica.'))return;
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
-}
-
-async function alterarModoZ(habilitar) {
-  // O clique explicito em Habilitar Z fisico autoriza somente o armamento.
-  // O servidor continua validando Home, conexao e estado antes de habilitar.
-  const resposta = await apiPost('definir_modo_z', { habilitar, confirmado: habilitar });
-  if (!resposta.ok) alert(resposta.erro || 'Nao foi possivel alterar o modo Z.');
-  await atualizarStatus();
 }
 
 async function testarNivelZ(nv) {
@@ -5490,7 +5478,7 @@ async function iniciarJob() {
   if (revisaoProjeto === null) { alert('Atualize o estado antes de iniciar uma plotagem.'); return; }
   if (!descricaoTrabalho) { alert('Carregue uma imagem ou um G-code antes de iniciar.'); return; }
   const descricao = descricaoTrabalho;
-  if (!confirm('Iniciar plotagem usando: ' + descricao + '?\nA fonte e os parametros serao congelados ate o fim do job.')) return;
+  if (!confirm('Iniciar plotagem usando: ' + descricao + '?\nNa CNC real, o ciclo executa XY e os pulsos Z do trabalho. A fonte e os parametros serao congelados ate o fim do job.')) return;
   const resposta = await apiPost('iniciar_job', {
     fonte_esperada: fonteJobAtiva, revisao_esperada: revisaoProjeto
   });
@@ -5702,7 +5690,7 @@ function desenharMatriz() {
       ctx.strokeRect(rx-4, ry-4, 8, 8);
       ctx.fillStyle = '#38bdf8';
       ctx.font = '10px monospace';
-      ctx.fillText(configCoord.pino_ref_confirmado ? 'Pino ref.' : 'Pino ref. provisório', rx+7, ry+15);
+      ctx.fillText('Origem da grade', rx+7, ry+15);
       ctx.restore();
     }
     if (posCabecote.valido) {
@@ -5769,7 +5757,7 @@ async function carregarEstadoInicial() {
   }
   if (d.coord) {
     configCoord = d.coord;
-    document.getElementById('v44-ref').textContent = (d.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + d.coord.pino_ref.join(', ') + (d.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
+    document.getElementById('v44-ref').textContent = 'Origem da grade: ' + d.coord.pino_ref.join(', ');
     if (d.coord.plot_x_min !== undefined) document.getElementById('inp-plot-xmin').value = d.coord.plot_x_min;
     if (d.coord.plot_x_max !== undefined) document.getElementById('inp-plot-xmax').value = d.coord.plot_x_max;
     if (d.coord.plot_y_min !== undefined) document.getElementById('inp-plot-ymin').value = d.coord.plot_y_min;
@@ -5834,7 +5822,7 @@ async function atualizarStatus() {
   try {
     const res = await fetch('/api/status');
     const st = await res.json();
-    if(st.coord) document.getElementById('v44-ref').textContent = (st.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + st.coord.pino_ref.join(', ') + (st.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
+    if(st.coord) document.getElementById('v44-ref').textContent = 'Origem da grade: ' + st.coord.pino_ref.join(', ');
     const posicaoValida = st.posicao_valida === true;
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
@@ -5853,8 +5841,8 @@ async function atualizarStatus() {
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
-        teste_xy: 'Plotagem somente XY — teste manual Z disponível',
-        completo: 'Operacao fisica completa — Z habilitado',
+        teste_xy: 'Z em repouso — testes diretos disponíveis',
+        completo: 'Z preparado para a operação atual',
         desconectado: 'GRBL desconectado — Z bloqueado',
         inconsistente: 'Falha de modo — Z bloqueado'
       };
@@ -6335,21 +6323,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
             self._enviar_json({"ok": True})
             return
-        if acao == "confirmar_pino_ref":
-            global PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO
-            if dados.get("confirmado") is not True or not _grbl_global.home_xy_referenciado:
-                raise ValueError("Home valido e confirmacao visual do centro exigidos.")
-            bloquear_z_fisico("Referencia de pino alterada")
-            st=ler_status_com_retentativa(_grbl_global)
-            leitura = _grbl_global.capturar_posicao()
-            if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not _grbl_global.posicao_trabalho_confirmada(leitura):
-                raise ValueError("GRBL nao confirmou posicao Idle.")
-            x,y=leitura.wpos[:2]
-            if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
-            PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
-            if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)
-            self._enviar_json({"ok":True,"coord":obter_estado_coordenadas()})
-            return
         if acao == "config_janela_plotagem":
             estado = configurar_janela_plotagem(
                 dados.get("usar_janela_plotagem"), dados.get("modo_janela_plotagem", "encaixar"),
@@ -6367,24 +6340,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ok_reset = _reset_global.conectar(p_reset)
             self._enviar_json({"ok": bool(ok_grbl and ok_reset), "grbl": ok_grbl,
                                "reset": ok_reset, "modo_z": obter_estado_modo_z()})
-            return
-
-        if acao == "definir_modo_z":
-            habilitar = dados.get("habilitar")
-            if not isinstance(habilitar, bool):
-                self._enviar_json({"ok": False, "erro": "Informe habilitar=true ou false."}, 400)
-                return
-            if habilitar:
-                if dados.get("confirmado") is not True:
-                    self._enviar_json({"ok": False, "erro": "Confirme explicitamente a habilitacao fisica de Z."}, 400)
-                    return
-                ok_z, mensagem = habilitar_z_fisico()
-            else:
-                ok_z = bloquear_z_fisico("Operador selecionou Teste fisico XY")
-                mensagem = "Teste fisico XY ativo: reles Z bloqueados."
-            self._enviar_json({"ok": ok_z, "mensagem": mensagem,
-                               "erro": None if ok_z else mensagem, "modo_z": obter_estado_modo_z()},
-                              200 if ok_z else 409)
             return
 
         if acao == "jog":
