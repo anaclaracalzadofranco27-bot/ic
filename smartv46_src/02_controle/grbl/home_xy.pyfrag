@@ -241,8 +241,8 @@
         e cancelamento imediato de toda a fila no primeiro contato.
         """
         pendentes = tuple(pendentes)
-        if len(pendentes) != 1:
-            raise RuntimeError("Busca independente exige exatamente um eixo.")
+        if not pendentes or len(set(pendentes)) != len(pendentes) or not set(pendentes).issubset({"X", "Y"}):
+            raise RuntimeError("Busca Home requer X, Y ou ambos.")
         estado = self._status_home_xy(parado=True)
         if not estado.startswith("<Idle"):
             raise RuntimeError("GRBL precisa estar Idle antes de iniciar fluxo Home.")
@@ -315,7 +315,7 @@
                     f"{e}{deslocamentos[e]:.3f}" for e in pendentes
                 ) + f" F{feed:.1f}"
                 if not algum_jog:
-                    registrar_log("HOME BUSCA INDEPENDENTE: " + comando, "info")
+                    registrar_log("HOME BUSCA " + "/".join(pendentes) + ": " + comando, "info")
                 fila_vazia_confirmada = False
                 ok, resposta = self.enviar_comando(
                     comando, timeout=5.0, logar=False
@@ -349,36 +349,46 @@
         )
 
     def _home_xy_busca_independente(self, direcoes, cursos, passo, feed, recuos):
-        """Busca X e depois Y; registra cada contato e recuo confirmado."""
+        """Busca XY conjunta; apos cada contato, somente eixos pendentes avancam."""
         estado = self._status_home_xy(parado=True)
-        registrar_log("Home independente: X, depois Y; chaves iniciais: "
+        registrar_log("Home XY simultaneo; chaves iniciais: "
                       + (pinos_ativos(estado) or "livres"), "info")
         encontrados = set()
-        # Libera chaves iniciais antes da busca. Pn:Y pode ser compartilhado
-        # pelas duas extremidades; nao presume origem so por Pn inicial.
+        percorrido = {"X": 0.0, "Y": 0.0}
+        # Pn:Y pode representar a chave oposta. Preserva liberacao inicial.
         for eixo in ("X", "Y"):
             estado = self._status_home_xy(parado=True)
             if eixo in pinos_ativos(estado):
                 self._recuar_chave_home(eixo, direcoes[eixo], feed, recuos[eixo],
                                        "Liberando chave inicial " + eixo)
-        for eixo in ("X", "Y"):
-            self._estado_home_xy("Buscando chave " + eixo, eixo)
+        while encontrados != {"X", "Y"}:
+            pendentes = tuple(e for e in ("X", "Y") if e not in encontrados)
+            estado = self._status_home_xy(parado=True)
+            if any(e in pinos_ativos(estado) for e in pendentes):
+                raise RuntimeError("Chave pendente acionada antes da busca; confira origem e sensores.")
+            antes = dict(zip(("X", "Y"), self.mpos[:2]))
+            self._estado_home_xy("Buscando chave " + "/".join(pendentes), "/".join(pendentes))
             contatos, estado = self._buscar_xy_em_fluxo_home(
-                (eixo,), direcoes, cursos, {eixo: 0.0}, passo, feed
+                pendentes, direcoes, cursos, percorrido, passo, feed
             )
-            if eixo not in contatos:
-                raise RuntimeError(f"Busca do eixo {eixo} encerrada por limite de {cursos[eixo]:.1f} mm sem Pn:{eixo}.")
-            registrar_log("HOME: Pn:" + eixo + " detectado; eixo localizado.", "ok")
-            self._recuar_chave_home(eixo, direcoes[eixo], feed, recuos[eixo],
-                                   "Recuando " + eixo + " apos contato")
-            encontrados.add(eixo)
+            for eixo in pendentes:
+                indice = 0 if eixo == "X" else 1
+                delta = direcoes[eixo] * (self.mpos[indice] - antes[eixo])
+                if delta < -0.06 or percorrido[eixo] + delta > cursos[eixo] + 0.06:
+                    raise RuntimeError("Deslocamento Home fora do curso/sentido de " + eixo)
+                percorrido[eixo] += max(0.0, delta)
+            if not contatos:
+                raise RuntimeError("Busca Home encerrada sem Pn:" + "/".join(pendentes) +
+                                   "; limite de curso ou tempo atingido.")
+            registrar_log("HOME: Pn:" + "/".join(sorted(contatos)) + " detectado.", "ok")
+            self._recuar_chaves_home(contatos, direcoes, feed, recuos,
+                                     "Recuando chaves apos contato")
+            encontrados.update(contatos)
             self.home_xy_estado["chaves_encontradas"] = sorted(encontrados)
             registrar_log("HOME: chaves encontradas e liberadas "
                           + "/".join(sorted(encontrados))
                           + "; pendente(s): "
                           + ("/".join(e for e in ("X","Y") if e not in encontrados) or "nenhum"), "ok")
-        if encontrados != {"X", "Y"}:
-            raise RuntimeError("Home incompleto: faltam chaves X/Y.")
 
 
     def _verificar_origem_home(self, mpos_home):

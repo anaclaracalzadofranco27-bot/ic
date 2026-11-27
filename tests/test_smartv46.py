@@ -458,7 +458,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl = m.ControladorGRBL()
         with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
             self.assertTrue(grbl.conectar('SIMULADO'))
-            # Contatos em distancias distintas exercitam busca independente.
+            # Contatos em distancias distintas exercitam busca simultanea e retomada de um eixo.
             grbl.ser.home_simulado_x = -3.0
             grbl.ser.home_simulado_y = -8.0
             cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
@@ -467,11 +467,12 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(ok,msg)
                 jogs=[c.args[0] for c in escrever.call_args_list if c.args[0].startswith(b'$J=')]
                 self.assertTrue(jogs)
-                self.assertTrue(all((b' X' in j) != (b' Y' in j) for j in jogs))
-                eixos=['X' if b' X' in j else 'Y' for j in jogs]
-                self.assertIn('X',eixos)
-                self.assertIn('Y',eixos)
-                self.assertNotIn('X',eixos[eixos.index('Y'):])
+                self.assertIn(b'X-5.000 Y-5.000',jogs[0])
+                recuo_x=next(i for i,j in enumerate(jogs) if b'X5.000' in j and b' Y' not in j)
+                restantes=jogs[recuo_x+1:]
+                self.assertTrue(restantes)
+                self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
+                self.assertTrue(any(b'Y-5.000' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
