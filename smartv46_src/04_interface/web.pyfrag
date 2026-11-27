@@ -355,7 +355,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <span>Cabeçote Z</span>
         <span style="font-size:10px;color:var(--accent);">Acionamento protegido</span>
       </div>
-      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste direto dos GPIOs. Na CNC real, o clique aciona o cabeçote; mantenha a área livre.</div>
+      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste elétrico dos GPIOs (1–8): isole fisicamente a alimentação dos atuadores antes de clicar. Teste 't' e Seq 1..8 continuam sendo testes físicos na área Z.</div>
       <div class="gpio-grid">
         <button class="gpio-btn" onclick="testarNivelZ(1)">1:GPIO5</button>
         <button class="gpio-btn" onclick="testarNivelZ(2)">2:GPIO6</button>
@@ -719,7 +719,7 @@ async function testarXY44(){
 }
 
 async function testarNivelZ(nv) {
-  const resultado = await apiPost('testar_z', { nivel: nv });
+  const resultado = await apiPost('testar_gpio_isolado', { nivel: nv });
   if (!resultado.ok) alert('Falha no acionamento Z: ' + ((resultado.info && resultado.info.erro) || resultado.erro || 'consulte os logs'));
 }
 

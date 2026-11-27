@@ -278,12 +278,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True})
             return
 
-        if acao == "testar_z":
+        if acao in ("testar_z", "testar_gpio_isolado"):
             if _job_em_execucao:
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
             nv = int(dados.get("nivel", 1))
-            ok, info = acionar_eixo_z(nv)
+            if acao == "testar_gpio_isolado":
+                registrar_log("Teste eletrico GPIO: alimentacao dos atuadores deve estar isolada fisicamente.", "aviso")
+            ok, info = acionar_eixo_z(nv, teste_eletrico=(acao == "testar_gpio_isolado"))
             self._enviar_json({"ok": ok, "info": info, "erro": None if ok else info.get("erro")}, 200 if ok else 409)
             return
 
