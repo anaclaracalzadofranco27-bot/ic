@@ -223,9 +223,14 @@ def consultar_status_para_z(grbl):
     Nao inicia movimento nem aceita coordenadas antigas.
     """
     with grbl.lock:
-        if (not _job_em_execucao and _tipo_operacao in (None, "manual")
-                and grbl.ultimo_status_raw.startswith("<Idle|")):
-            status = grbl._status_parado_nolock()
+        if grbl.ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
+            if not _job_em_execucao and _tipo_operacao in (None, "manual"):
+                status = grbl._status_parado_nolock()
+            else:
+                # Antes de cada pulso, XY ja deve estar parado. Aguarda a
+                # telemetria nova sem iniciar sondagem modal no job.
+                status = grbl._ler_status_nolock(
+                    timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         else:
             status = grbl._ler_status_nolock(timeout=0.7, prazo_apos_envio=True)
         return status, grbl.capturar_posicao()

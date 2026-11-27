@@ -337,6 +337,24 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(grbl.wpos[:2],[0,0])
             self.assertFalse(grbl._status_pendente)
 
+    def test_tres_esperas_em_idle_nao_invalidam_home_por_contador(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            self.assertTrue(grbl.executar_home_xy_chaves(**vars(m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)))[0])
+            grbl.ser.atraso_proximo_status_s=0.30
+            with patch.object(m,'_job_em_execucao',True), patch.object(m,'_tipo_operacao','job'):
+                for _ in range(3):
+                    self.assertFalse(grbl.ler_status_grbl(timeout=0.02))
+                self.assertTrue(grbl.home_xy_referenciado)
+                self.assertTrue(grbl._serial_sincronizada)
+                self.assertFalse(grbl.status_recente())
+                self.assertFalse(grbl.posicao_trabalho_confirmada())
+                status,leitura=m.consultar_status_para_z(grbl)
+                self.assertTrue(status.startswith('<Idle|'))
+                self.assertTrue(grbl.posicao_trabalho_confirmada(leitura))
+
     def test_status_sem_resposta_bloqueia_reenvios_e_home(self):
         import time
         from unittest.mock import Mock
