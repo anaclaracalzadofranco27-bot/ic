@@ -2550,19 +2550,31 @@ class ControladorGRBL:
         if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_limpo.upper()):
             return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
 
+        ajuste_xy = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:\.\d+)?)", cmd_limpo)
+        if re.match(r"^\$(?:100|101|110|111|120|121)\s*=", cmd_limpo) and (
+                not ajuste_xy or not math.isfinite(float(ajuste_xy[2])) or float(ajuste_xy[2]) <= 0):
+            return False, "Parametro de calibracao XY deve ser positivo e finito."
         timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
         if registrar_no_terminal:
             registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
 
         linhas_resposta = []
         with self.lock:
-            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$", "$G", "$#", "$I", "$N"):
+            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N"):
                 return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
             if not self._serial_sincronizada:
                 if not self._garantir_sessao_nolock(2.5):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
+            if ajuste_xy:
+                if _job_em_execucao or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
+                    return False, "Calibracao indisponivel durante movimento, Home ou job."
+                status = self._status_parado_nolock()
+                if (not status or not status.startswith(("<Idle|", "<Idle>"))
+                        or not self._serial_sincronizada or self._status_pendente
+                        or self._comando_pendente is not None or operacao_cancelada()):
+                    return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
             if self._status_pendente:
                 consulta = cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X")
                 status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
@@ -2621,6 +2633,10 @@ class ControladorGRBL:
                             if linha == "ok":
                                 if cmd_limpo == "$$":
                                     self.config_eeprom = cfg_nova
+                                if ajuste_xy:
+                                    self.config_eeprom["$" + ajuste_xy[1]] = ajuste_xy[2]
+                                    if ajuste_xy[1] in ("100", "101"):
+                                        self.invalidar_home_xy("Passos/mm XY alterados; execute novo Home.")
                                 if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
                         if linha == "ok":
@@ -3347,6 +3363,8 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
             "=== COMANDOS DO TERMINAL INTEGRADO (UGS + SMART MATRIX) ===\n"
             "  [GRBL / UGS]  $$ (Consultar EEPROM) | $# (Offsets) | $G (Modais) | $I (Info) | $N (Startup)\n"
             "                $X (Destravar; requer novo Home) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
+            "  [CALIBRACAO XY] $100/$101 (passos/mm), $110/$111 (velocidade), $120/$121 (aceleracao).\n"
+            "                  Ex.: $101=38.632. Altere com a maquina parada. Passos/mm exigem novo Home.\n"
             "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
             "                ? e $# exibem dados NATIVOS GRBL; Home usa sentidos NATIVOS.\n"
             "  [PINOS Z]     PINOS (Mostra sequencia GPIO [5, 6, 16, 27, 23, 17, 24, 25] e pulsos)\n"
@@ -3461,8 +3479,21 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         bloquear_z_fisico("Movimento manual pelo terminal")
         ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
         return {"ok":ok,"resposta":det or st}
+    ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
+    if ajuste:
+        codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
+        if not math.isfinite(float(valor)) or float(valor) <= 0:
+            return {"ok": False, "resposta": "Informe um valor positivo e finito."}
+        ok, resp = ctrl_grbl.gravar_parametro_grbl(codigo, valor)
+        if ok:
+            msg = f"${codigo}={valor} gravado no GRBL."
+            if codigo in ("100", "101"):
+                msg += " Passos/mm alterados: execute novo Home XY."
+            registrar_terminal("SYS", msg, "ok")
+            return {"ok": True, "resposta": msg}
+        return {"ok": False, "resposta": resp}
     if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
-        return {"ok":False,"resposta":"Terminal restrito a consultas, G21/G90/G54 e G1 X... Y... F... absolutos. Use Home para referenciar."}
+        return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
