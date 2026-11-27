@@ -462,10 +462,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="top-bar">
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">❖ Mapa Tatil 2D & 3D</button>
-        <button class="btn btn-emerald" onclick="carregarPadrao('flor')">✿ Flor no Meio (50,50)</button>
-        <button class="btn" onclick="carregarPadrao('domo')">◎ Domo</button>
         <button class="btn" onclick="carregarPadrao('rampa_x')">⇄ Rampa Calibracao X</button>
-        <button class="btn" onclick="carregarPadrao('usp')">⊞ Logo USP</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <label class="btn btn-emerald" style="cursor:pointer;">

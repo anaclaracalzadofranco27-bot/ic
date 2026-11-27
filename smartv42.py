@@ -2990,7 +2990,7 @@ def processar_imagem_para_matriz(
     t0 = time.perf_counter()
 
     if Image is None:
-        return gerar_padrao_teste("domo", niveis_max), 1.0
+        raise RuntimeError("Biblioteca Pillow indisponivel; nao foi possivel processar a imagem.")
 
     if isinstance(caminho_ou_pil, str):
         img_pil = Image.open(caminho_ou_pil).convert("RGB")
@@ -3053,28 +3053,11 @@ def processar_imagem_para_matriz(
     return matriz.astype(np.uint8), tempo_ms
 
 
-def gerar_padrao_teste(nome="domo", niveis_max=NIVEIS_MAX):
+def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
     h, w = TAMANHO_MATRIZ
     yy, xx = np.mgrid[0:h, 0:w]
     cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
-    nome = (nome or "domo").lower().strip()
-
-    if nome == "flor":
-        # Padrao Flor 3D centralizada exatamente no meio (cx=49.5, cy=49.5)
-        dx = xx - cx
-        dy = yy - cy
-        r = np.sqrt(dx ** 2 + dy ** 2)
-        theta = np.arctan2(dy, dx)
-        # 6 petalas + miolo elevado no centro (50,50)
-        raio_petala = 18.0 + 11.0 * np.cos(6.0 * theta)
-        out = np.zeros((h, w), dtype=np.uint8)
-        mask_petala = (r <= raio_petala) & (r >= 7.5)
-        if np.any(mask_petala):
-            out = calcular_niveis_por_distancia(mask_petala.astype(np.uint8), max(1, niveis_max - 2))
-        # Miolo central exatamente em (50,50) com altura maxima (Nivel 8)
-        mask_miolo = r <= 8.5
-        out[mask_miolo] = int(niveis_max)
-        return out
+    nome = str(nome or "").lower().strip()
 
     if nome == "piramide":
         dx = np.abs(xx - cx) / (w * 0.38)
@@ -3113,33 +3096,8 @@ def gerar_padrao_teste(nome="domo", niveis_max=NIVEIS_MAX):
             out[47:53, x_col] = nv
         return out
 
-    if nome == "usp":
-        out = np.zeros((h, w), dtype=np.uint8)
-        out[12:16, 12:88] = 4
-        out[84:88, 12:88] = 4
-        out[12:88, 12:16] = 4
-        out[12:88, 84:88] = 4
-        # U
-        out[28:68, 20:25] = 8
-        out[28:68, 33:38] = 8
-        out[63:68, 20:38] = 8
-        # S
-        out[28:33, 43:61] = 8
-        out[28:50, 43:48] = 8
-        out[46:51, 43:61] = 8
-        out[46:68, 56:61] = 8
-        out[63:68, 43:61] = 8
-        # P
-        out[28:68, 66:71] = 8
-        out[28:33, 66:80] = 8
-        out[46:51, 66:80] = 8
-        out[28:51, 75:80] = 8
-        return out
+    raise ValueError("Padrao de teste desconhecido ou removido.")
 
-    r2 = (xx - cx) ** 2 + (yy - cy) ** 2
-    raio_max = 28.0
-    mascara = r2 <= (raio_max ** 2)
-    return calcular_niveis_por_distancia(mascara.astype(np.uint8), niveis_max)
 
 
 # ==============================================================================
@@ -3176,7 +3134,7 @@ def montar_pontos(matriz):
     return pontos
 
 
-def compilar_matriz_para_estudio(matriz, modo_operacao="Domo Gaussiano 3D"):
+def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
     """
     Compila a matriz 100x100 em instrucoes G-Code e pontos de trajetoria,
     usando `indice_para_mm_fisico(x_idx, y_idx)` para que as coordenadas X/Y em mm
@@ -4379,10 +4337,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="top-bar">
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">❖ Mapa Tatil 2D & 3D</button>
-        <button class="btn btn-emerald" onclick="carregarPadrao('flor')">✿ Flor no Meio (50,50)</button>
-        <button class="btn" onclick="carregarPadrao('domo')">◎ Domo</button>
         <button class="btn" onclick="carregarPadrao('rampa_x')">⇄ Rampa Calibracao X</button>
-        <button class="btn" onclick="carregarPadrao('usp')">⊞ Logo USP</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <label class="btn btn-emerald" style="cursor:pointer;">
@@ -5899,9 +5854,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "gerar_padrao":
-            _imagem_origem = None
-            padrao = dados.get("padrao", "domo")
+            padrao = dados.get("padrao")
             nova = gerar_padrao_teste(padrao, NIVEIS_MAX)
+            _imagem_origem = None
             atualizar_matriz_global(nova, f"Padrao: {padrao.upper()}", descartar_importacao=True)
             self._enviar_json({"ok": True})
             return

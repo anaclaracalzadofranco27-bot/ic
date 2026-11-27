@@ -439,9 +439,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "gerar_padrao":
-            _imagem_origem = None
-            padrao = dados.get("padrao", "domo")
+            padrao = dados.get("padrao")
             nova = gerar_padrao_teste(padrao, NIVEIS_MAX)
+            _imagem_origem = None
             atualizar_matriz_global(nova, f"Padrao: {padrao.upper()}", descartar_importacao=True)
             self._enviar_json({"ok": True})
             return

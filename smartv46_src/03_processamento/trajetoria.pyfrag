@@ -32,7 +32,7 @@ def montar_pontos(matriz):
     return pontos
 
 
-def compilar_matriz_para_estudio(matriz, modo_operacao="Domo Gaussiano 3D"):
+def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
     """
     Compila a matriz 100x100 em instrucoes G-Code e pontos de trajetoria,
     usando `indice_para_mm_fisico(x_idx, y_idx)` para que as coordenadas X/Y em mm
