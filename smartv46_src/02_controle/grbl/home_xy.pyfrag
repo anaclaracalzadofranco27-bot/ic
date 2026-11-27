@@ -32,7 +32,8 @@
                 return status
             raise RuntimeError("Home aguardava Idle sem jog pendente: "
                                + (status or self.erro_serial or "sem resposta"))
-        status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S)
+        status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
+                                      prazo_apos_envio=True)
         if status:
             if not status.startswith(("<Idle", "<Jog")):
                 raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
@@ -348,7 +349,7 @@
             "Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento."
         )
 
-    def _home_xy_busca_independente(self, direcoes, cursos, passo, feed, recuos):
+    def _home_xy_busca_sincronizada(self, direcoes, cursos, passo, feed, recuos):
         """Busca XY conjunta; apos cada contato, somente eixos pendentes avancam."""
         estado = self._status_home_xy(parado=True)
         registrar_log("Home XY simultaneo; chaves iniciais: "
@@ -478,7 +479,7 @@
                 f"recuo apos contato X={recuo:.1f}, Y={recuo_y:.1f} mm.", "info"
             )
             busca_iniciada = True
-            self._home_xy_busca_independente(
+            self._home_xy_busca_sincronizada(
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )

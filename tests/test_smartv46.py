@@ -467,12 +467,12 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(ok,msg)
                 jogs=[c.args[0] for c in escrever.call_args_list if c.args[0].startswith(b'$J=')]
                 self.assertTrue(jogs)
-                self.assertIn(b'X-5.000 Y-5.000',jogs[0])
+                self.assertIn(b'X-3.000 Y-3.000 F300.0',jogs[0])
                 recuo_x=next(i for i,j in enumerate(jogs) if b'X5.000' in j and b' Y' not in j)
                 restantes=jogs[recuo_x+1:]
                 self.assertTrue(restantes)
                 self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
-                self.assertTrue(any(b'Y-5.000' in j for j in restantes))
+                self.assertTrue(any(b'Y-3.000' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
@@ -791,6 +791,16 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
                 self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,0.5)
+
+    def test_home_status_prazo_contado_apos_envio(self):
+        import threading, time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.20):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl._ultimo_envio_status=time.perf_counter()
+            grbl.ser.atraso_proximo_status_s=0.35
+            self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
+            self.assertFalse(grbl._status_pendente)
 
     def test_status_atrasado_parado_evitar_recuperacao_modal(self):
         import threading
