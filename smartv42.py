@@ -4974,12 +4974,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div style="border:1px solid rgba(148,163,184,.3);padding:8px;border-radius:6px;margin:5px 0 9px;">
         <div style="display:flex;gap:7px;margin-top:7px;flex-wrap:wrap;">
           <button class="btn btn-sky" onclick="alterarModoZ(false)">Somente XY (bloquear Z)</button>
-          <button class="btn btn-amber" onclick="alterarModoZ(true)">Habilitar Z fisico</button>
+          <button class="btn btn-amber" onclick="alterarModoZ(true)">Habilitar Z físico</button>
         </div>
         <div style="font-size:10px;color:var(--muted);margin-top:6px;">
           Simulacao GRBL: Z sempre virtual. Teste fisico XY: Z desativado.
-          Habilitar Z real exige Home XY e confirmacao explicita; reconectar,
-          reiniciar GRBL ou executar Home XY volta a bloquear Z.
+          Z físico: o botão habilita os relés em repouso; os pulsos exigem comando próprio.
+          Mantenha a área livre e a parada de emergência acessível.
         </div>
       </div>
       <div class="gpio-grid">
@@ -5349,9 +5349,8 @@ async function testarXY44(){
 }
 
 async function alterarModoZ(habilitar) {
-  if (habilitar && !confirm(
-    'Ativar Z físico? Mantenha a área livre e a parada de emergência acessível.'
-  )) return;
+  // O clique explicito em Habilitar Z fisico autoriza somente o armamento.
+  // O servidor continua validando Home, conexao e estado antes de habilitar.
   const resposta = await apiPost('definir_modo_z', { habilitar, confirmado: habilitar });
   if (!resposta.ok) alert(resposta.erro || 'Nao foi possivel alterar o modo Z.');
   await atualizarStatus();
