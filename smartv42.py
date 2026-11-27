@@ -62,8 +62,8 @@ JOG_FEED_RATE = 900.0
 
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
-HOME_AUTO_FEED = 500.0
-HOME_AUTO_TRECHO_MM = 5.0
+HOME_AUTO_FEED = 300.0  # perfil Home V46.5 validado pelo operador
+HOME_AUTO_TRECHO_MM = 3.0
 HOME_AUTO_RECUO_X_MM = 5.0
 HOME_AUTO_RECUO_Y_MM = 15.0
 HOME_DIRECOES_GRBL = (-1, -1)
@@ -1854,12 +1854,12 @@ class ControladorGRBL:
             return self._aguardar_grbl_pronto_nolock(timeout-0.35, interromper_se_abortado=False)
         return False
 
-    def ler_status_grbl(self, timeout=1.2):
+    def ler_status_grbl(self, timeout=1.2, prazo_apos_envio=False):
         if not self.ser:
             self._invalidar_leitura_posicao()
             return ""
         with self.lock:
-            return self._ler_status_nolock(timeout)
+            return self._ler_status_nolock(timeout, prazo_apos_envio=prazo_apos_envio)
 
     def _consultar_status_nolock(self, limite, epoch):
         """Um unico limitador para todos os '?' normais (inclusive Home)."""
@@ -1925,7 +1925,8 @@ class ControladorGRBL:
             registrar_terminal("RX", "Resposta nao utilizada em status: " + linha, "aviso")
         return ""
 
-    def _ler_status_nolock(self, timeout=0.5, diagnostico_parado=False):
+    def _ler_status_nolock(self, timeout=0.5, diagnostico_parado=False,
+                            prazo_apos_envio=False):
         self._invalidar_leitura_posicao()
         limite = time.perf_counter() + timeout
         if not self._serial_sincronizada:
@@ -1933,6 +1934,9 @@ class ControladorGRBL:
                 return ""
             limite = time.perf_counter() + timeout
         epoch = self._serial_epoch
+        # Somente consulta nova: a cadencia nao desconta o prazo de resposta.
+        # Nunca amplia a espera de um report pendente em movimento.
+        prazo_novo = prazo_apos_envio and not self._status_pendente
         try:
             if self._status_pendente:
                 prazo_anterior = min(limite, time.perf_counter()+JANELA_STATUS_ATRASADO_S) if diagnostico_parado else limite
@@ -1944,9 +1948,11 @@ class ControladorGRBL:
                 # A espera da resposta anterior e a cadencia nao consomem
                 # o prazo de resposta da nova consulta.
                 limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
+            if prazo_novo and not diagnostico_parado:
+                limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
             if not self._consultar_status_nolock(limite, epoch):
                 return ""
-            if diagnostico_parado:
+            if diagnostico_parado or prazo_novo:
                 limite = time.perf_counter()+timeout
             linha = self._receber_status_nolock(limite, epoch, publicar=True)
             if not linha:
@@ -2700,7 +2706,8 @@ class ControladorGRBL:
                 return status
             raise RuntimeError("Home aguardava Idle sem jog pendente: "
                                + (status or self.erro_serial or "sem resposta"))
-        status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S)
+        status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
+                                      prazo_apos_envio=True)
         if status:
             if not status.startswith(("<Idle", "<Jog")):
                 raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
@@ -3016,7 +3023,7 @@ class ControladorGRBL:
             "Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento."
         )
 
-    def _home_xy_busca_independente(self, direcoes, cursos, passo, feed, recuos):
+    def _home_xy_busca_sincronizada(self, direcoes, cursos, passo, feed, recuos):
         """Busca XY conjunta; apos cada contato, somente eixos pendentes avancam."""
         estado = self._status_home_xy(parado=True)
         registrar_log("Home XY simultaneo; chaves iniciais: "
@@ -3146,7 +3153,7 @@ class ControladorGRBL:
                 f"recuo apos contato X={recuo:.1f}, Y={recuo_y:.1f} mm.", "info"
             )
             busca_iniciada = True
-            self._home_xy_busca_independente(
+            self._home_xy_busca_sincronizada(
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
