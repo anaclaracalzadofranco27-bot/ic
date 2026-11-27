@@ -2693,19 +2693,38 @@ class ControladorGRBL:
         if passos is not None:
             self.home_xy_estado["passos"] = passos
 
+    def _aguardar_idle_home(self):
+        """Aguarda transicao normal Jog/Run -> Idle, sem emitir movimento."""
+        limite = time.monotonic() + 6.0
+        status = self.status_pre_home()
+        aviso = False
+        while True:
+            if operacao_cancelada() or _job_pausado:
+                raise RuntimeError("Home XY cancelado pelo operador/Hold.")
+            if status.startswith(("<Alarm", "ALARM:")):
+                raise RuntimeError("GRBL em Alarm. Identifique e corrija a causa; confirme parada fisica antes de novo Home.")
+            leitura = self.capturar_posicao()
+            if (status.startswith("<Idle|") and leitura.mpos_valido
+                    and leitura.recente() and leitura.ultimo_status_raw == status):
+                return status
+            if not status.startswith(("<Jog|", "<Run|")):
+                raise RuntimeError("Home sem estado/posicao confirmados: "
+                                   + (status or self.erro_serial or "sem resposta"))
+            if time.monotonic() >= limite:
+                raise RuntimeError("Movimento anterior nao terminou; Home nao enviou novo jog. Ultimo: " + status)
+            if not aviso:
+                registrar_log("Home: aguardando termino do movimento anterior, sem enviar novo jog.", "info")
+                aviso = True
+            time.sleep(0.05)
+            status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
+                                          prazo_apos_envio=True)
+
     def _status_home_xy(self, parado=False):
         """Espera longa somente sem jog pendente; nunca usa Pn antigo."""
         if operacao_cancelada() or _job_pausado:
             raise RuntimeError("Home XY cancelado pelo operador/Hold.")
         if parado:
-            status = self.status_pre_home()
-            leitura = self.capturar_posicao()
-            if (status.startswith("<Idle|") and leitura.mpos_valido
-                    and leitura.recente() and leitura.ultimo_status_raw == status
-                    and not operacao_cancelada()):
-                return status
-            raise RuntimeError("Home aguardava Idle sem jog pendente: "
-                               + (status or self.erro_serial or "sem resposta"))
+            return self._aguardar_idle_home()
         status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
                                       prazo_apos_envio=True)
         if status:
@@ -3121,13 +3140,9 @@ class ControladorGRBL:
                 raise RuntimeError("Conexao GRBL inconsistente: Home XY bloqueado.")
             if operacao_cancelada():
                 raise RuntimeError("Home cancelado antes da busca.")
-            # Nao enviar G21/G90/G54 nem $$ como se a falha fosse de EEPROM
-            # quando a placa ainda esta em Alarm/Jog/Hold ou sem comunicacao.
-            estado_inicial = self.status_pre_home()
-            if estado_inicial.startswith(("<Alarm", "ALARM:")):
-                raise RuntimeError("GRBL em Alarm. Identifique e corrija a causa, confirme parada fisica e use Desbloquear alarme antes de novo Home.")
-            if not estado_inicial.startswith("<Idle"):
-                raise RuntimeError("Home exige GRBL Idle antes de iniciar; " + (estado_inicial or self.erro_serial or "sem status confirmado") + ". Consulte ? no terminal.")
+            # $ exige repouso no firmware. Aguarda a transicao em vez de
+            # rejeitar um Jog/Run transitorio; nao emite movimento anterior.
+            self._aguardar_idle_home()
             ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl()
             obrigatorios = ("$13", "$20", "$21", "$22")
             if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
@@ -3135,16 +3150,9 @@ class ControladorGRBL:
             for chave in obrigatorios:
                 if float(parametros_grbl[chave]) != 0:
                     raise RuntimeError(f"Home XY por software requer {chave}=0. Revise a placa; EEPROM nao alterada.")
-            # Verifica novamente depois de $$; nenhum modal e enviado em Alarm.
-            estado_preparacao = self.status_pre_home()
-            if not estado_preparacao.startswith("<Idle"):
-                raise RuntimeError("GRBL nao confirmou Idle apos consultar $$: " + (estado_preparacao or self.erro_serial or "sem status"))
-            # Define unidades/modo antes dos jogs; nao altera parametros $$.
-            for comando in ("G21", "G90", "G54"):
-                ok, detalhe = self.enviar_comando(comando, timeout=5.0, logar=False)
-                if not ok:
-                    raise RuntimeError(f"GRBL recusou {comando}: {detalhe}")
-            # A busca ja exige Idle e sensores atuais na entrada.
+            # Como no V46.5, os jogs declaram G91/G21 no proprio bloco.
+            # G54/G90 sao definidos na gravacao da origem apos os recuos.
+            # A entrada da busca confirma estado e sensores atuais.
             registrar_log(
                 f"Home XY CONFIG: X {'+' if direcao_x > 0 else '-'}, "
                 f"Y {'+' if direcao_y > 0 else '-'}, "
