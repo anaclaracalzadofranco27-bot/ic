@@ -30,6 +30,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 pins = int(np.count_nonzero(_matriz_atual)) if _matriz_atual is not None else 0
                 linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
                 coord = obter_estado_coordenadas()
+                imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
@@ -41,6 +42,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
+                "imagem_cinza_direta": imagem_cinza_direta,
                 "usar_parametros_arquivo": fonte["usar_parametros_arquivo"],
                 "linhas_importadas": linhas_importadas,
                 "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
@@ -420,7 +422,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
                 if ok_reset:
                     _imagem_origem = None
-                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8))
+                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8), "Matriz vazia")
                 else:
                     self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
                     return
@@ -447,6 +449,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "mudar_profundidade":
+            if _modo_operacao_atual == "Imagem em tons de cinza (sem IA)":
+                self._enviar_json({"ok": False, "erro": "Imagem sem IA usa niveis fixos de cinza. Carregue uma imagem IA para mudar a profundidade."}, 409)
+                return
             modo = dados.get("modo", "distancia")
             if modo not in ("distancia", "luminancia", "binario"):
                 self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
@@ -468,23 +473,29 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "upload_imagem":
+            processamento = dados.get("processamento", "ia")
+            if processamento not in ("ia", "cinza"):
+                raise ValueError("Processamento de imagem invalido.")
+            if Image is None:
+                raise ValueError("Biblioteca Pillow indisponivel.")
             b64_str = dados.get("imagem_b64", "")
             if "," in b64_str:
                 b64_str = b64_str.split(",", 1)[1]
-            raw = base64.b64decode(b64_str)
-            if Image is not None:
-                pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
-                _imagem_origem = pil_img.copy()
+            raw = base64.b64decode(b64_str, validate=True)
+            with Image.open(io.BytesIO(raw)) as arquivo:
+                pil_img = arquivo.convert("RGBA" if processamento == "cinza" else "RGB")
+            if processamento == "cinza":
+                nova, _ = processar_imagem_cinza_para_matriz(pil_img)
+                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True)
+                _imagem_origem = None
+            else:
                 modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
                 if modo not in ("distancia", "luminancia", "binario"):
-                    self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
-                    return
-                nova, _ = processar_imagem_para_matriz(
-                    pil_img,
-                    modo_profundidade=modo,
-                )
-                MODO_PROFUNDIDADE = modo
+                    raise ValueError("Modo de profundidade invalido.")
+                nova, _ = processar_imagem_para_matriz(pil_img, modo_profundidade=modo)
                 atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True)
+                _imagem_origem = pil_img.copy()
+                MODO_PROFUNDIDADE = modo
             self._enviar_json({"ok": True})
             return
 

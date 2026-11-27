@@ -183,6 +183,33 @@ def processar_imagem_para_matriz(
     return matriz.astype(np.uint8), tempo_ms
 
 
+def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
+    """Mapa direto de luminancia: preto=0, branco=Z8, sem segmentacao/ONNX."""
+    if Image is None:
+        raise RuntimeError("Biblioteca Pillow indisponivel.")
+    if not isinstance(niveis_max, int) or not 1 <= niveis_max <= NIVEIS_MAX:
+        raise ValueError("Quantidade de niveis invalida.")
+    t0 = time.perf_counter()
+    if isinstance(caminho_ou_pil, str):
+        with Image.open(caminho_ou_pil) as arquivo:
+            rgba = arquivo.convert("RGBA")
+    else:
+        rgba = caminho_ou_pil.convert("RGBA")
+    # Pixels transparentes nao devem criar pinos ativos.
+    fundo = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+    cinza = Image.alpha_composite(fundo, rgba).convert("L")
+    iw, ih = cinza.size
+    escala = min(TAMANHO_MATRIZ[1] / iw, TAMANHO_MATRIZ[0] / ih)
+    w, h = max(1, round(iw * escala)), max(1, round(ih * escala))
+    amostra = cinza.resize((w, h), Image.Resampling.NEAREST)
+    # Quantizacao fixa e arredondada: sem normalizar contraste nem forcar Z>=1.
+    pixels = np.asarray(amostra, dtype=np.uint16)
+    matriz = ((pixels * niveis_max + 127) // 255).astype(np.uint8)
+    tempo_ms = (time.perf_counter() - t0) * 1000.0
+    registrar_log(f"Imagem em tons de cinza sem IA ({tempo_ms:.1f} ms).")
+    return matriz, tempo_ms
+
+
 def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
     h, w = TAMANHO_MATRIZ
     yy, xx = np.mgrid[0:h, 0:w]

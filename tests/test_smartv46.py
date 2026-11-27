@@ -51,5 +51,24 @@ class SmartV46Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 m.processar_imagem_para_matriz(None)
 
+    def test_cinza_direto_sem_ia_e_sem_z0(self):
+        from PIL import Image
+        imagem = Image.fromarray(np.tile(np.array([0, 32, 64, 128, 192, 255], dtype=np.uint8), (3, 1)))
+        with patch.object(m, 'carregar_sessao_onnx', side_effect=AssertionError("IA nao deve ser chamada")), patch.object(m, '_segmentar_fallback_otsu', side_effect=AssertionError("Nao segmentar")):
+            matriz, _ = m.processar_imagem_cinza_para_matriz(imagem)
+        self.assertEqual(matriz.shape, (50, 100))
+        self.assertEqual(set(np.unique(matriz)), {0, 1, 2, 4, 6, 8})
+        encaixada = m.aplicar_janela_na_matriz(matriz)
+        linhas, pontos, _ = m.compilar_matriz_para_estudio(encaixada)
+        programa = m.analisar_gcode_hibrido('\n'.join(linhas))
+        self.assertEqual(len(pontos), int(np.count_nonzero(encaixada)))
+        self.assertEqual(sum(b['tipo'] == 'z' for b in programa), len(pontos))
+        self.assertEqual(sum(b['tipo'] == 'xy' for b in programa), len(pontos) + int(m.VOLTAR_ORIGEM))
+        self.assertTrue(all(encaixada[p['y'], p['x']] > 0 for p in pontos))
+        vazia, _ = m.processar_imagem_cinza_para_matriz(Image.new('RGBA', (4, 4), (255, 255, 255, 0)))
+        linhas, pontos, _ = m.compilar_matriz_para_estudio(m.aplicar_janela_na_matriz(vazia))
+        self.assertEqual((linhas, pontos), ([], []))
+        self.assertIn('inp-file-cinza', m.HTML_CONCEITUAL)
+
 if __name__ == '__main__':
     unittest.main()

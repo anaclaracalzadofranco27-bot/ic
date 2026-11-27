@@ -3053,6 +3053,33 @@ def processar_imagem_para_matriz(
     return matriz.astype(np.uint8), tempo_ms
 
 
+def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
+    """Mapa direto de luminancia: preto=0, branco=Z8, sem segmentacao/ONNX."""
+    if Image is None:
+        raise RuntimeError("Biblioteca Pillow indisponivel.")
+    if not isinstance(niveis_max, int) or not 1 <= niveis_max <= NIVEIS_MAX:
+        raise ValueError("Quantidade de niveis invalida.")
+    t0 = time.perf_counter()
+    if isinstance(caminho_ou_pil, str):
+        with Image.open(caminho_ou_pil) as arquivo:
+            rgba = arquivo.convert("RGBA")
+    else:
+        rgba = caminho_ou_pil.convert("RGBA")
+    # Pixels transparentes nao devem criar pinos ativos.
+    fundo = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+    cinza = Image.alpha_composite(fundo, rgba).convert("L")
+    iw, ih = cinza.size
+    escala = min(TAMANHO_MATRIZ[1] / iw, TAMANHO_MATRIZ[0] / ih)
+    w, h = max(1, round(iw * escala)), max(1, round(ih * escala))
+    amostra = cinza.resize((w, h), Image.Resampling.NEAREST)
+    # Quantizacao fixa e arredondada: sem normalizar contraste nem forcar Z>=1.
+    pixels = np.asarray(amostra, dtype=np.uint16)
+    matriz = ((pixels * niveis_max + 127) // 255).astype(np.uint8)
+    tempo_ms = (time.perf_counter() - t0) * 1000.0
+    registrar_log(f"Imagem em tons de cinza sem IA ({tempo_ms:.1f} ms).")
+    return matriz, tempo_ms
+
+
 def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
     h, w = TAMANHO_MATRIZ
     yy, xx = np.mgrid[0:h, 0:w]
@@ -4325,10 +4352,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">❖ Mapa Tatil 2D & 3D</button>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <label class="btn btn-emerald" style="cursor:pointer;">
           ⬆ Carregar Imagem IA (ONNX)
           <input type="file" id="inp-file-img" accept="image/*" style="display:none;" onchange="enviarImagemIA(this)">
+        </label>
+        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; tons intermediarios = Z1 a Z7.">
+          ⬆ Carregar imagem em tons de cinza
+          <input type="file" id="inp-file-cinza" accept="image/*" style="display:none;" onchange="enviarImagemIA(this, 'cinza')">
         </label>
         <label class="btn btn-sky" style="cursor:pointer;" title="Importe XY logico (X negativo, Y positivo); conversao ao GRBL automatica; Z aos GPIOs">
           ⬆ Importar G-code logico XY + Z
@@ -4734,16 +4765,19 @@ async function importarGcodeHibrido(input) {
     ' blocos. Z nao sera enviado ao GRBL.';
 }
 
-async function enviarImagemIA(input) {
+async function enviarImagemIA(input, processamento = 'ia') {
   if (!input.files || !input.files[0]) return;
+  const arquivo = input.files[0];
+  input.value = '';
   const reader = new FileReader();
   reader.onload = async function(e) {
     const modo = document.getElementById('sel-profundidade').value;
-    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo });
+    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, processamento });
     if (!resp.ok) { alert(resp.erro || 'Falha ao carregar imagem.'); return; }
     await carregarEstadoInicial();
   };
-  reader.readAsDataURL(input.files[0]);
+  reader.onerror = () => alert('Nao foi possivel ler a imagem.');
+  reader.readAsDataURL(arquivo);
 }
 
 async function enviarCmdTerminal() {
@@ -4957,6 +4991,10 @@ async function carregarEstadoInicial() {
     av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
     document.getElementById('badge-origem').textContent = `⌖ Home G54 (0,0) · passo 3 mm`;
   }
+  const cinzaDireto = d.imagem_cinza_direta === true;
+  const seletorProf = document.getElementById('sel-profundidade');
+  seletorProf.disabled = cinzaDireto;
+  seletorProf.title = cinzaDireto ? 'Tons de cinza diretos: niveis fixos, sem IA. Carregue uma imagem IA para usar estes modos.' : 'Modo de profundidade da imagem IA.';
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
   const info = document.getElementById('preview-gcode-info');
@@ -4976,7 +5014,7 @@ async function carregarEstadoInicial() {
   } else {
     info.textContent = '';
     info.style.display = 'none';
-    titulo.textContent = 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
   }
   document.getElementById('box-gcode').textContent = (d.gcode || []).slice(0, 180).join('\n');
   document.getElementById('badge-qtd-pinos').textContent = previaGcode
@@ -5425,6 +5463,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 pins = int(np.count_nonzero(_matriz_atual)) if _matriz_atual is not None else 0
                 linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
                 coord = obter_estado_coordenadas()
+                imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
@@ -5436,6 +5475,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
+                "imagem_cinza_direta": imagem_cinza_direta,
                 "usar_parametros_arquivo": fonte["usar_parametros_arquivo"],
                 "linhas_importadas": linhas_importadas,
                 "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
@@ -5815,7 +5855,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
                 if ok_reset:
                     _imagem_origem = None
-                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8))
+                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8), "Matriz vazia")
                 else:
                     self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
                     return
@@ -5842,6 +5882,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "mudar_profundidade":
+            if _modo_operacao_atual == "Imagem em tons de cinza (sem IA)":
+                self._enviar_json({"ok": False, "erro": "Imagem sem IA usa niveis fixos de cinza. Carregue uma imagem IA para mudar a profundidade."}, 409)
+                return
             modo = dados.get("modo", "distancia")
             if modo not in ("distancia", "luminancia", "binario"):
                 self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
@@ -5863,23 +5906,29 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "upload_imagem":
+            processamento = dados.get("processamento", "ia")
+            if processamento not in ("ia", "cinza"):
+                raise ValueError("Processamento de imagem invalido.")
+            if Image is None:
+                raise ValueError("Biblioteca Pillow indisponivel.")
             b64_str = dados.get("imagem_b64", "")
             if "," in b64_str:
                 b64_str = b64_str.split(",", 1)[1]
-            raw = base64.b64decode(b64_str)
-            if Image is not None:
-                pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
-                _imagem_origem = pil_img.copy()
+            raw = base64.b64decode(b64_str, validate=True)
+            with Image.open(io.BytesIO(raw)) as arquivo:
+                pil_img = arquivo.convert("RGBA" if processamento == "cinza" else "RGB")
+            if processamento == "cinza":
+                nova, _ = processar_imagem_cinza_para_matriz(pil_img)
+                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True)
+                _imagem_origem = None
+            else:
                 modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
                 if modo not in ("distancia", "luminancia", "binario"):
-                    self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
-                    return
-                nova, _ = processar_imagem_para_matriz(
-                    pil_img,
-                    modo_profundidade=modo,
-                )
-                MODO_PROFUNDIDADE = modo
+                    raise ValueError("Modo de profundidade invalido.")
+                nova, _ = processar_imagem_para_matriz(pil_img, modo_profundidade=modo)
                 atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True)
+                _imagem_origem = pil_img.copy()
+                MODO_PROFUNDIDADE = modo
             self._enviar_json({"ok": True})
             return
 

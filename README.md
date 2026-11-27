@@ -38,6 +38,10 @@ Ao solicitar uma alteracao no projeto com o GitHub conectado, o assistente pode 
 
 Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot. Caso uma verificacao falhe, o bot nao publica os arquivos gerados. Consulte a aba [Actions](https://github.com/anaclaracalzadofranco27-bot/ic/actions) para acompanhar o resultado; a execucao manual do workflow na main tambem permite resincronizar. Uma atualizacao no GitHub nao instala automaticamente o codigo na Raspberry Pi.
 
+## Importar imagem em tons de cinza (sem IA)
+
+Use o botao "Carregar imagem em tons de cinza" para converter diretamente a luminancia em niveis discretos: preto = Z0 (nao plotar), branco = Z8, valores intermediarios arredondados para Z1 a Z7. Pixels transparentes sao tratados como fundo preto. A imagem mantem a proporcao e passa pelo encaixe na janela fisica existente, sem segmentacao, ONNX ou normalizacao de contraste. O compilador ignora todos os pontos de nivel zero. O seletor de profundidade da IA fica desabilitado enquanto esta matriz estiver carregada. Importe uma imagem IA para voltar aos modos de profundidade.
+
 ## Coordenadas e protecoes
 
 X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.
