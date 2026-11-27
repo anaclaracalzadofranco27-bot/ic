@@ -1,0 +1,73 @@
+# =============================================================================
+# 2. DIAGNÓSTICO DE ALARMES, LIMITES E CONTROLADOR GRBL 1.1 + FUNÇÕES UGS
+# =============================================================================
+def explicar_alarme(linha):
+    codigo = linha.split(":", 1)[1].strip() if ":" in linha else ""
+    return f"{linha} = {ALARMES_GRBL.get(codigo, 'codigo fora da tabela, veja a doc do firmware')}"
+
+
+def explicar_erro_grbl(linha):
+    codigo = linha.split(":", 1)[1].strip() if ":" in linha else ""
+    desc = ERROS_GRBL.get(codigo, "erro GRBL desconhecido")
+    return f"{linha} ({desc})"
+
+
+def pinos_ativos(status):
+    m = RE_PINOS_GRBL.search(status or "")
+    return m.group(1) if m else ""
+
+
+def explicar_pinos(status):
+    pinos = pinos_ativos(status)
+    fins = "/".join(p for p in pinos if p in "XYZABC")
+    outros = "".join(p for p in pinos if p not in "XYZABC")
+    texto = ""
+    if fins:
+        texto += f" | fim de curso acionado: {fins}"
+    if outros:
+        texto += f" | outras entradas ativas: {outros}"
+    return texto
+
+
+def avaliar_status_para_mover(status):
+    if not status:
+        return False, "GRBL nao respondeu ao '?'"
+    if not status.startswith("<Idle"):
+        return False, f"GRBL nao esta Idle para movimento: {status}"
+    fins_xy = "/".join(p for p in pinos_ativos(status) if p in "XY")
+    if fins_xy and not IGNORAR_FIM_DE_CURSO:
+        return False, f"fim de curso {fins_xy} acionado com a maquina parada"
+    return True, ""
+
+
+def fora_dos_limites(x_mm, y_mm):
+    return not (math.isfinite(x_mm) and math.isfinite(y_mm) and
+                XY_X_MIN-0.000001 <= x_mm <= XY_X_MAX+0.000001 and
+                XY_Y_MIN-0.000001 <= y_mm <= XY_Y_MAX+0.000001)
+
+
+def validar_cantos(tol_mm=3.0):
+    return [] if PINO_REF_CONFIRMADO else ["Grade provisoria: o ciclo pode iniciar no Home; confirme o alinhamento no primeiro ponto antes de pulsar Z."]
+
+
+# Recuo maximo apos tocar uma chave (a chave Y da bancada precisa de ~15 mm
+# para soltar; 20 mm deixa folga sem permitir afastamentos absurdos).
+RECUO_MAX_HOME_MM = 20.0
+# C/D ficam esta distancia ANTES do contato da chave 2 quando ela aciona
+# antes do Y nominal, para que o perimetro nao volte a pressiona-la.
+MARGEM_Y2_CONTATO_MM = 4.0
+
+
+class ErroGeometriaY2(RuntimeError):
+    """Chave 2 achada e liberada, mas a geometria nao comporta 297 mm.
+
+    A posicao continua confiavel (recuo confirmado pelo GRBL), entao o Home
+    nao e invalidado; apenas os cantos C/D nao sao gravados.
+    """
+
+    def __init__(self, mensagem, y_contato, y_alcancavel):
+        super().__init__(mensagem)
+        self.y_contato = float(y_contato)
+        self.y_alcancavel = float(y_alcancavel)
+
+

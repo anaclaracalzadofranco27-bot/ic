@@ -1,0 +1,44 @@
+# ==============================================================================
+# EXECUCAO EM BACKGROUND DA TRAJETORIA COMPLETA
+# ==============================================================================
+
+_job_lock = threading.Lock()
+_job_em_execucao = False
+_operacao_manual = False
+
+def reservar_operacao_manual():
+    """Bloqueia jog/reset/calibracao/testes concorrentes com jobs."""
+    global _operacao_manual, _job_abortar, _job_pausado
+    with _job_lock:
+        if _job_em_execucao or _operacao_manual:
+            return False
+        _operacao_manual = True
+        _job_abortar = False
+        _job_pausado = False
+        abortar_job_evento.clear()
+        return True
+
+def liberar_operacao_manual():
+    global _operacao_manual
+    with _job_lock:
+        _operacao_manual = False
+
+_job_pausado = False
+_job_abortar = False
+_job_progresso = {
+    "ativo": False,
+    "pausado": False,
+    "atual": 0,
+    "total": 0,
+    "x_idx": 99,
+    "y_idx": 0,
+    "x_mm": 0.0,
+    "y_mm": 0.0,
+    "nivel_z": 0,
+    "gpio_atual": 0,
+    "pulsos_atuais": 0,
+    "inicio_ts": 0.0,
+    "aguardando_primeiro_pino": None,
+}
+
+

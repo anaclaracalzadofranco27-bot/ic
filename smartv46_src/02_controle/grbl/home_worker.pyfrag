@@ -1,0 +1,26 @@
+def iniciar_home_xy_em_background(grbl, **parametros):
+    """Reserva a maquina durante todo o Home XY. Abort continua disponivel."""
+    global _operacao_manual, _job_abortar, _job_pausado
+    with _job_lock:
+        if _job_em_execucao or _operacao_manual:
+            return False, "Maquina ocupada com job ou comando manual."
+        _operacao_manual = True
+        _job_abortar = False
+        _job_pausado = False
+        abortar_job_evento.clear()
+    bloquear_z_fisico("Home XY reservado: somente motores X/Y autorizados")
+    def _worker():
+        global _operacao_manual
+        try:
+            grbl.executar_home_xy_chaves(**parametros)
+        finally:
+            with _job_lock:
+                _operacao_manual = False
+    try:
+        threading.Thread(target=_worker, daemon=True, name="home-xy-chaves").start()
+    except Exception as exc:
+        with _job_lock:
+            _operacao_manual = False
+        return False, f"Nao foi possivel iniciar Home XY: {exc}"
+    return True, "Home XY iniciou; acompanhe o estado e use Abortar para interromper."
+

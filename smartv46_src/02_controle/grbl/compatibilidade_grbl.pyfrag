@@ -1,0 +1,70 @@
+    def executar_homing(self):
+        registrar_log("Home $H desabilitado nesta instalacao: exige Z. Use Home XY por chaves.", "erro")
+        return False
+
+    def calibrar_home(self, *args, **kwargs):
+        registrar_log("Calibracao manual e homing $H desativados; execute Home XY automatico.", "erro")
+        return False
+
+
+    def ir_para_g28(self):
+        ok, _ = self.enviar_comando("G28")
+        if ok:
+            self.aguardar_grbl_idle()
+            self.atualizar_status()
+        return ok
+
+    def salvar_g28(self):
+        ok, _ = self.enviar_comando("G28.1")
+        if ok:
+            registrar_log("Posição atual salva como Home Secundário G28 (G28.1)!", "ok")
+        return ok
+
+    def ir_para_g30(self):
+        ok, _ = self.enviar_comando("G30")
+        if ok:
+            self.aguardar_grbl_idle()
+            self.atualizar_status()
+        return ok
+
+    def salvar_g30(self):
+        ok, _ = self.enviar_comando("G30.1")
+        if ok:
+            registrar_log("Posição atual salva como Estacionamento G30 (G30.1)!", "ok")
+        return ok
+
+    def selecionar_wcs(self, wcs="G54"):
+        wcs = wcs.strip().upper()
+        if wcs in ("G54", "G55", "G56", "G57", "G58", "G59"):
+            ok, _ = self.enviar_comando(wcs)
+            if ok:
+                self.wcs_ativo = wcs
+                self.atualizar_status()
+            return ok
+        return False
+
+    def alternar_modo_check(self):
+        ok, _ = self.enviar_comando("$C")
+        self.atualizar_status()
+        return ok
+
+    def acionar_sleep(self):
+        ok, _ = self.enviar_comando("$SLP")
+        self.atualizar_status()
+        return ok
+
+
+def configurar_sistema_coordenadas(**kwargs):
+    global INVERTER_JOG_X, INVERTER_JOG_Y
+    if any(v is not None for k,v in kwargs.items() if k not in ("inverter_jog_x","inverter_jog_y")):
+        raise ValueError("V44 usa Home (0,0), grade cartesiana e area Z; ABCD e espelhamentos desativados.")
+    if kwargs.get("inverter_jog_x") is not None: INVERTER_JOG_X=bool(kwargs["inverter_jog_x"])
+    if kwargs.get("inverter_jog_y") is not None: INVERTER_JOG_Y=bool(kwargs["inverter_jog_y"])
+    return obter_estado_coordenadas()
+
+
+
+def corrigir_identificacao_fisica_ab_cd():
+    raise ValueError("Rotulos ABCD removidos no V44.")
+
+

@@ -1,0 +1,199 @@
+class ControladorGRBL:
+    """Controlador GRBL 1.1 completo com todas as funções do UGS + Calibração de Home + Console Serial."""
+
+    def __init__(self):
+        self.ser = None
+        self.lock = threading.Lock()
+        self.estado = "IDLE"
+        self.mpos = [0.0, 0.0, 0.0]
+        self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
+        self.wpos_grbl = [0.0, 0.0, 0.0]
+        self.wco = [0.0, 0.0, 0.0]
+        self.wco_valido = False
+        self.mpos_valido = False
+        self.wpos_valido = False
+        self.status_valido = False
+        self.ultimo_status_ts = None
+        self._wco_home_xy = None
+        self.wcs_ativo = "G54"
+        self.feed_override = 100
+        self.rapid_override = 100
+        self.spindle_override = 100
+        self.fs_atual = [0.0, 0.0]
+        self.pinos_pn = ""
+        self.ultimo_status_raw = ""
+        self.porta_atual = PORTA_GRBL
+        self.conexao_real = False
+        self.modo_simulacao = False
+        # Referencia XY eh valida somente ate reset, alarme ou reconexao da USB.
+        self.home_xy_referenciado = False
+        self.home_xy_estado = {
+            "ativo": False, "concluido": False, "fase": "Nao referenciado",
+            "eixo": "", "erro": "", "passos": 0,
+        }
+        self.config_eeprom = {}
+        self.offsets_wcs = {}
+        self.estado_parser = "G0 G54 G17 G21 G90 G94"
+
+    def listar_portas_disponiveis(self):
+        portas = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "SIMULADO"]
+        if serial is not None and hasattr(serial, "tools"):
+            try:
+                for p in serial.tools.list_ports.comports():
+                    if p.device not in portas:
+                        portas.insert(0, p.device)
+            except Exception:
+                pass
+        return portas
+
+    def conectar(self, porta=None, baud=None):
+        global SIMULADO, PINO_REF_CONFIRMADO
+        PINO_REF_CONFIRMADO=False
+        self._assinatura_home_v44=None
+        porta = (porta or PORTA_GRBL).strip()
+        baud = baud or BAUD
+        bloquear_z_fisico("Troca/reconexao da porta GRBL")
+        self.invalidar_home_xy("Conexao USB reiniciada")
+        self.estado = "SEM REFERENCIA"
+        self.ultimo_status_raw = ""
+        self.pinos_pn = ""
+        with self.lock:
+            if self.ser and getattr(self.ser, "is_open", False):
+                try:
+                    self.ser.close()
+                except Exception:
+                    pass
+
+            self.conexao_real = False
+            self.modo_simulacao = False
+            if porta.upper() == "SIMULADO" or SIMULADO:
+                self.porta_atual = "SIMULADO"
+                self.modo_simulacao = True
+                self.ser = PortaSimulada("grbl")
+                registrar_log("Conexao GRBL em Modo Simulado (UGS Ready).", "info")
+            elif serial is None:
+                self.ser = None
+                self.porta_atual = "DESCONECTADO"
+                registrar_log("pyserial ausente: conexao fisica indisponivel. Sem fallback para simulacao.", "erro")
+                return False
+            else:
+                candidatas = [porta]
+                for p_alt in ("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                    if p_alt not in candidatas and os.path.exists(p_alt):
+                        candidatas.append(p_alt)
+                conectou_real = False
+                ultimo_erro = ""
+                for p_tentativa in candidatas:
+                    try:
+                        try:
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, exclusive=True)
+                        except TypeError:
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S)
+                        self.porta_atual = p_tentativa
+                        self.conexao_real = True
+                        conectou_real = True
+                        if p_tentativa != porta:
+                            registrar_log(f"Porta {porta} mudou para {p_tentativa}! Conectado automaticamente em {p_tentativa}.", "ok")
+                        else:
+                            registrar_log(f"Porta serial {p_tentativa} aberta ({baud} bps).", "ok")
+                        registrar_terminal("SYS", f"Conectado em {p_tentativa} @ {baud} bps", "ok")
+                        break
+                    except Exception as e:
+                        ultimo_erro = str(e)
+                if not conectou_real:
+                    self.porta_atual = "DESCONECTADO"
+                    self.ser = None
+                    self.conexao_real = False
+                    registrar_log(f"Porta GRBL indisponivel ({ultimo_erro}). JOB BLOQUEADO; reconecte ou execute --simulado.", "erro")
+                    registrar_terminal("SYS", "Falha USB: nenhum movimento sera simulado automaticamente.", "erro")
+                    return False
+
+            t0 = time.perf_counter()
+            if self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S):
+                registrar_log(f"GRBL respondeu em {time.perf_counter() - t0:.2f}s.", "ok")
+            else:
+                registrar_log("Aviso: GRBL nao mandou banner nem respondeu '?'. Tentando acordar...", "aviso")
+                self.ser.write(b"\r\n\r\n")
+                time.sleep(0.5)
+            self.ser.reset_input_buffer()
+
+        status_grbl = self.preparar_grbl()
+        registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
+        pronto, motivo = avaliar_status_para_mover(status_grbl)
+        if not pronto:
+            registrar_log(f"ATENCAO: {motivo}. Do jeito que esta, a trajetoria nao vai comecar.", "aviso")
+            if "fim de curso" in motivo:
+                registrar_log(DICA_FIM_DE_CURSO, "aviso")
+        return bool(pronto and status_grbl.startswith("<Idle"))
+
+    def _ler_linha_nolock(self, limite):
+        pedaco = b""
+        while sistema_ativo.is_set():
+            dados = self.ser.readline()
+            if dados:
+                pedaco += dados
+                if pedaco.endswith(b"\n"):
+                    return pedaco.decode(errors="ignore").strip()
+            elif time.perf_counter() >= limite:
+                break
+        return ""
+
+    def _aguardar_grbl_pronto_nolock(self, timeout=TIMEOUT_BOOT_GRBL_S):
+        inicio = time.perf_counter()
+        limite = inicio + timeout
+        prox_sonda = inicio + 0.2
+        while sistema_ativo.is_set() and time.perf_counter() < limite:
+            linha = self._ler_linha_nolock(min(limite, prox_sonda))
+            if "Grbl" in linha or linha.startswith("<"):
+                if "Grbl" in linha:
+                    registrar_terminal("RX", linha, "ok")
+                if linha.startswith("<"):
+                    self._parse_status(linha)
+                return True
+            if time.perf_counter() >= prox_sonda:
+                self.ser.write(b"?")
+                prox_sonda = time.perf_counter() + 0.25
+        return False
+
+    def ler_status_grbl(self, timeout=1.2):
+        if not self.ser:
+            self._invalidar_leitura_posicao()
+            return ""
+        with self.lock:
+            return self._ler_status_nolock(timeout)
+
+    def _ler_status_nolock(self, timeout=0.5):
+        try:
+            self.ser.write(b"?")
+            limite = time.perf_counter() + timeout
+            while sistema_ativo.is_set() and time.perf_counter() < limite:
+                linha = self._ler_linha_nolock(limite)
+                if linha.startswith("Grbl "):
+                    self.invalidar_home_xy("GRBL reiniciou durante consulta de status")
+                    self.estado = "RESET"
+                    return "<Alarm:Reset>"
+                if linha.startswith("<"):
+                    if self._parse_status(linha):
+                        return linha
+                    continue
+                if linha.startswith("ALARM"):
+                    self.invalidar_home_xy(f"GRBL informou {linha}")
+                    self.estado = "ALARM"
+                    msg = explicar_alarme(linha)
+                    registrar_log(f"GRBL avisou: {msg}", "erro")
+                    registrar_terminal("RX", msg, "erro")
+                    return linha
+        except Exception as e:
+            if "readiness to read" in str(e) or "Input/output error" in str(e) or "Errno 5" in str(e):
+                self.invalidar_home_xy(f"Falha de comunicacao USB: {e}")
+                self.estado = "DESCONECTADO"
+                try:
+                    self.ser.close()
+                except Exception:
+                    pass
+        self._invalidar_leitura_posicao()
+        return ""
+
+    def atualizar_status(self):
+        self.ler_status_grbl(timeout=0.25)
+

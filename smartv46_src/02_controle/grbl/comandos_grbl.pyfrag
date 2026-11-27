@@ -1,0 +1,183 @@
+    def preparar_grbl(self):
+        """Nunca desbloqueia alarmes, ativa modo Check ou simula movimento silenciosamente."""
+        if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
+            registrar_log("Conexao GRBL ausente ou estados fisico/simulado inconsistentes.", "erro")
+            return ""
+        status = ler_status_com_retentativa(self)
+        pronto, motivo = avaliar_status_para_mover(status)
+        if not pronto:
+            registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
+            return ""
+        for comando in ("G21", "G90", "G54"):
+            ok, msg = self.enviar_comando(comando, logar=False)
+            if not ok:
+                registrar_log(f"GRBL recusou {comando}: {msg}", "erro")
+                return ""
+        status = ler_status_com_retentativa(self)
+        return status if avaliar_status_para_mover(status)[0] else ""
+
+    def enviar_byte_tempo_real(self, byte_cmd, descricao=""):
+        if not self.ser:
+            return False
+        try:
+            self.ser.write(byte_cmd)
+            if descricao:
+                registrar_log(descricao, "info")
+                registrar_terminal("RT", descricao, "info")
+            return True
+        except Exception:
+            return False
+
+    def enviar_override_tempo_real(self, tipo):
+        mapa = {
+            "feed_100": (b"\x90", "Feed Override: 100% (0x90)"),
+            "feed_+10": (b"\x91", "Feed Override: +10% (0x91)"),
+            "feed_-10": (b"\x92", "Feed Override: -10% (0x92)"),
+            "feed_+1": (b"\x93", "Feed Override: +1% (0x93)"),
+            "feed_-1": (b"\x94", "Feed Override: -1% (0x94)"),
+            "rapid_100": (b"\x95", "Rapid Override: 100% (0x95)"),
+            "rapid_50": (b"\x96", "Rapid Override: 50% (0x96)"),
+            "rapid_25": (b"\x97", "Rapid Override: 25% (0x97)"),
+            "jog_cancel": (b"\x85", "Jog Cancel em Tempo Real (0x85)"),
+        }
+        if tipo in mapa:
+            b_cmd, desc = mapa[tipo]
+            ok = self.enviar_byte_tempo_real(b_cmd, desc)
+            self.atualizar_status()
+            return ok
+        return False
+
+    def cancelar_jog(self):
+        return self.enviar_override_tempo_real("jog_cancel")
+
+    def soft_reset(self):
+        bloquear_z_fisico("Soft reset do controlador GRBL")
+        self.invalidar_home_xy("Soft reset GRBL")
+        if not self.ser:
+            return False
+        registrar_terminal("TX", "Ctrl+X (0x18 Soft-Reset)", "aviso")
+        with self.lock:
+            try:
+                self.ser.write(b"\x18")
+                limite = time.perf_counter() + 2.5
+                while sistema_ativo.is_set() and time.perf_counter() < limite:
+                    linha = self._ler_linha_nolock(limite)
+                    if linha:
+                        registrar_terminal("RX", linha, "info")
+                    if "Grbl" in linha:
+                        break
+                self.ser.reset_input_buffer()
+            except Exception as e:
+                registrar_log(f"Erro no Soft-Reset: {e}", "erro")
+                return False
+        registrar_log("Soft-Reset (Ctrl+X) enviado ao GRBL.", "aviso")
+        self.atualizar_status()
+        return True
+
+    def parar_grbl(self):
+        """Parada por software imediata: prioridade aos bytes em tempo real.
+
+        NAO pega self.lock nem espera serial/status. Pode interromper leitura
+        e comandos longos em outra thread. Exige E-stop eletrico independente.
+        Ctrl+X invalida toda referencia XY do GRBL.
+        """
+        self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
+        porta = self.ser
+        if porta is None:
+            registrar_log("Abortar: GRBL desconectado; use a parada fisica.", "erro")
+            return False
+        try:
+            porta.write(b"!")
+            porta.write(b"\x18")
+        except Exception as exc:
+            registrar_log(f"FALHA ao enviar abortamento serial: {exc}; use a parada fisica.", "erro")
+            return False
+        registrar_terminal("RT", "Abortar: Feed Hold (!) + Ctrl+X enviados sem espera serial", "aviso")
+        return True
+
+    def enviar_comando(self, comando, timeout=None, logar=True, registrar_no_terminal=True):
+        if not self.ser:
+            return False, "Desconectado"
+        cmd_limpo = comando.strip()
+        if not cmd_limpo:
+            return True, ""
+        if cmd_limpo.upper() == "$H":
+            return False, "Homing $H exige eixo Z nesse firmware. Use Home XY por chaves no SmartV42."
+        # Todas as entradas GRBL (inclusive terminal e jog) obedecem a separacao do Z GPIO.
+        if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_limpo.upper()):
+            return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
+
+        timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
+        if registrar_no_terminal:
+            registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
+
+        linhas_resposta = []
+        with self.lock:
+            try:
+                self.ser.write((cmd_limpo + "\n").encode())
+                limite = time.perf_counter() + timeout
+                while sistema_ativo.is_set():
+                    if time.perf_counter() > limite:
+                        msg_to = f"TIMEOUT esperando 'ok' do GRBL para '{cmd_limpo}'"
+                        if registrar_no_terminal:
+                            registrar_terminal("RX", msg_to, "erro")
+                        return False, msg_to
+                    linha = self._ler_linha_nolock(limite)
+                    if not linha:
+                        continue
+                    if linha.startswith("Grbl "):
+                        self.invalidar_home_xy("GRBL reiniciou durante comando")
+                        return False, "GRBL reiniciou durante comando; refaca Home."
+                    if linha.startswith("<"):
+                        self._parse_status(linha)
+                        continue
+                    if linha == "ok":
+                        if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
+                            self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
+                        if registrar_no_terminal:
+                            registrar_terminal("RX", "ok", "ok")
+                        if logar:
+                            registrar_log(f"Comando {cmd_limpo} executado (ok).", "ok")
+                        return True, "\n".join(linhas_resposta)
+                    if linha.startswith("ALARM"):
+                        self.invalidar_home_xy(f"GRBL retornou {linha}")
+                        msg = f"GRBL retornou {explicar_alarme(linha)}"
+                        registrar_log(msg, "erro")
+                        if registrar_no_terminal:
+                            registrar_terminal("RX", msg, "erro")
+                        return False, msg
+                    if linha.startswith("error"):
+                        msg = explicar_erro_grbl(linha)
+                        registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
+                        if registrar_no_terminal:
+                            registrar_terminal("RX", msg, "erro")
+                        return False, msg
+
+                    linhas_resposta.append(linha)
+                    if registrar_no_terminal:
+                        registrar_terminal("RX", linha, "info")
+                    m_cfg = re.match(r"^\$(\d+)=([-\d.]+)", linha)
+                    if m_cfg:
+                        self.config_eeprom[f"${m_cfg.group(1)}"] = m_cfg.group(2)
+                    if linha.startswith("[GC:"):
+                        self.estado_parser = linha.strip("[]")[3:]
+            except Exception as e:
+                if registrar_no_terminal:
+                    registrar_terminal("RX", f"Erro serial: {e}", "erro")
+                return False, str(e)
+        return False, "interrompido"
+
+    def consultar_configuracoes_grbl(self):
+        ok, resp = self.enviar_comando("$$", timeout=5.0, logar=True)
+        return ok, resp, dict(self.config_eeprom)
+
+    def gravar_parametro_grbl(self, codigo, valor):
+        chave = str(codigo).strip()
+        if not chave.startswith("$"):
+            chave = f"${chave}"
+        cmd = f"{chave}={valor}"
+        ok, resp = self.enviar_comando(cmd, timeout=5.0, logar=True)
+        if ok:
+            self.config_eeprom[chave] = str(valor)
+        return ok, resp
+

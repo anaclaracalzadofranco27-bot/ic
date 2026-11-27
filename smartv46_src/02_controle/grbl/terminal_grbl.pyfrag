@@ -1,0 +1,141 @@
+def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
+    cmd = (texto_cmd or "").strip()
+    if not cmd:
+        return {"ok": True, "resposta": ""}
+
+    up = cmd.upper()
+
+    if up in ("HELP", "AJUDA", "?HELP"):
+        ajuda = (
+            "=== COMANDOS DO TERMINAL INTEGRADO (UGS + SMART MATRIX) ===\n"
+            "  [GRBL / UGS]  $$ (Config EEPROM) | $# (Offsets G54/G28/G30) | $G (Modais) | $I (Info) | $N (Startup)\n"
+            "                $H (Homing) | $X (Destravar) | $C (Check Mode) | $SLP (Sleep) | RESET / CTRL+X\n"
+            "                $3=0..7 (Inverter direcao dos motores X/Y na EEPROM do GRBL)\n"
+            "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
+            "                ? e $# exibem dados NATIVOS GRBL; Home usa sentidos NATIVOS.\n"
+            "                HOME_CAL (Desativado: use Home XY automatico)\n"
+            "  [PINOS Z]     PINOS (Mostra sequencia GPIO [5, 6, 16, 27, 23, 17, 24, 25] e pulsos)\n"
+            "                Z1 a Z8 (Dispara nivel Z) | TESTE_Z (Testa reles 1 a 8) | SEQ_Z (Sequencia 1..8)\n"
+            "                MS=10 ou MS=15,10,10 (Configura duracao do pulso ON, OFF e Pausa em ms)\n"
+            "                PULSOS=7 (Define no de pulsos padrao para todos os niveis)\n"
+            "                PULSOS_NIVEL=1,2,3,4,5,6,7,8 (Define quantos pulsos em cada nivel Z1..Z8)"
+        )
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        for l in ajuda.splitlines():
+            registrar_terminal("SYS", l, "info")
+        return {"ok": True, "resposta": ajuda}
+
+    if up.startswith(("ORIGEM", "SINAL_X")):
+        return {"ok":False,"resposta":"Geometria fixa: X logico negativo = X GRBL positivo; Y direto. Use Home."}
+
+    if up == "PINOS":
+        registrar_terminal("TX", ">>> PINOS", "cmd")
+        cfg = obter_estado_config_z()
+        mapa_str = " | ".join(
+            f"Z{i+1}->GPIO {cfg['pinos_gpio_z'][i]} ({cfg['pulsos_por_nivel'][i]} pulsos)"
+            for i in range(NIVEIS_MAX)
+        )
+        msg = (
+            f"Ordem Oficial Cabeçote: {cfg['pinos_gpio_z']} | "
+            f"Pulso ON={cfg['z_on_ms']}ms, OFF={cfg['z_off_ms']}ms, Pausa={cfg['pausa_z_ms']}ms | "
+            f"{mapa_str}"
+        )
+        registrar_terminal("SYS", msg, "ok")
+        return {"ok": True, "resposta": msg, "config_z": cfg}
+
+    if up in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8"):
+        nv = int(up[1])
+        registrar_terminal("TX", f">>> {up} (GPIO {PINOS_GPIO_Z[nv-1]})", "cmd")
+        if _job_em_execucao:
+            return {"ok": False, "resposta": "Z manual bloqueado durante job."}
+        ok, info = acionar_eixo_z(nv)
+        msg = (f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms" if ok else info.get("erro","Z bloqueado"))
+        registrar_terminal("RX", msg, "ok" if ok else "erro")
+        return {"ok": ok, "resposta": msg}
+
+    if up in ("TESTE_Z", "T"):
+        registrar_terminal("TX", f">>> {up}", "cmd")
+        if _job_em_execucao:
+            return {"ok": False, "resposta": "Teste Z bloqueado durante job."}
+        ok_teste = testar_reles_um_a_um()
+        return {"ok": bool(ok_teste), "resposta": "Teste dos 8 reles concluido." if ok_teste else "Teste Z bloqueado/interrompido."}
+
+    if up == "SEQ_Z":
+        registrar_terminal("TX", ">>> SEQ_Z", "cmd")
+        if _job_em_execucao:
+            return {"ok": False, "resposta": "Sequencia Z bloqueada durante job."}
+        ok_seq = acionar_sequencia_cabecote(ate_nivel=NIVEIS_MAX)
+        return {"ok": bool(ok_seq), "resposta": f"Sequencia {PINOS_GPIO_Z} concluida." if ok_seq else "Sequencia Z interrompida."}
+
+    if up.startswith(("MS=", "ON_MS=")):
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        val_str = cmd.split("=", 1)[1].strip()
+        partes = [float(x.strip()) for x in val_str.split(",") if x.strip()]
+        on_ms = partes[0] if len(partes) >= 1 else None
+        off_ms = partes[1] if len(partes) >= 2 else on_ms
+        pausa_ms = partes[2] if len(partes) >= 3 else None
+        cfg = configurar_parametros_pulsos_z(on_ms=on_ms, off_ms=off_ms, pausa_ms=pausa_ms)
+        return {"ok": True, "resposta": "Tempo de pulso (ms) atualizado.", "config_z": cfg, "atualizar_matriz": True}
+
+    if up.startswith("OFF_MS="):
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        off_ms = float(cmd.split("=", 1)[1].strip())
+        cfg = configurar_parametros_pulsos_z(off_ms=off_ms)
+        return {"ok": True, "resposta": "Tempo OFF (ms) atualizado.", "config_z": cfg, "atualizar_matriz": True}
+
+    if up.startswith("PAUSA_MS="):
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        pausa_ms = float(cmd.split("=", 1)[1].strip())
+        cfg = configurar_parametros_pulsos_z(pausa_ms=pausa_ms)
+        return {"ok": True, "resposta": "Pausa antes de Z (ms) atualizada.", "config_z": cfg, "atualizar_matriz": True}
+
+    if up.startswith("PULSOS="):
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        n_p = int(cmd.split("=", 1)[1].strip())
+        cfg = configurar_parametros_pulsos_z(
+            num_pulsos_fixo=n_p, pulsos_por_nivel=[n_p] * NIVEIS_MAX, usar_fixo=True
+        )
+        return {"ok": True, "resposta": f"Pulsos configurados para {n_p} em todos os niveis.", "config_z": cfg, "atualizar_matriz": True}
+
+    if up.startswith("PULSOS_NIVEL="):
+        registrar_terminal("TX", f">>> {cmd}", "cmd")
+        lista_str = cmd.split("=", 1)[1].strip()
+        cfg = configurar_parametros_pulsos_z(pulsos_por_nivel=lista_str, usar_fixo=False)
+        return {"ok": True, "resposta": "Tabela de pulsos por nivel atualizada.", "config_z": cfg, "atualizar_matriz": True}
+
+    if up == "HOME_CAL":
+        registrar_terminal("TX", ">>> HOME_CAL", "cmd")
+        ok = ctrl_grbl.calibrar_home(modo="manual_aqui", salvar_g28=True)
+        return {"ok": ok, "resposta": "Home calibrado na posicao atual."}
+
+    if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
+        ok = ctrl_grbl.soft_reset()
+        return {"ok": ok, "resposta": "Soft-Reset enviado."}
+
+    if up == "?":
+        registrar_terminal("TX", ">>> ?", "cmd")
+        st = ctrl_grbl.ler_status_grbl()
+        registrar_terminal("RX", st or "Sem resposta", "info")
+        return {"ok": bool(st), "resposta": st}
+
+    if up == "!":
+        ctrl_grbl.enviar_byte_tempo_real(b"!", "Feed Hold (!) enviado via Terminal")
+        return {"ok": True, "resposta": "Feed Hold (!)"}
+
+    if up == "~":
+        ctrl_grbl.enviar_byte_tempo_real(b"~", "Cycle Start (~) enviado via Terminal")
+        return {"ok": True, "resposta": "Cycle Start (~)"}
+
+    m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
+    if m:
+        bloquear_z_fisico("Movimento manual pelo terminal")
+        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
+        return {"ok":ok,"resposta":det or st}
+    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
+        return {"ok":False,"resposta":"V44: terminal restrito a consultas, G21/G90/G54 e G1 X... Y... F... absolutos. Use Home para referenciar."}
+    timeout_cmd = 8.0
+    ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
+    ctrl_grbl.atualizar_status()
+    return {"ok": ok, "resposta": resp}
+
+

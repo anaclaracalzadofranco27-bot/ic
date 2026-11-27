@@ -18,7 +18,7 @@ O navegador abre a interface local; o terminal informa a URL. Para hardware real
 | Pasta | Arquivos | Responsabilidade |
 |---|---|---|
 | 01_base | config, telemetria | Parametros, coordenadas, logs e estado compartilhado |
-| 02_controle | gpio_z, grbl, reset_arduino, executor | Comunicacao, Home, pulsos, reset, interpretador e execucao |
+| 02_controle | grbl/, execucao/, gpio_z, reset_arduino | Comunicacao, Home, pulsos, reset, interpretador e execucao |
 | 03_processamento | visao, trajetoria | Imagem, niveis e geracao de G-code |
 | 04_interface | web, projeto, servidor | Interface, fontes de trabalho, API e inicializacao |
 
@@ -30,7 +30,30 @@ python tools/build_smartv46.py --check
 python -m unittest discover -s tests -v
 ```
 
-O gerador concatena os 11 fragmentos em ordem explicita (o executor vem apos a trajetoria) e valida a sintaxe. O resultado e um script autocontido, preservando o namespace compartilhado e o comportamento do arquivo V46 enviado. Nao sao modulos Python independentes. Nao edite diretamente o arquivo gerado. O nome smartv42.py continua disponivel como copia identica para chamadas antigas; ambos executam a V46.
+O gerador concatena os 23 fragmentos em ordem explicita (o executor vem apos a trajetoria) e valida a sintaxe. O resultado e um script autocontido, preservando o namespace compartilhado e o comportamento do arquivo V46 enviado. Nao sao modulos Python independentes. Nao edite diretamente o arquivo gerado. O nome smartv42.py continua disponivel como copia identica para chamadas antigas; ambos executam a V46.
+
+## Organizacao interna do controle
+
+| Caminho em 02_controle/ | Responsabilidade |
+|---|---|
+| grbl/diagnostico.pyfrag | Alarmes, erros, chaves e limites |
+| grbl/simulador.pyfrag | PortaSimulada: protocolo virtual para testes |
+| grbl/serial_grbl.pyfrag | Inicio da classe ControladorGRBL, conexao e leitura serial |
+| grbl/coordenadas_grbl.pyfrag | Validade do status, MPos, WCO, WPos e parser |
+| grbl/comandos_grbl.pyfrag | Envio de comandos, configuracoes, reset e parada |
+| grbl/movimento_xy.pyfrag | Jog, movimentos XY, chegada e retorno ao Home |
+| grbl/home_xy.pyfrag | Busca das chaves, recuo, G54 e validacao de Home |
+| grbl/compatibilidade_grbl.pyfrag | Rotinas legadas a auditar e remover em etapa posterior |
+| grbl/terminal_grbl.pyfrag | Interpretacao dos comandos do terminal |
+| grbl/home_worker.pyfrag | Reserva da maquina e thread do Home |
+| execucao/estado_maquina.pyfrag | Estado compartilhado e reserva de operacoes |
+| execucao/compatibilidade_executor.pyfrag | Entrada legada de execucao de matriz |
+| execucao/gcode.pyfrag | Parser, previa e validacao do programa |
+| execucao/executor.pyfrag | Snapshot de parametros e motor unificado XY/Z |
+| gpio_z.pyfrag | Relés, pulsos e intertravamentos Z |
+| reset_arduino.pyfrag | Comunicacao e ciclo mecanico de reset |
+
+Os fragmentos de metodos de ControladorGRBL continuam formando **uma unica classe**, na ordem explicita de tools/build_smartv46.py; nao sao arquivos importaveis separadamente. A divisao inicial preserva integralmente o codigo executavel (concatenacao identica byte a byte). Nao corrige ainda os problemas de comportamento apontados na auditoria. Os trechos de compatibilidade ficam isolados para revisao posterior; nenhum parametro, movimento ou protecao foi alterado.
 
 ## Atualizacao automatica pelo ChatGPT ou Codex
 

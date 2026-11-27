@@ -1,0 +1,231 @@
+def validar_janela_calibrada():
+    return (True, "") if obter_indices_janela_plotagem() else (False,"Area sem centros de pinos.")
+
+
+def analisar_gcode_hibrido(texto):
+    """Interpreta e valida TODO o arquivo, sem mover a maquina."""
+    if not isinstance(texto, str) or not texto.strip():
+        raise ValueError("Arquivo G-code vazio.")
+    if len(texto.encode("utf-8")) > 3_000_000:
+        raise ValueError("Arquivo G-code excede 3 MB.")
+    linhas = texto.splitlines()
+    if len(linhas) > 80_000:
+        raise ValueError("Limite de 80.000 linhas excedido.")
+
+    programa = []
+    houve_xy = False
+    numero = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    padrao_mov = re.compile(r"G0?([01])\s*((?:[XYF]\s*" + numero + r"\s*)+)$")
+
+    for indice, linha in enumerate(linhas, 1):
+        corpo, _, comentario = linha.partition(";")
+        corpo = re.sub(r"\([^)]*\)", "", corpo).strip().upper()
+        if not corpo:
+            continue
+        bloco = {"linha": indice, "texto": linha.rstrip()}
+        if corpo in ("G21", "G90", "G54"):
+            bloco.update(tipo="config", comando=corpo)
+        elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo):
+            bloco.update(tipo="sync")
+        elif corpo in ("M3 S1000", "M3S1000", "M5"):
+            bloco.update(tipo="marcador")
+        elif re.fullmatch(r"Z[1-8]", corpo):
+            bloco.update(tipo="z", nivel=int(corpo[1:]))
+        elif re.fullmatch(r"M42\s*P1", corpo):
+            nivel_info = re.search(r"\bZ_LEVEL\s*=\s*([1-8])\b", comentario, re.I)
+            if not nivel_info:
+                raise ValueError(f"Linha {indice}: M42 requer comentario Z_LEVEL=1..8.")
+            nivel = int(nivel_info.group(1))
+            bloco.update(tipo="z", nivel=nivel)
+            for chave, destino in (
+                ("GPIO", "gpio"), ("PULSOS", "pulsos"),
+                ("ON_MS", "on_ms"), ("OFF_MS", "off_ms"),
+            ):
+                encontrado = re.search(r"\b" + chave + r"\s*=\s*(\d+(?:\.\d+)?)\b", comentario, re.I)
+                if encontrado:
+                    valor = float(encontrado.group(1))
+                    if destino in ("gpio", "pulsos"):
+                        if not valor.is_integer():
+                            raise ValueError(f"Linha {indice}: {chave} precisa ser inteiro.")
+                        valor = int(valor)
+                    bloco[destino] = valor
+            if "gpio" in bloco and bloco["gpio"] != PINOS_GPIO_Z[nivel - 1]:
+                raise ValueError(f"Linha {indice}: GPIO nao corresponde ao nivel Z{nivel}.")
+            if "pulsos" in bloco and not (1 <= bloco["pulsos"] <= 500):
+                raise ValueError(f"Linha {indice}: PULSOS fora de 1..500.")
+            if "on_ms" in bloco and not (1 <= bloco["on_ms"] <= 2000):
+                raise ValueError(f"Linha {indice}: ON_MS fora de 1..2000.")
+            if "off_ms" in bloco and not (0 <= bloco["off_ms"] <= 2000):
+                raise ValueError(f"Linha {indice}: OFF_MS fora de 0..2000.")
+        else:
+            mov = padrao_mov.fullmatch(corpo)
+            if not mov:
+                raise ValueError(
+                    f"Linha {indice}: comando nao suportado ({corpo}). "
+                    "G0/G1 aceitam somente X,Y,F; para o mecanismo Z use Z1..Z8 "
+                    "ou M42 P1 ; Z_LEVEL=N."
+                )
+            parametros = {}
+            for eixo, valor in re.findall(r"([XYF])\s*(" + numero + r")", mov.group(2)):
+                if eixo in parametros:
+                    raise ValueError(f"Linha {indice}: parametro {eixo} duplicado.")
+                numero_float = float(valor)
+                if not math.isfinite(numero_float):
+                    raise ValueError(f"Linha {indice}: valor nao finito.")
+                parametros[eixo] = numero_float
+            if "F" in parametros and not (0 < parametros["F"] <= 5000):
+                raise ValueError(f"Linha {indice}: Feed deve estar em (0,5000] mm/min.")
+            if "X" not in parametros and "Y" not in parametros:
+                raise ValueError(f"Linha {indice}: movimento sem X/Y.")
+            bloco.update(tipo="xy", x=parametros.get("X"),
+                         y=parametros.get("Y"), feed=parametros.get("F"))
+            houve_xy = True
+
+        if bloco["tipo"] == "z" and not houve_xy:
+            raise ValueError(f"Linha {indice}: Z exige movimento XY anterior.")
+        programa.append(bloco)
+
+    if not programa or not any(item["tipo"] == "xy" for item in programa):
+        raise ValueError("Arquivo sem movimentos XY.")
+    return programa
+
+
+
+def gerar_preview_gcode_malha(programa, max_trechos=5000):
+    """Previa SOMENTE visual do G-code importado, sem alterar a execucao.
+
+    Cada bloco Z1..Z8 define a altura do pino no ultimo XY explicito,
+    com conversao fisica pelo mesmo modelo bilinear dos quatro cantos.
+    Linhas G0/G1 sao trajetoria visual, NUNCA pulsos de Z.
+    """
+    altura, largura = TAMANHO_MATRIZ
+    matriz = [[0] * largura for _ in range(altura)]
+    tracos = []
+    pontos_z_continuos = []
+    x = y = None
+    anterior = None
+    z_comando = 0
+    z_visivel = 0
+    z_fora = 0
+    z_desalinhado = 0
+    movimentos_xy = 0
+    movimentos_sem_posicao = 0
+    max_trechos = max(0, int(max_trechos))
+    total_movimentos = sum(b.get("tipo") == "xy" for b in programa)
+    amostrar = max(1, math.ceil(total_movimentos / max_trechos)) if max_trechos else total_movimentos + 1
+
+    def posicao_na_grade(xx, yy):
+        return mm_fisico_para_indice(xx, yy)
+
+    for bloco in programa:
+        tipo = bloco.get("tipo")
+        if tipo == "xy":
+            movimentos_xy += 1
+            anterior = (x, y) if x is not None and y is not None else None
+            if bloco.get("x") is not None:
+                x = float(bloco["x"])
+            if bloco.get("y") is not None:
+                y = float(bloco["y"])
+            if x is None or y is None:
+                movimentos_sem_posicao += 1
+                continue
+            if anterior is not None and len(tracos) < max_trechos and movimentos_xy % amostrar == 0:
+                try:
+                    p0 = posicao_na_grade(*anterior)
+                    p1 = posicao_na_grade(x, y)
+                except (ValueError, ZeroDivisionError):
+                    continue
+                if all(math.isfinite(v) for v in (*p0, *p1)):
+                    g = re.match(r"^\s*G0?([01])\b", bloco.get("texto", "").upper())
+                    tracos.append([
+                        p0[0], p0[1], p1[0], p1[1],
+                        int(g.group(1)) if g else 0,
+                    ])
+        elif tipo == "z":
+            z_comando += 1
+            if x is None or y is None:
+                z_fora += 1
+                continue
+            try:
+                gx, gy = posicao_na_grade(x, y)
+            except (ValueError, ZeroDivisionError):
+                z_fora += 1
+                continue
+            if not (math.isfinite(gx) and math.isfinite(gy) and
+                    -1e-6 <= gx <= largura - 1 + 1e-6 and
+                    -1e-6 <= gy <= altura - 1 + 1e-6):
+                z_fora += 1
+                continue
+            col, lin = int(round(gx)), int(round(gy))
+            centro_x, centro_y = indice_para_mm_fisico(col, lin)
+            if math.hypot(x - centro_x, y - centro_y) > TOL_CENTRO_PINO_MM:
+                # Nao mostrar pino fisicamente inexequivel como se fosse valido.
+                z_desalinhado += 1
+                continue
+            if not ponto_na_janela_plotagem(x, y):
+                z_fora += 1
+                continue
+            # A matriz discreta e apenas resumo dos pinos; o desenho usa XY
+            # continuo do arquivo, inclusive quando dentro da tolerancia Z.
+            matriz[lin][col] = max(matriz[lin][col], int(bloco["nivel"]))
+            pontos_z_continuos.append([gx, gy, int(bloco["nivel"])])
+            z_visivel += 1
+
+    pinos_distintos = sum(bool(nivel) for linha in matriz for nivel in linha)
+    notas = []
+    if z_comando == 0:
+        notas.append("G-code sem comandos Z1..Z8/M42: trajetoria XY, sem relevo programado.")
+    if z_fora:
+        notas.append(f"{z_fora} acionamentos Z fora da malha/janela ou sem XY completo.")
+    if z_desalinhado:
+        notas.append(f"{z_desalinhado} acionamentos Z fora dos centros dos pinos (tolerancia 0,35 mm).")
+    if movimentos_sem_posicao:
+        notas.append(f"{movimentos_sem_posicao} movimentos XY iniciais sem os dois eixos definidos.")
+    if total_movimentos > max_trechos:
+        notas.append(f"Trajetoria visual reduzida para ate {max_trechos} trechos; execucao integral preservada.")
+    return {
+        "matriz": matriz,
+        "tracos": tracos,
+        "pontos_z_continuos": pontos_z_continuos,
+        "pinos_ativos": pinos_distintos,
+        "acionamentos_z": z_comando,
+        "acionamentos_z_visiveis": z_visivel,
+        "movimentos_xy": movimentos_xy,
+        "notas": notas,
+    }
+
+
+def validar_programa_antes_movimento(grbl, programa):
+    """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
+    posicao = None
+    st = ler_status_com_retentativa(grbl)
+    if not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada():
+        raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
+    wx, wy = grbl.wpos[:2]
+    for bloco in programa:
+        if bloco["tipo"] == "xy":
+            wx = wx if bloco["x"] is None else bloco["x"]
+            wy = wy if bloco["y"] is None else bloco["y"]
+            if not math.isfinite(wx) or not math.isfinite(wy) or fora_dos_limites(wx, wy):
+                raise ValueError(f"Linha {bloco['linha']}: XY fora do envelope XY ({wx}, {wy}).")
+            posicao = (wx, wy)
+        elif bloco["tipo"] == "z":
+            if "gpio" in bloco and bloco["gpio"] != PINOS_GPIO_Z[int(bloco["nivel"]) - 1]:
+                raise ValueError(
+                    f"Linha {bloco['linha']}: GPIO de Z{bloco['nivel']} nao corresponde ao mapa atual. "
+                    "Reimporte o G-code ou restaure o mapa dos pinos."
+                )
+            if posicao is None:
+                raise ValueError(f"Linha {bloco['linha']}: acionamento Z sem deslocamento XY anterior.")
+            x, y = posicao
+            if not ponto_na_janela_plotagem(x, y):
+                raise ValueError(f"Linha {bloco['linha']}: Z fora da janela em ({x}, {y}).")
+            if desvio_centro_malha_mm(x, y) > TOL_CENTRO_PINO_MM:
+                raise ValueError(
+                    f"Linha {bloco['linha']}: Z em ({x:.3f}, {y:.3f}) fora dos centros "
+                    "fisicos da matriz (100x100, passo ~3 mm)."
+                )
+    return True
+
+
+
