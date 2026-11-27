@@ -142,6 +142,10 @@ INTERVALO_POLL_IDLE_S = 0.02
 
 TIMEOUT_LEITURA_SERIAL_S = 0.05
 STATUS_INTERVALO_MIN_S = 0.20  # no maximo cinco consultas ? por segundo
+TIMEOUT_STATUS_PARADO_S = 3.0  # diagnostico, nunca monitoramento em movimento
+TENTATIVAS_STATUS_PARADO = 5
+TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
+JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
 
 VOLTAR_ORIGEM = True

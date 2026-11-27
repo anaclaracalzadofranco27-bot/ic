@@ -770,5 +770,39 @@ class SmartV46Tests(unittest.TestCase):
             finally:
                 m.liberar_operacao()
 
+    def test_status_atrasado_parado_evitar_recuperacao_modal(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            porta.atraso_proximo_status_s=0.15
+            self.assertFalse(grbl.ler_status_grbl(.02))
+            with patch.object(porta,'write',wraps=porta.write) as escrever:
+                ok,msg=grbl.consultar_status_diagnostico()
+                self.assertTrue(ok,msg)
+                self.assertIn('<Idle',msg)
+                self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'?'])
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl._status_pendente)
+
+    def test_recuperacao_parada_toleras_perdas_sem_reenviar_linha(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_PARADO_S',0.08):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            porta.perder_proximos_status=3
+            self.assertFalse(grbl.ler_status_grbl(.02))
+            with patch.object(porta,'write',wraps=porta.write) as escrever:
+                ok,msg=grbl.consultar_status_diagnostico()
+                self.assertTrue(ok,msg)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(dados.count(b'$G\n'),1)
+                self.assertEqual(dados.count(b'?'),4)
+                self.assertTrue(all(d in (b'$G\n',b'?') for d in dados))
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertTrue(grbl._serial_sincronizada)
+
 if __name__ == '__main__':
     unittest.main()

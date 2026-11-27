@@ -23,9 +23,9 @@
         """Uma perda durante Home interrompe a busca, nunca aceita Pn antigo."""
         if operacao_cancelada() or _job_pausado:
             raise RuntimeError("Home XY cancelado pelo operador/Hold.")
-        status = self.ler_status_grbl(timeout=0.5)
+        status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S)
         if status:
-            if not status.startswith(("<Idle", "<Jog", "<Run")):
+            if not status.startswith(("<Idle", "<Jog")):
                 raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
             leitura = self.capturar_posicao()
             if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:

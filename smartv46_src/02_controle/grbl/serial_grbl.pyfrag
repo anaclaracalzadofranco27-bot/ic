@@ -328,18 +328,45 @@ class ControladorGRBL:
                     abs(mp[k]-wp[k]-wc[k])>0.01 for k in range(3)):
                 raise ValueError("Coordenadas incoerentes.")
             return estado,mp,wp
-        def consultar_status():
-            if self._ultimo_envio_status is not None:
-                time.sleep(max(0.0,STATUS_INTERVALO_MIN_S-(time.perf_counter()-self._ultimo_envio_status)))
-            enviar(b"?")
-            limite = time.perf_counter()+timeout
-            while True:
-                linha = receber(limite)
-                if linha.startswith("<"):
-                    return linha,validar_status(linha)
-                if linha.startswith(("ALARM:","[MSG:")):
-                    continue
-                raise RuntimeError("Resposta inesperada ao '?': " + linha)
+        def consultar_status(tentativas=1):
+            # Apenas sondagem sem movimento autorizado. Cada tentativa tem
+            # prazo proprio, contado apos escrever '?'. Reports anteriores
+            # nunca confirmam posicao de movimento.
+            for tentativa in range(tentativas):
+                verificar()
+                if self._ultimo_envio_status is not None:
+                    time.sleep(max(0.0,STATUS_INTERVALO_MIN_S-(time.perf_counter()-self._ultimo_envio_status)))
+                enviar(b"?")
+                limite = time.perf_counter()+timeout
+                try:
+                    while True:
+                        linha = receber(limite)
+                        if linha.startswith("<"):
+                            return linha,validar_status(linha)
+                        if linha.startswith(("ALARM:","[MSG:")):
+                            continue
+                        raise RuntimeError("Resposta inesperada ao '?': " + linha)
+                except TimeoutError:
+                    if tentativa+1 >= tentativas:
+                        raise
+                    # Nao repetir um comando de linha. Somente '?' realtime.
+                    # Drena respostas atrasadas sem publicar antes de tentar.
+                    registrar_log(f"Diagnostico parado: status {tentativa+1}/{tentativas} sem resposta; nova consulta.", "aviso")
+                    fim = time.perf_counter()+JANELA_STATUS_ATRASADO_S
+                    while time.perf_counter()<fim:
+                        verificar()
+                        linha = self._ler_linha_nolock(fim,interromper_se_abortado=True)
+                        if not linha:
+                            break
+                        if linha.startswith("Grbl ") and self._registrar_banner_nolock(linha,epoch):
+                            raise InterruptedError("Reset durante diagnostico.")
+                        if linha.startswith("<"):
+                            validar_status(linha)
+                        elif not linha.startswith(("ALARM:","[MSG:")):
+                            raise RuntimeError("Dados inesperados na espera: " + linha)
+                    if self._rx_buffer:
+                        raise RuntimeError("Report parcial na espera; nao repetir consulta.")
+            raise TimeoutError("Sem status no diagnostico.")
         try:
             if cancelar_jog:
                 enviar(b"\x85")
@@ -407,8 +434,10 @@ class ControladorGRBL:
                         raise RuntimeError("Dados inesperados apos $G: "+linha)
                 if self._rx_buffer:
                     raise RuntimeError("Dados parciais apos $G.")
-                anterior,a = consultar_status()
-                ultimo,b = consultar_status()
+                # Apos cancelar Jog, o GRBL deve primeiro confirmar Idle.
+                # Se nao responder, a recuperacao nao autoriza nova busca.
+                anterior,a = consultar_status(TENTATIVAS_STATUS_PARADO)
+                ultimo,b = consultar_status(TENTATIVAS_STATUS_PARADO)
                 pares = [(x,y) for x,y in zip(a[1:],b[1:]) if x is not None and y is not None]
                 if a[0]!=b[0] or not pares or any(abs(x[k]-y[k])>0.02 for x,y in pares for k in (0,1)):
                     raise ValueError("Estado/posicao mudou na recuperacao.")
@@ -506,7 +535,7 @@ class ControladorGRBL:
                 raise OSError("Escrita parcial de consulta '?'")
         return True
 
-    def _receber_status_nolock(self, limite, epoch, publicar):
+    def _receber_status_nolock(self, limite, epoch, publicar, diagnostico_parado=False):
         """Report atrasado e drenado sem publicar coordenadas."""
         while sistema_ativo.is_set() and time.perf_counter() < limite:
             if epoch != self._serial_epoch:
@@ -537,7 +566,10 @@ class ControladorGRBL:
                     elif linha.startswith(("<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(linha) for p in "XY"):
                         self.invalidar_home_xy("Status atrasado indicou alarme, porta ou fim de curso.")
                         self._status_pendente = False
-                        return "<Alarm:StatusAtrasado>"
+                        # Em repouso um Alarm atrasado e um report recebido,
+                        # nao uma ausencia de resposta. Invalida Home, mas
+                        # permite obter outro report fresco sem $G.
+                        return linha if diagnostico_parado and linha.startswith("<Alarm|") else "<Alarm:StatusAtrasado>"
                     self._status_pendente = False
                     if not publicar:
                         registrar_terminal("RX", "Status atrasado descartado: " + linha, "aviso")
@@ -545,7 +577,7 @@ class ControladorGRBL:
             registrar_terminal("RX", "Resposta nao utilizada em status: " + linha, "aviso")
         return ""
 
-    def _ler_status_nolock(self, timeout=0.5):
+    def _ler_status_nolock(self, timeout=0.5, diagnostico_parado=False):
         self._invalidar_leitura_posicao()
         limite = time.perf_counter() + timeout
         if not self._serial_sincronizada:
@@ -555,11 +587,19 @@ class ControladorGRBL:
         epoch = self._serial_epoch
         try:
             if self._status_pendente:
-                anterior = self._receber_status_nolock(limite, epoch, publicar=False)
-                if not anterior or anterior.startswith(("ALARM", "<Alarm")):
+                prazo_anterior = min(limite, time.perf_counter()+JANELA_STATUS_ATRASADO_S) if diagnostico_parado else limite
+                anterior = self._receber_status_nolock(prazo_anterior, epoch, publicar=False, diagnostico_parado=diagnostico_parado)
+                if not anterior or (anterior.startswith(("ALARM", "<Alarm")) and
+                        not (diagnostico_parado and anterior.startswith("<Alarm|"))):
                     return self._status_sem_resposta_nolock(epoch, anterior)
+            if diagnostico_parado:
+                # A espera da resposta anterior e a cadencia nao consomem
+                # os 3 segundos de resposta da nova consulta.
+                limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
             if not self._consultar_status_nolock(limite, epoch):
                 return ""
+            if diagnostico_parado:
+                limite = time.perf_counter()+timeout
             linha = self._receber_status_nolock(limite, epoch, publicar=True)
             if not linha:
                 return self._status_sem_resposta_nolock(epoch)
@@ -584,12 +624,10 @@ class ControladorGRBL:
             # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
             # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
             # exclusivamente diagnostica. Nunca desbloqueia o alarme.
-            if self._faltas_status >= 3:
-                if (self._pode_recuperar_status_parado()
-                        and self._status_pendente and self._comando_pendente is None):
-                    self._recuperar_status_parado_nolock(epoch)
-                else:
-                    self._falha_protocolo_nolock("Tres esperas de status sem resposta atualizada.", epoch)
+            if self._faltas_status >= 3 and not self._pode_recuperar_status_parado():
+                self._falha_protocolo_nolock("Tres esperas de status sem resposta atualizada.", epoch)
+            # Em repouso o diagnostico explicito recupera a sessao; nao
+            # disparar recuperacao adicional de dentro do contador.
         return resposta
 
     def _pode_recuperar_status_parado(self, pre_home=False):
@@ -606,7 +644,7 @@ class ControladorGRBL:
             return False
         if not cancelar_jog and not self._pode_recuperar_status_parado(pre_home=pre_home):
             return False
-        return self._sondar_sessao_nolock(epoch,"status",cancelar_jog=cancelar_jog)
+        return self._sondar_sessao_nolock(epoch,"status",timeout=TIMEOUT_STATUS_PARADO_S,cancelar_jog=cancelar_jog)
 
     def recuperar_perda_status_home(self):
         """Chamado pelo Home ao primeiro timeout; nao executa nenhum novo jog."""
@@ -623,10 +661,11 @@ class ControladorGRBL:
         """
         if not self.ser or operacao_cancelada():
             return ""
-        if not self._status_pendente:
-            st = self._ler_status_nolock(0.7)
-            if st:
-                return st
+        # Primeiro aproveita um report atrasado e solicita outro fresco.
+        # So usa $G se o report antigo realmente nao chegou.
+        st = self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+        if st and not self._status_pendente and not st.startswith("<Alarm:"):
+            return st
         if (self._serial_sincronizada and self._status_pendente
                 and self._pode_recuperar_status_parado(pre_home=pre_home)):
             if self._recuperar_status_parado_nolock(self._serial_epoch, pre_home=pre_home):
@@ -691,7 +730,9 @@ class ControladorGRBL:
                 # do preflight; enquanto isso a posicao continua invalida.
                 return
             if self._serial_sincronizada or self._aguarda_banner:
-                self._ler_status_nolock(0.5)
+                # Polling em repouso nao usa o prazo curto dos sensores
+                # durante movimento. Mantem um unico report pendente.
+                self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         finally:
             self.lock.release()
 
