@@ -722,7 +722,7 @@ def obter_status_xy_para_z(grbl):
     return consultar_status_para_z(grbl)
 
 
-def validar_conexao_fisica_z(alvo_xy=None):
+def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     modo = obter_modo_z_efetivo()
     if modo == "simulacao" and alvo_xy is None:
         return True, ""
@@ -753,8 +753,12 @@ def validar_conexao_fisica_z(alvo_xy=None):
     x,y = leitura.wpos[:2]
     if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
         return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
-    if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
-        return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
+    # Teste eletrico isolado nao movimenta o cabeçote: a alimentacao
+    # dos atuadores deve estar fisicamente isolada pelo operador.
+    # Nao ha sensor de isolamento; este parametro nao comprova isolamento.
+    if plotagem or not teste_eletrico:
+        if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
+            return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
     if abortar_job_evento.is_set() or _job_abortar:
         return False, "Z bloqueado: operacao abortada."
     return True, ""
@@ -788,7 +792,7 @@ def aguardar_liberacao_z():
     return sistema_ativo.is_set() and not _job_abortar and not abortar_job_evento.is_set()
 
 
-def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None):
+def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None, teste_eletrico=False):
     info = {"pulsos": 0, "tempo_ms": 0, "pino_gpio": None, "erro": ""}
     try:
         sensor = int(nivel_z)
@@ -810,7 +814,7 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
         if not ok_teste:
             info["erro"] = erro_teste
             return False, info
-        permitido, motivo = validar_conexao_fisica_z(alvo_xy)
+        permitido, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
         if not permitido:
             info["erro"] = motivo
             return False, info
@@ -825,13 +829,13 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
         ESTADO_ESTUDIO["z_atual"] = sensor
         try:
             return _acionar_pulsos_z_protegidos(
-                sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy
+                sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy, teste_eletrico=teste_eletrico
             )
         finally:
             ESTADO_ESTUDIO["z_atual"] = 0
 
 
-def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy=None):
+def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy=None, teste_eletrico=False):
     """Somente modo COMPLETO possui ramo que chama OutputDevice.on()."""
     pulsos_realizados = 0
     if modo == "simulacao":
@@ -851,7 +855,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                     break
                 # Reavalia estado local antes de cada pulso. A consulta USB
                 # so ocorre se a posicao ja confirmada deixou de ser valida.
-                pronto, motivo = validar_conexao_fisica_z(alvo_xy)
+                pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
                 if not pronto:
                     info["erro"] = motivo
                     break
@@ -864,7 +868,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                             break
                     if not aguardar_liberacao_z():
                         break
-                    pronto, motivo = validar_conexao_fisica_z(alvo_xy)
+                    pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
                     if not pronto or _job_pausado or abortar_job_evento.is_set() or _job_abortar:
                         info["erro"] = motivo or "Z interrompido antes do pulso."
                         break
@@ -5083,7 +5087,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <span>Cabeçote Z</span>
         <span style="font-size:10px;color:var(--accent);">Acionamento protegido</span>
       </div>
-      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste direto dos GPIOs. Na CNC real, o clique aciona o cabeçote; mantenha a área livre.</div>
+      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste elétrico dos GPIOs (1–8): isole fisicamente a alimentação dos atuadores antes de clicar. Teste 't' e Seq 1..8 continuam sendo testes físicos na área Z.</div>
       <div class="gpio-grid">
         <button class="gpio-btn" onclick="testarNivelZ(1)">1:GPIO5</button>
         <button class="gpio-btn" onclick="testarNivelZ(2)">2:GPIO6</button>
@@ -5447,7 +5451,7 @@ async function testarXY44(){
 }
 
 async function testarNivelZ(nv) {
-  const resultado = await apiPost('testar_z', { nivel: nv });
+  const resultado = await apiPost('testar_gpio_isolado', { nivel: nv });
   if (!resultado.ok) alert('Falha no acionamento Z: ' + ((resultado.info && resultado.info.erro) || resultado.erro || 'consulte os logs'));
 }
 
@@ -6421,12 +6425,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True})
             return
 
-        if acao == "testar_z":
+        if acao in ("testar_z", "testar_gpio_isolado"):
             if _job_em_execucao:
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
             nv = int(dados.get("nivel", 1))
-            ok, info = acionar_eixo_z(nv)
+            if acao == "testar_gpio_isolado":
+                registrar_log("Teste eletrico GPIO: alimentacao dos atuadores deve estar isolada fisicamente.", "aviso")
+            ok, info = acionar_eixo_z(nv, teste_eletrico=(acao == "testar_gpio_isolado"))
             self._enviar_json({"ok": ok, "info": info, "erro": None if ok else info.get("erro")}, 200 if ok else 409)
             return
 
