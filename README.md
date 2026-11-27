@@ -50,6 +50,10 @@ A ultima importacao bem-sucedida (imagem IA, imagem em tons de cinza ou G-code) 
 
 O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada preservada. O botao Ver G-code abre uma janela de somente leitura com todas as linhas do trabalho atual, sem executar comandos. O Historico de operacoes permanece visivel e o botao Abrir Terminal continua disponivel para diagnostico. A quantidade de pinos fica no cabecalho do mapa.
 
+## Abas laterais
+
+A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cabecote Z, Reset dos pinos e Configuracoes. Posicao, estado Z, Home XY, confirmacao do primeiro pino e comandos de plotagem permanecem acessiveis em todas as abas. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
+
 ## Coordenadas e protecoes
 
 X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.

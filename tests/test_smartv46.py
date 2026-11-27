@@ -106,5 +106,18 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('.slice(0, 180)', html)
         self.assertIn('readonly aria-label="G-code do trabalho atual"', html)
 
+    def test_abas_laterais(self):
+        html = m.HTML_CONCEITUAL
+        for aba in ('operacao', 'posicionamento', 'area', 'z', 'reset', 'config'):
+            self.assertIn(f'id="tab-{aba}"', html)
+            self.assertIn(f'id="aba-{aba}"', html)
+        self.assertIn('class="controles-fixos"', html)
+        for funcao in ('iniciarJob()', 'homeAutomatico()', 'alternarVista()', 'executarResetCompleto()', "acaoUGS('ir_zero_trabalho')", "abrirModal('modal-terminal')"):
+            self.assertEqual(html.count(f'onclick="{funcao}"'), 1)
+        for id_antigo in ('chk-usar-janela', 'sel-modo-janela', 'sel-wcs', 'badge-status-porta', 'janela-matriz-info'):
+            self.assertNotIn(f'id="{id_antigo}"', html)
+        self.assertIn('const usar = true;', html)
+        self.assertIn("const modo = 'encaixar';", html)
+
 if __name__ == '__main__':
     unittest.main()

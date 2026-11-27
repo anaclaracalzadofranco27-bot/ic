@@ -15,7 +15,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Smart Matrix Studio v1.9 — UGS + Origem Direita (0,0) + GPIO [5,6,16,27,23,17,24,25]</title>
+<title>Smart Matrix Studio V46</title>
 <style>
   :root {
     --bg-main: #0b1020;
@@ -64,7 +64,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   }
   .workspace {
     display: grid;
-    grid-template-columns: 165px 410px 1fr;
+    grid-template-columns: 165px minmax(300px, 370px) minmax(0, 1fr);
     flex: 1;
     min-height: 0;
   }
@@ -99,6 +99,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     flex-direction: column;
     gap: 9px;
   }
+  .left-panel { overflow: hidden; min-width: 0; }
+  .controles-fixos { flex: 0 0 auto; max-height: 55%; overflow-y: auto; display:flex; flex-direction:column; gap:8px; }
+  .conteudo-abas { flex:1; min-height:0; overflow-y:auto; }
+  .painel-aba { display:flex; flex-direction:column; gap:8px; }
+  .painel-aba[hidden] { display:none; }
   .card {
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -210,66 +215,32 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   <div class="brand">
     <div class="brand-badge">❖</div>
     <div>
-      <h1>Smart Matrix Studio v1.9 (UGS + Origem X Direita 0,0 + GPIO [5,6,16,27,23,17,24,25])</h1>
-      <p>Plataforma CNC Tatil, Simetria/Origem Configuravel, Console Serial UGS & IA Embarcada (EESC-USP)</p>
+      <h1>Smart Matrix Studio V46</h1>
+      <p>Plataforma CNC tátil · EESC-USP</p>
     </div>
   </div>
   <div class="header-right">
-    <span class="pill" id="badge-origem">⌖ Origem (0,0): DIREITA</span>
-    <span class="pill" id="badge-status-porta">Porta: /dev/ttyACM0</span>
     <span class="pill">Projeto IC • Prof. Mario Tronco</span>
   </div>
 </header>
 
 <div class="workspace">
-  <!-- BARRA LATERAL ESQUERDA -->
-  <aside class="sidebar">
-    <button class="nav-btn active" onclick="fecharModais()">⊞ Visao Geral</button>
-    <button class="nav-btn" onclick="iniciarJob()">▶ Plotar Matriz</button>
-    <button class="nav-btn" onclick="homeAutomatico()">⌂ Buscar origem (Home XY)</button>
-    <button class="nav-btn" onclick="abrirModal('modal-terminal')">⌨ Terminal UGS</button>
-    <button class="nav-btn" onclick="abrirModal('modal-grbl')">⚙ Config GRBL ($$)</button>
-    <button class="nav-btn" onclick="executarResetCompleto()">↻ Resetar Pinos</button>
-    <button class="nav-btn" onclick="alternarVista()">❖ Alternar 2D / 3D</button>
-    <button class="nav-btn" onclick="exportarGCode()">⬇ Exportar G-Code logico</button>
-
-    <div class="sidebar-footer">
-      <strong>Malha física: 100 × 100 pontos</strong><br>
-      Passo nominal 3 mm · extremos separados por 297 mm.<br>
-      Home XY por chaves · recuo X5 / Y15 mm · Smart Matrix V44 EESC-USP
-    </div>
+  <aside class="sidebar" role="tablist" aria-label="Seções da máquina" aria-orientation="vertical">
+    <button class="nav-btn active" id="tab-operacao" role="tab" aria-selected="true" aria-controls="aba-operacao" onclick="abrirAba('operacao')">▦ Operação</button>
+    <button class="nav-btn" id="tab-posicionamento" role="tab" aria-selected="false" aria-controls="aba-posicionamento" onclick="abrirAba('posicionamento')">↔ Posicionamento XY</button>
+    <button class="nav-btn" id="tab-area" role="tab" aria-selected="false" aria-controls="aba-area" onclick="abrirAba('area')">▧ Área de plotagem</button>
+    <button class="nav-btn" id="tab-z" role="tab" aria-selected="false" aria-controls="aba-z" onclick="abrirAba('z')">▤ Cabeçote Z</button>
+    <button class="nav-btn" id="tab-reset" role="tab" aria-selected="false" aria-controls="aba-reset" onclick="abrirAba('reset')">↻ Reset dos pinos</button>
+    <button class="nav-btn" id="tab-config" role="tab" aria-selected="false" aria-controls="aba-config" onclick="abrirAba('config')">⚙ Configurações</button>
   </aside>
 
-  <!-- PAINEL DE CONTROLE UGS + CABECOTE + ORIENTACAO -->
   <section class="left-panel">
-    <!-- PORTAS USB -->
-    <div class="card">
-      <div class="card-title">
-        <span>Portas USB (GRBL X/Y & Arduino Reset)</span>
-        <span id="status-porta-pill" style="color:#34d399;font-size:11px;">● Conectado</span>
-      </div>
-      <div class="row">
-        <select id="sel-porta-grbl">
-          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
-          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
-          <option value="SIMULADO">GRBL: SIMULADO</option>
-        </select>
-        <select id="sel-porta-reset">
-          <option value="SIMULADO">RESET: SIMULADO</option>
-          <option value="/dev/ttyACM1">RESET: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">RESET: /dev/ttyUSB0</option>
-          <option value="/dev/ttyACM0">RESET: /dev/ttyACM0</option>
-        </select>
-        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
-      </div>
-    </div>
-
+    <div class="controles-fixos">
     <!-- VISOR DIGITAL UGS (WPos / MPos) -->
     <div class="card">
       <div class="card-title">
-        <span>Visor XY logico / GRBL nativo</span>
-        <span id="grbl-state-badge" style="color:#34d399;">● IDLE (G54)</span>
+        <span>Posição atual (XY lógico)</span>
+        <span id="grbl-state-badge" style="color:#34d399;">Aguardando status</span>
       </div>
       <div class="dro-grid">
         <div class="dro-axis">
@@ -278,90 +249,52 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div>Z <span id="dro-wz" style="color:#fbbf24;">Nivel 0</span></div>
         </div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
-          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
-          <div id="dro-pn" style="color:#fbbf24;">Pn: Nenhum | Col:99,Lin:0</div>
+          <div id="dro-pn" style="color:#fbbf24;">Pn: —</div>
+          <div id="estado-modo-z" style="font-size:10px;color:var(--accent);">Z físico bloqueado por padrão</div>
         </div>
       </div>
     </div>
 
-    <div class="card" style="border-color:#10b981;">
-      <div class="card-title">Origem e posicionamento XY (G54 / mm)</div>
-      <div class="row"><span>Busca X (GRBL)</span><select id="home-dir-x-v44"><option value="-1">X− (anterior)</option><option value="1">X+</option></select><span>Busca Y (GRBL)</span><select id="home-dir-y-v44"><option value="-1">Y− (anterior)</option><option value="1">Y+</option></select></div>
-      <div style="font-size:10px;">Home usa sentidos nativos ja testados. X logico negativo = X GRBL positivo; Y direto. Sem ABCD.</div>
-      <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Ir XY (F100)</button></div>
-      <div class="row"><button class="btn btn-emerald" onclick="confirmarPino44()">Confirmar centro do pino atual</button></div>
-      <div id="v44-ref" style="font-size:10px;color:#fbbf24;">Grade provisoria; ciclo pode iniciar no Home.</div>
-      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
-      <div id="janela-matriz-info" style="font-size:10px;color:#34d399;"></div>
-      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
-      <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
-    </div>
-    <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
-    <div class="card" style="border-color:#38bdf8;">
-      <div class="card-title">
-        <span style="color:#38bdf8;">📐 Área com Pinos</span>
-        <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="chk-usar-janela" checked disabled> Área obrigatória
-        </label>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
-      </div>
-      <div class="row">
-        <select id="sel-modo-janela">
-          <option value="encaixar">Encaixar imagem inteira na área</option>
-          
-        </select>
-        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
-      </div>
-      <div id="lbl-status-janela" style="font-size:10px;color:#95a6d1;">Área total ativa (100 × 100 pinos).</div>
-    </div>
 
-    <!-- EXECUCAO & COMANDOS USUAIS DO UGS -->
     <div class="card">
-      <div class="card-title">
-        <span>Execucao & Comandos Usuais do UGS</span>
-        <select id="sel-wcs" style="width:95px;padding:2px 4px;font-size:10.5px;" onchange="mudarWCS(this.value)">
-          <option value="G54">WCS: G54</option>
-
-        </select>
-      </div>
+      <div class="card-title">Controle de plotagem</div>
       <div class="grid-4">
         <button class="btn btn-emerald" onclick="iniciarJob()">▶ Iniciar</button>
-        <button class="btn btn-amber" onclick="acaoUGS('hold')">❚❚ Hold (!)</button>
-        <button class="btn btn-sky" onclick="acaoUGS('resume')">▶‖ Resume (~)</button>
+        <button class="btn btn-amber" onclick="acaoUGS('hold')">❚❚ Pausar</button>
+        <button class="btn btn-sky" onclick="acaoUGS('resume')">▶‖ Retomar</button>
         <button class="btn btn-rose" onclick="acaoUGS('abort')">■ Abortar</button>
       </div>
-      <div class="grid-3">
-        <button class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home</button>
-        <button class="btn btn-amber" onclick="acaoUGS('unlock')">🔓 Kill Alarm ($X)</button>
-        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">⚡ Soft Reset</button>
-      </div>
-      <div class="grid-4" style="margin-bottom:0;">
 
+      <div class="row"><button class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home XY</button></div>
+      <div id="v44-ref" style="font-size:10px;color:#fbbf24;">Grade provisoria; ciclo pode iniciar no Home.</div>
+      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
+      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
 
-
-        <button class="btn" onclick="acaoUGS('ir_zero_trabalho')">◎ Ir Origem A</button>
-      </div>
     </div>
+    </div>
+    <div class="conteudo-abas">
+      <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-operacao">
+        <div class="card">
+          <div class="card-title">Operação</div>
+      <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
 
+          <div style="font-size:11px;color:var(--muted);line-height:1.5;">Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar. O modo físico Z é configurado na aba Cabeçote Z.</div>
+        </div>
+      </div>
+      <div id="aba-posicionamento" class="painel-aba" role="tabpanel" aria-labelledby="tab-posicionamento" hidden>
+    <div class="card" style="border-color:#10b981;">
+      <div class="card-title">Mover para coordenadas XY</div>
+      <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Mover para XY</button></div>
+      <div class="row"><button class="btn btn-emerald" onclick="confirmarPino44()">Confirmar centro do pino atual</button></div>
+    </div>
     <!-- JOG MANUAL UGS & CALIBRACAO ZERO -->
     <div class="card">
       <div class="card-title">
-        <span>Jog Manual UGS ($J=G91) & Definir (0,0) Aqui</span>
+        <span>Movimentação manual</span>
         <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')">■ Parar Jog</button>
       </div>
       <div class="row" style="font-size:11px;margin-bottom:7px;">
-        <span>Passo(mm):</span>
+        <span>Passo (mm):</span>
         <label><input type="radio" name="jog-step" value="0.5">0.5</label>
         <label><input type="radio" name="jog-step" value="1.0">1.0</label>
         <label><input type="radio" name="jog-step" value="2.5" checked>2.5</label>
@@ -374,7 +307,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <button class="jog-btn" onclick="jog(0, 1)">↑ Y+</button>
           <button class="jog-btn" onclick="jog(1, 1)">↗</button>
           <button class="jog-btn" onclick="jog(-1, 0)">← X-</button>
-          <button class="jog-btn" style="background:#0284c7;" onclick="acaoUGS('ir_zero_trabalho')">A(0,0)</button>
+          <button class="jog-btn" style="background:#0284c7;" onclick="acaoUGS('ir_zero_trabalho')">(0,0)</button>
           <button class="jog-btn" onclick="jog(1, 0)">→ X+</button>
           <button class="jog-btn" onclick="jog(-1, -1)">↙</button>
           <button class="jog-btn" onclick="jog(0, -1)">↓ Y-</button>
@@ -391,14 +324,41 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
     </div>
 
+
+      </div>
+      <div id="aba-area" class="painel-aba" role="tabpanel" aria-labelledby="tab-area" hidden>
+    <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
+    <div class="card" style="border-color:#38bdf8;">
+      <div class="card-title">
+        <span style="color:#38bdf8;">Área de plotagem</span>
+      </div>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>X mín/máx</span>
+        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
+      </div>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>Y mín/máx</span>
+        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
+      </div>
+      <div class="row">
+        <span style="font-size:10px;color:var(--muted);flex:1;">Encaixe automático na área definida.</span>
+        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
+      </div>
+      <div id="lbl-status-janela" style="font-size:10px;color:#95a6d1;">Aguardando configuração da área.</div>
+    </div>
+
+
+      </div>
+      <div id="aba-z" class="painel-aba" role="tabpanel" aria-labelledby="tab-z" hidden>
     <!-- CABECOTE Z: ORDEM EXATA [5, 6, 16, 27, 23, 17, 24, 25] -->
     <div class="card">
       <div class="card-title">
-        <span>Cabecote Z: Ordem [5, 6, 16, 27, 23, 17, 24, 25]</span>
+        <span>Cabeçote Z</span>
         <span style="font-size:10px;color:var(--accent);">Acionamento protegido</span>
       </div>
       <div style="border:1px solid rgba(148,163,184,.3);padding:8px;border-radius:6px;margin:5px 0 9px;">
-        <div id="estado-modo-z" style="font-size:11px;font-weight:700;">Z fisico bloqueado por padrao</div>
         <div style="display:flex;gap:7px;margin-top:7px;flex-wrap:wrap;">
           <button class="btn btn-sky" onclick="alterarModoZ(false)">Somente XY (bloquear Z)</button>
           <button class="btn btn-amber" onclick="alterarModoZ(true)">Habilitar Z fisico</button>
@@ -446,23 +406,74 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <div class="pulsos-cell">Z7(P24)<input type="number" id="p-nv-7" value="7" min="1" max="50"></div>
         <div class="pulsos-cell">Z8(P25)<input type="number" id="p-nv-8" value="8" min="1" max="50"></div>
       </div>
-      <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">✓ Aplicar Milissegundos do Pulso & Pulsos por Nivel</button>
+      <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">Aplicar parâmetros Z</button>
     </div>
 
+
+      </div>
+      <div id="aba-reset" class="painel-aba" role="tabpanel" aria-labelledby="tab-reset" hidden>
     <!-- RESET SUPERIOR -->
     <div class="card">
       <div class="card-title">
-        <span>↻ Reset Superior (4 Atuadores + Eixo X')</span>
+        <span>Reset dos pinos</span>
         <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="chk-auto-reset"> Auto pos-plot
+          <input type="checkbox" id="chk-auto-reset"> Após plotagem
         </label>
       </div>
-      <button class="btn btn-purple" style="width:100%;margin-bottom:5px;" onclick="executarResetCompleto()">↻ Executar Ciclo Completo de Reset ('D')</button>
+      <button class="btn btn-purple" style="width:100%;margin-bottom:5px;" onclick="executarResetCompleto()">↻ Resetar pinos</button>
       <div class="grid-4" style="margin-bottom:0;">
         <button class="btn" onclick="acaoReset('descer')">↓ Descer</button>
         <button class="btn" onclick="acaoReset('subir')">↑ Subir</button>
         <button class="btn" onclick="acaoReset('varrer')">→ Varrer X'</button>
         <button class="btn" onclick="acaoReset('home')">← Retornar X' (reset)</button>
+      </div>
+    </div>
+
+      </div>
+      <div id="aba-config" class="painel-aba" role="tabpanel" aria-labelledby="tab-config" hidden>
+    <!-- PORTAS USB -->
+    <div class="card">
+      <div class="card-title">
+        <span>Conexões USB</span>
+        <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
+      </div>
+      <div class="row">
+        <select id="sel-porta-grbl">
+          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
+          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
+          <option value="SIMULADO">GRBL: SIMULADO</option>
+        </select>
+        <select id="sel-porta-reset">
+          <option value="SIMULADO">RESET: SIMULADO</option>
+          <option value="/dev/ttyACM1">RESET: /dev/ttyACM1</option>
+          <option value="/dev/ttyUSB0">RESET: /dev/ttyUSB0</option>
+          <option value="/dev/ttyACM0">RESET: /dev/ttyACM0</option>
+        </select>
+        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
+      </div>
+    </div>
+
+
+        <div class="card">
+          <div class="card-title">Sentidos do Home XY</div>
+      <div class="row"><span>Busca X (GRBL)</span><select id="home-dir-x-v44"><option value="-1">X− (anterior)</option><option value="1">X+</option></select><span>Busca Y (GRBL)</span><select id="home-dir-y-v44"><option value="-1">Y− (anterior)</option><option value="1">Y+</option></select></div>
+      <div style="font-size:10px;">Sentidos nativos do GRBL. X lógico negativo corresponde a X GRBL positivo; Y direto. Recuos: X5 / Y15 mm.</div>
+
+        </div>
+        <div class="card">
+          <div class="card-title">Diagnóstico GRBL</div>
+        <div class="dro-axis" style="font-size:11px;color:var(--muted);">
+          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
+        </div>
+
+          <div class="grid-2" style="margin-top:8px;">        <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
+        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
+</div>
+          <button class="btn" onclick="abrirModal('modal-grbl')">Parâmetros GRBL ($$)</button>
+        </div>
       </div>
     </div>
   </section>
@@ -471,7 +482,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   <section class="right-panel">
     <div class="top-bar">
       <div style="display:flex;gap:6px;align-items:center;">
-        <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">❖ Mapa Tatil 2D & 3D</button>
+        <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">Vista 3D</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <label class="btn btn-emerald" style="cursor:pointer;">
@@ -534,6 +545,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
     <div class="modal-body">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;">
+        <button class="btn" onclick="exportarGCode()">Exportar G-code</button>
         <span id="gcode-linhas-info" style="font-size:11px;color:var(--muted);">0 linhas</span>
         <span style="font-size:11px;color:var(--muted);">XY lógico · Z discreto · somente leitura</span>
       </div>
@@ -605,6 +617,15 @@ function abrirGcode() {
   abrirModal('modal-gcode');
 }
 
+function abrirAba(id) {
+  document.querySelectorAll('.painel-aba').forEach(p => { p.hidden = p.id !== 'aba-' + id; });
+  document.querySelectorAll('.sidebar [role="tab"]').forEach(b => {
+    const ativo = b.id === 'tab-' + id;
+    b.classList.toggle('active', ativo);
+    b.setAttribute('aria-selected', String(ativo));
+  });
+}
+
 function abrirModal(id) {
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
   document.getElementById(id).classList.add('open');
@@ -654,8 +675,8 @@ async function aplicarConfigCoordenadas() {
 }
 
 async function aplicarJanelaPlotagem() {
-  const usar = document.getElementById('chk-usar-janela').checked;
-  const modo = document.getElementById('sel-modo-janela').value || 'encaixar';
+  const usar = true;
+  const modo = 'encaixar';
   const r = await apiPost('config_janela_plotagem', {
     usar_janela_plotagem: usar,
     modo_janela_plotagem: modo,
@@ -785,11 +806,6 @@ async function confirmarPrimeiroPino44(){
 async function testarXY44(){
   if(!confirm('Percorrer a imagem sem pulsos Z, a F100? Confirme caminho livre e parada fisica.'))return;
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
-}
-
-async function mudarWCS(wcs) {
-  await apiPost('ugs_cmd', { cmd: 'wcs', wcs });
-  atualizarStatus();
 }
 
 async function alterarModoZ(habilitar) {
@@ -935,6 +951,7 @@ async function enviarRawGrbl(cmd) {
 
 function alternarVista() {
   modoVista3D = !modoVista3D;
+  document.getElementById('btn-modo-vista').textContent = modoVista3D ? 'Vista 2D' : 'Vista 3D';
   desenharMatriz();
 }
 
@@ -1012,13 +1029,13 @@ function desenharMatriz() {
       const [xMin,yTopo] = configCoord.grade_top_left || [-297,297];
       const [xMax,yBase] = configCoord.grade_bottom_right || [0,0];
       ctx.fillStyle = '#f43f5e';
-      ctx.fillText(`(${xMin}, ${yTopo})`, pad + 2, 18);
+      ctx.fillText(`(${Number(xMin).toFixed(2)}, ${Number(yTopo).toFixed(2)})`, pad + 2, 18);
       ctx.fillStyle = '#fbbf24';
-      ctx.fillText(`(${xMax}, ${yTopo})`, W - pad - 88, 18);
+      ctx.fillText(`(${Number(xMax).toFixed(2)}, ${Number(yTopo).toFixed(2)})`, W - pad - 88, 18);
       ctx.fillStyle = '#10b981';
-      ctx.fillText(`(${xMin}, ${yBase})`, pad + 2, H - 8);
+      ctx.fillText(`(${Number(xMin).toFixed(2)}, ${Number(yBase).toFixed(2)})`, pad + 2, H - 8);
       ctx.fillStyle = '#38bdf8';
-      ctx.fillText(`(${xMax}, ${yBase})`, W - pad - 88, H - 8);
+      ctx.fillText(`(${Number(xMax).toFixed(2)}, ${Number(yBase).toFixed(2)})`, W - pad - 88, H - 8);
     } else {
       const pa = configCoord.ponto_a || [0, 0];
       const pb = configCoord.ponto_b || [297, 0];
@@ -1079,8 +1096,6 @@ async function carregarEstadoInicial() {
   if (d.coord) {
     configCoord = d.coord;
     document.getElementById('v44-ref').textContent = (d.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + d.coord.pino_ref.join(', ') + (d.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
-    document.getElementById('chk-usar-janela').checked = !!d.coord.usar_janela_plotagem;
-    if (d.coord.modo_janela_plotagem) document.getElementById('sel-modo-janela').value = d.coord.modo_janela_plotagem;
     if (d.coord.plot_x_min !== undefined) document.getElementById('inp-plot-xmin').value = d.coord.plot_x_min;
     if (d.coord.plot_x_max !== undefined) document.getElementById('inp-plot-xmax').value = d.coord.plot_x_max;
     if (d.coord.plot_y_min !== undefined) document.getElementById('inp-plot-ymin').value = d.coord.plot_y_min;
@@ -1100,9 +1115,6 @@ async function carregarEstadoInicial() {
       lblJ.style.color = '#95a6d1';
       lblJ.textContent = 'Área total ativa (100 × 100 pinos).';
     }
-    document.getElementById('janela-matriz-info').textContent = d.coord.usar_janela_plotagem
-      ? `Área (${d.coord.modo_janela_plotagem}): X[${d.coord.plot_x_min},${d.coord.plot_x_max}], Y[${d.coord.plot_y_min},${d.coord.plot_y_max}] · passo físico não muda`
-      : 'Malha completa 100 × 100 · passo 3 mm · 297 mm entre centros extremos · faixa nominal 299 mm';
     const estadoBorda = document.getElementById('estado-borda-y-oposta');
     if (estadoBorda) {
       estadoBorda.textContent = d.coord.borda_y_oposta_calibrada
@@ -1113,7 +1125,6 @@ async function carregarEstadoInicial() {
     const av = document.getElementById('lbl-avisos');
     av.style.display = (d.coord.avisos && d.coord.avisos.length) ? 'block' : 'none';
     av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
-    document.getElementById('badge-origem').textContent = `⌖ Home G54 (0,0) · passo 3 mm`;
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
   const seletorProf = document.getElementById('sel-profundidade');
@@ -1163,9 +1174,10 @@ async function atualizarStatus() {
     document.getElementById('dro-mx').textContent = `${st.mpos[0].toFixed(2)} mm`;
     document.getElementById('dro-gx').textContent = `${st.wpos_grbl[0].toFixed(2)} mm`;
     document.getElementById('dro-my').textContent = `${st.mpos[1].toFixed(2)} mm`;
-    document.getElementById('grbl-state-badge').textContent = `● ${st.estado_grbl} (${st.wcs})`;
-    document.getElementById('status-porta-pill').textContent = `● ${st.porta_grbl}`;
-    document.getElementById('badge-status-porta').textContent = `Porta: ${st.porta_grbl}`;
+    const estado = document.getElementById('grbl-state-badge');
+    estado.textContent = `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${st.home_xy?.referenciado ? 'Home OK' : 'Sem Home'}`;
+    estado.style.color = st.home_xy?.referenciado ? '#34d399' : '#fbbf24';
+    document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'}`;
     primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
     document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
     if (st.modo_z) {
@@ -1214,7 +1226,7 @@ async function atualizarStatus() {
     } else if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
     } else if (primeiroPinoPendente44) {
-      document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botao na secao Origem e posicionamento XY.';
+      document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botão de confirmação no controle de plotagem.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
