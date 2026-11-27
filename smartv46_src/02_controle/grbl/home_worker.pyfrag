@@ -29,7 +29,7 @@ class ConfiguracaoHomeXY:
         if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
             raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
         if (cfg.recuo,cfg.recuo_y) != (HOME_AUTO_RECUO_X_MM,HOME_AUTO_RECUO_Y_MM):
-            raise ValueError("Recuos desta bancada: X5 e Y15 mm.")
+            raise ValueError(f"Recuos desta bancada: X{HOME_AUTO_RECUO_X_MM:g} e Y{HOME_AUTO_RECUO_Y_MM:g} mm.")
         return cfg
 
 

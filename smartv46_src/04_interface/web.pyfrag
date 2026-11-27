@@ -445,7 +445,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
-      <div style="font-size:10px;">Recuos X5 / Y15 mm. Home (0,0) independente da grade.</div>
+      <div style="font-size:10px;">Recuos X2 / Y6 mm. Home (0,0) independente da grade.</div>
 
         </div>
         <div class="card">
@@ -694,7 +694,7 @@ async function acaoUGS(tipo) {
 }
 
 async function homeAutomatico() {
-  if (!confirm('Home XY: busca nativa X−/Y−, recuos X5/Y15 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
+  if (!confirm('Home XY: busca nativa X−/Y−, recuos X2/Y6 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
   const resp=await apiPost('iniciar_home_xy',{seguranca_confirmada:true});
   if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
   atualizarStatus();

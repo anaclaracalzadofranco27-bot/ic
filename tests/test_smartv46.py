@@ -455,7 +455,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_home_config_unica_sem_sentido_incompativel(self):
         cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
-        self.assertEqual((cfg.recuo,cfg.recuo_y),(5,15))
+        self.assertEqual((cfg.recuo,cfg.recuo_y),(2,6))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
         for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":5},
                          {"coord_x":1},{"curso_x":301},{"feed":float("nan")}):
@@ -489,11 +489,12 @@ class SmartV46Tests(unittest.TestCase):
                 jogs=[c.args[0] for c in escrever.call_args_list if c.args[0].startswith(b'$J=')]
                 self.assertTrue(jogs)
                 self.assertIn(b'X-3.000 Y-3.000 F300.0',jogs[0])
-                recuo_x=next(i for i,j in enumerate(jogs) if b'X5.000' in j and b' Y' not in j)
+                recuo_x=next(i for i,j in enumerate(jogs) if b'X2.000' in j and b' Y' not in j)
                 restantes=jogs[recuo_x+1:]
                 self.assertTrue(restantes)
                 self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
                 self.assertTrue(any(b'Y-3.000' in j for j in restantes))
+                self.assertTrue(any(b'Y6.000' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))

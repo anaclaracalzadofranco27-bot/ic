@@ -124,7 +124,7 @@
 
     def _jog_passo_home_xy(self, eixo, deslocamento, feed, passo_max=5.0,
                           detectar_contato=True):
-        """Jog de um eixo, inclusive recuo de 5 mm."""
+        """Jog de um eixo, inclusive o recuo configurado."""
         contatos, estado = self._jog_passo_xy_home(
             {eixo: deslocamento}, feed, passo_max, detectar_contato
         )
@@ -443,7 +443,7 @@
 
     def executar_home_xy_chaves(self, direcao_x, direcao_y, curso_x, curso_y,
                                coord_x=0.0, coord_y=0.0, passo=5.0, feed=500.0,
-                               recuo=5.0, seguranca_confirmada=False, recuo_y=None):
+                               recuo=HOME_AUTO_RECUO_X_MM, seguranca_confirmada=False, recuo_y=None):
         """Referencia X e Y por Pn: via USB; nunca executa $H nem move Z."""
         bloquear_z_fisico("Home XY em andamento: Z fisico proibido")
         self.invalidar_home_xy("Iniciando nova referencia XY")
