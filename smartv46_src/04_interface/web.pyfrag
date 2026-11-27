@@ -151,22 +151,32 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   .pulsos-cell { text-align: center; font-size: 9.5px; color: var(--muted); }
   .pulsos-cell input { text-align: center; padding: 3px 2px; font-size: 11px; font-weight: 700; margin-top: 2px; }
   .right-panel {
-    display: flex; flex-direction: column; padding: 10px; gap: 8px; min-height: 0; overflow: hidden;
+    display: flex; flex-direction: column; padding: 10px; gap: 8px; min-height: 0; min-width: 0; overflow: hidden;
   }
   .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .viz-split {
-    display: grid; grid-template-columns: 1fr 330px; gap: 10px; flex: 1; min-height: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 23%, 250px); gap: 10px; flex: 1; min-height: 0;
   }
   .canvas-card {
     background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
-    padding: 8px; display: flex; flex-direction: column; min-height: 0; position: relative;
+    padding: 8px; display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative;
   }
   .canvas-wrap {
-    flex: 1; display: flex; align-items: center; justify-content: center;
+    flex: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center;
     background: #070b16; border-radius: 6px; overflow: hidden; position: relative;
   }
-  canvas { max-width: 100%; max-height: 100%; }
-  .side-stack { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  #canvas-matriz { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .historico-card { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .historico-card .card-title { gap: 6px; flex-wrap: wrap; }
+  .historico-card .log-box { min-height: 0; overflow-wrap: anywhere; }
+  .mapa-cabecalho { gap: 8px; flex-wrap: wrap; }
+  .mapa-acoes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #modal-gcode .modal { max-width: 1000px; }
+  #box-gcode { height: min(62vh, 580px); min-height: 150px; width: 100%; resize: none; white-space: pre; overflow: auto; flex: none; }
+  @media (max-width: 1200px) {
+    .right-panel { overflow-y: auto; }
+    .viz-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(340px, 1fr) 180px; min-height: 540px; }
+  }
   .code-box, .log-box {
     background: #070b16; border: 1px solid var(--border); border-radius: 6px;
     padding: 7px; font-family: "DejaVu Sans Mono", monospace; font-size: 10.5px;
@@ -490,8 +500,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
     <div class="viz-split">
       <div class="canvas-card">
-        <div class="card-title">
+        <div class="card-title mapa-cabecalho">
           <span id="titulo-mapa">Mapa Tatil 2D/3D — Origem Fisica (0,0) na Extremidade DIREITA</span>
+          <div class="mapa-acoes">
+            <span id="badge-qtd-pinos">0 pinos</span>
+            <button class="btn" id="btn-ver-gcode" onclick="abrirGcode()">Ver G-code</button>
+          </div>
           <span id="info-progresso" style="color:var(--accent);">Pronto</span>
         </div>
         <div class="canvas-wrap">
@@ -500,25 +514,32 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <div id="preview-gcode-info" style="display:none;font-size:11px;line-height:1.5;color:#cbd5e1;padding:6px 8px;white-space:normal;"></div>
       </div>
 
-      <div class="side-stack">
-        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
-          <div class="card-title">
-            <span>⬇ Instrucoes G-CODE (X0 = Direita)</span>
-            <span id="badge-qtd-pinos">0 pinos</span>
-          </div>
-          <div class="code-box" id="box-gcode">Carregando G-Code...</div>
+      <div class="card historico-card">
+        <div class="card-title">
+          <span>Histórico de operações</span>
+          <button class="btn" style="padding:3px 6px;font-size:10px;" onclick="abrirModal('modal-terminal')">Abrir Terminal</button>
         </div>
-
-        <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
-          <div class="card-title">
-            <span>⌨ Telemetria & Log de Eventos</span>
-            <button class="btn" style="padding:1px 6px;font-size:10px;" onclick="abrirModal('modal-terminal')">Abrir Terminal</button>
-          </div>
-          <div class="log-box" id="box-logs">Inicializando...</div>
-        </div>
+        <div class="log-box" id="box-logs">Inicializando...</div>
       </div>
     </div>
   </section>
+</div>
+
+<!-- MODAL: INSTRUCOES G-CODE DO TRABALHO ATUAL (SOMENTE LEITURA) -->
+<div class="modal-backdrop" id="modal-gcode">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="titulo-modal-gcode">
+    <div class="modal-header">
+      <span id="titulo-modal-gcode">Instruções G-code</span>
+      <button class="btn btn-rose" onclick="fecharModais()">✕ Fechar</button>
+    </div>
+    <div class="modal-body">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;">
+        <span id="gcode-linhas-info" style="font-size:11px;color:var(--muted);">0 linhas</span>
+        <span style="font-size:11px;color:var(--muted);">XY lógico · Z discreto · somente leitura</span>
+      </div>
+      <textarea class="code-box" id="box-gcode" readonly aria-label="G-code do trabalho atual" spellcheck="false"></textarea>
+    </div>
+  </div>
 </div>
 
 <!-- MODAL 2: TERMINAL SERIAL UGS INTEGRADO -->
@@ -571,6 +592,18 @@ let fonteJobAtiva = 'matriz';
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
 let descricaoTrabalho = null;
+let linhasGcodeAtual = [];
+
+function atualizarVisualizacaoGcode() {
+  document.getElementById('box-gcode').value = linhasGcodeAtual.join('\n');
+  document.getElementById('gcode-linhas-info').textContent = linhasGcodeAtual.length + ' linhas' +
+    (descricaoTrabalho ? ' · ' + descricaoTrabalho : ' · Nenhum programa carregado');
+}
+
+function abrirGcode() {
+  atualizarVisualizacaoGcode();
+  abrirModal('modal-gcode');
+}
 
 function abrirModal(id) {
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
@@ -1017,7 +1050,7 @@ function desenharMatriz() {
     ctx.stroke();
   } else {
     const cx0 = W * 0.5, cy0 = H * 0.16;
-    const scale = 2.65;
+    const scale = Math.min(W, H) * (2.65 / 620);
     for (let y = 0; y < rows; y += 2) {
       for (let x = 0; x < cols; x += 2) {
         const nv = estadoMatriz[y][x] || 0;
@@ -1107,7 +1140,8 @@ async function carregarEstadoInicial() {
     info.style.display = 'none';
     titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
   }
-  document.getElementById('box-gcode').textContent = (d.gcode || []).slice(0, 180).join('\n');
+  linhasGcodeAtual = Array.isArray(d.gcode) ? d.gcode : [];
+  if (document.getElementById('modal-gcode').classList.contains('open')) atualizarVisualizacaoGcode();
   document.getElementById('badge-qtd-pinos').textContent = previaGcode
     ? String(previaGcode.pinos_ativos) + ' pinos no G-code'
     : String(d.pinos_ativos || 0) + ' pinos';

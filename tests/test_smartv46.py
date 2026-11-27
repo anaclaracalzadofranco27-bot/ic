@@ -96,5 +96,15 @@ class SmartV46Tests(unittest.TestCase):
         for antigo in ('Fonte da próxima plotagem', 'bot-fonte-matriz', 'bot-fonte-gcode', 'bot-remover-gcode', 'selecionarFonteJob'):
             self.assertNotIn(antigo, m.HTML_CONCEITUAL)
 
+    def test_interface_gcode_modal_e_historico(self):
+        html = m.HTML_CONCEITUAL
+        for trecho in ('id="modal-gcode"', 'id="btn-ver-gcode"', 'onclick="abrirGcode()"', 'Histórico de operações', 'id="box-logs"', "abrirModal('modal-terminal')", 'linhasGcodeAtual.join', 'object-fit: contain'):
+            self.assertIn(trecho, html)
+        self.assertEqual(html.count('id="box-gcode"'), 1)
+        self.assertEqual(html.count('id="badge-qtd-pinos"'), 1)
+        self.assertNotIn('Telemetria & Log de Eventos', html)
+        self.assertNotIn('.slice(0, 180)', html)
+        self.assertIn('readonly aria-label="G-code do trabalho atual"', html)
+
 if __name__ == '__main__':
     unittest.main()
