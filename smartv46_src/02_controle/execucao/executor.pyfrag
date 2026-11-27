@@ -81,7 +81,7 @@ def aguardar_apos_z(segundos):
         return True
     fim = time.monotonic() + segundos
     while True:
-        if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+        if abortar_job_evento.is_set() or not sistema_ativo.is_set():
             return False
         if _job_pausado:
             abortar_job_evento.wait(0.05)
@@ -104,7 +104,7 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
     proxima_leitura = 0.0
     try:
         while not PINO_REF_CONFIRMADO:
-            if _job_abortar or abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
+            if abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
                 raise RuntimeError("Confirmacao do primeiro pino cancelada.")
             if not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
                 raise RuntimeError("Referencia Home ou modo Z invalido durante confirmacao.")
@@ -118,7 +118,7 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
                         or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
                     raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
                 proxima_leitura = time.monotonic() + 0.5
-        if _job_abortar or abortar_job_evento.is_set():
+        if abortar_job_evento.is_set():
             raise RuntimeError("Job abortado antes do primeiro pulso.")
     finally:
         _job_progresso["aguardando_primeiro_pino"] = None
@@ -128,9 +128,9 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     """Confirma a grade planejada sem alterar coordenadas ou recompilar o job."""
     global PINO_REF_CONFIRMADO
     alvo = _job_progresso.get("aguardando_primeiro_pino")
-    if confirmado is not True or not _job_em_execucao or alvo is None or alvo_esperado != alvo:
+    if confirmado is not True or _tipo_operacao != "job" or alvo is None or alvo_esperado != alvo:
         raise ValueError("Nao ha primeiro pino deste ciclo aguardando confirmacao.")
-    if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
+    if abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
         raise RuntimeError("Ciclo interrompido ou Z nao armado.")
     st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
@@ -140,8 +140,8 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
         raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
     with _job_lock:
-        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or not _job_em_execucao
-                or _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
+        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or _tipo_operacao != "job"
+                or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
                 or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
             raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
         PINO_REF_CONFIRMADO = True
@@ -288,7 +288,7 @@ class MotorExecucaoGCode:
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
-        global _job_em_execucao, _job_pausado
+        global _job_pausado
         grbl = self.grbl
         programa = self.programa
         origem = self.origem
@@ -336,12 +336,12 @@ class MotorExecucaoGCode:
                 "config_job": config_job,
             }
             for pos, bloco in enumerate(programa, 1):
-                if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     raise RuntimeError("Execucao interrompida pelo operador.")
-                while _job_pausado and not _job_abortar and sistema_ativo.is_set():
+                while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
                     _job_progresso["pausado"] = True
                     time.sleep(0.05)
-                if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     raise RuntimeError("Trabalho interrompido durante pausa.")
                 _job_progresso["pausado"] = False
                 _job_progresso["atual"] = pos

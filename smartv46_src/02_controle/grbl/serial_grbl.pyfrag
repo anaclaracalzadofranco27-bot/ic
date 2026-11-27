@@ -652,7 +652,7 @@ class ControladorGRBL:
         # pre_home so e usado antes do primeiro comando de movimento da busca.
         contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
             _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
-        return (not _job_em_execucao and not _paradas_em_curso
+        return (_tipo_operacao != "job" and not _paradas_em_curso
                 and contexto and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
     def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False, pre_home=False):
@@ -706,7 +706,7 @@ class ControladorGRBL:
         if not self.ser:
             return False, "Porta GRBL desconectada."
         with self.lock:
-            if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
+            if (_tipo_operacao == "job") or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
                 return False, "Diagnostico indisponivel durante movimento/parada."
             if self._serial_sincronizada or self._aguarda_banner:
                 st = self._status_parado_nolock()
@@ -746,12 +746,12 @@ class ControladorGRBL:
     def atualizar_status(self):
         # Polling da interface e oportunista: nao disputa a porta nem
         # transforma um report perdido em tres falhas da sessao.
-        if (_job_em_execucao or _operacao_manual or _tipo_operacao is not None
+        if (_tipo_operacao is not None
                 or _paradas_em_curso or not self.ser
                 or not self.lock.acquire(blocking=False)):
             return
         try:
-            if _job_em_execucao or _operacao_manual or _tipo_operacao is not None or _paradas_em_curso:
+            if _tipo_operacao is not None or _paradas_em_curso:
                 return
             if self._serial_sincronizada and self._status_pendente:
                 # Recuperacao fica a cargo da proxima consulta explicita ou

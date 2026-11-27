@@ -46,7 +46,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     if up in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8"):
         nv = int(up[1])
         registrar_terminal("TX", f">>> {up} (GPIO {PINOS_GPIO_Z[nv-1]})", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Z manual bloqueado durante job."}
         ok, info = acionar_eixo_z(nv)
         msg = (f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms" if ok else info.get("erro","Z bloqueado"))
@@ -55,14 +55,14 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
 
     if up in ("TESTE_Z", "T"):
         registrar_terminal("TX", f">>> {up}", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Teste Z bloqueado durante job."}
         ok_teste = testar_reles_um_a_um()
         return {"ok": bool(ok_teste), "resposta": "Teste dos 8 reles concluido." if ok_teste else "Teste Z bloqueado/interrompido."}
 
     if up == "SEQ_Z":
         registrar_terminal("TX", ">>> SEQ_Z", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Sequencia Z bloqueada durante job."}
         ok_seq = acionar_sequencia_cabecote(ate_nivel=NIVEIS_MAX)
         return {"ok": bool(ok_seq), "resposta": f"Sequencia {PINOS_GPIO_Z} concluida." if ok_seq else "Sequencia Z interrompida."}

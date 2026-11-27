@@ -52,7 +52,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/status":
             # Durante operacao, o executor/Home e dono das consultas seriais.
             # A interface le a ultima telemetria sem criar fila de comandos ?.
-            if not (_job_em_execucao or _operacao_manual):
+            if _tipo_operacao is None:
                 _grbl_global.atualizar_status()
             leitura = _grbl_global.capturar_posicao()
             agora = time.monotonic()
@@ -90,7 +90,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
     def do_POST(self):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE
         tamanho = int(self.headers.get("Content-Length", 0))
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
@@ -116,13 +116,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         manual_xy = (acao in ("jog", "ir_xy_mm") or
                      (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
                      (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
-        if not reservar_operacao_manual("manual_xy" if manual_xy else "manual"):
+        if not reservar_operacao("manual_xy" if manual_xy else "manual"):
             self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
             return
         try:
             return self._executar_acao_com_erros(acao, dados)
         finally:
-            liberar_operacao_manual()
+            liberar_operacao()
 
     def _executar_acao_com_erros(self, acao, dados):
         try:
@@ -149,7 +149,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
@@ -277,7 +277,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao in ("testar_z", "testar_gpio_isolado"):
-            if _job_em_execucao:
+            if (_tipo_operacao == "job"):
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
             nv = int(dados.get("nivel", 1))

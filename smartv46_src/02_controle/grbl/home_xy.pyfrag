@@ -491,7 +491,7 @@
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
-            if _job_abortar or abortar_job_evento.is_set():
+            if abortar_job_evento.is_set():
                 raise RuntimeError("Home cancelado antes de gravar origem.")
             for amostra in range(2):
                 if amostra:

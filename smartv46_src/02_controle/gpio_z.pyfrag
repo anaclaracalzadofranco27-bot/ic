@@ -212,7 +212,7 @@ def habilitar_z_fisico():
             return False, "Execute Home XY por chaves antes de habilitar Z fisico."
         if not GPIO_DISPONIVEL or OutputDevice is None:
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
-        if abortar_job_evento.is_set() or _job_abortar:
+        if abortar_job_evento.is_set():
             return False, "Operacao abortada: Z fisico nao habilitado."
         status, leitura = obter_status_xy_para_z(grbl)
         if not status:
@@ -245,7 +245,7 @@ def consultar_status_para_z(grbl):
     """
     with grbl.lock:
         if grbl.ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
-            if not _job_em_execucao and _tipo_operacao in (None, "manual"):
+            if _tipo_operacao != "job" and _tipo_operacao in (None, "manual"):
                 status = grbl._status_parado_nolock()
             else:
                 # Se a leitura anterior expirou, atualiza com XY parado,
@@ -295,7 +295,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     # A confirmacao da grade pertence ao job de plotagem, nao ao teste
     # manual dos GPIOs. O teste manual conserva as checagens de repouso,
     # referencia XY, area e centro nominal do pino.
-    plotagem = _job_em_execucao or alvo_xy is not None
+    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
     if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
         return False, "Plotagem: confirme a referencia da grade no primeiro pino."
     if not grbl.posicao_trabalho_confirmada(leitura):
@@ -309,7 +309,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if plotagem or not teste_eletrico:
         if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
             return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
-    if abortar_job_evento.is_set() or _job_abortar:
+    if abortar_job_evento.is_set():
         return False, "Z bloqueado: operacao abortada."
     return True, ""
 
@@ -322,7 +322,7 @@ def preparar_teste_manual_z(alvo_xy=None):
     """
     temporario = False
     try:
-        if (alvo_xy is None and not _job_em_execucao
+        if (alvo_xy is None and _tipo_operacao != "job"
                 and obter_modo_z_efetivo() == "teste_xy"):
             ok, motivo = habilitar_z_fisico()
             if not ok:
@@ -337,9 +337,9 @@ def preparar_teste_manual_z(alvo_xy=None):
 
 def aguardar_liberacao_z():
     """Intertravamento de Z: pausa nao permite iniciar o proximo pulso."""
-    while _job_pausado and not _job_abortar and not abortar_job_evento.is_set() and sistema_ativo.is_set():
+    while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
         time.sleep(0.025)
-    return sistema_ativo.is_set() and not _job_abortar and not abortar_job_evento.is_set()
+    return sistema_ativo.is_set() and not abortar_job_evento.is_set()
 
 
 def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None, teste_eletrico=False):
@@ -409,7 +409,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if not pronto:
                     info["erro"] = motivo
                     break
-                if abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 if _job_pausado:
                     # Nao perder pulsos: aguardar retomada e revalidar.
@@ -419,7 +419,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                     if not aguardar_liberacao_z():
                         break
                     pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
-                    if not pronto or _job_pausado or abortar_job_evento.is_set() or _job_abortar:
+                    if not pronto or _job_pausado or abortar_job_evento.is_set():
                         info["erro"] = motivo or "Z interrompido antes do pulso."
                         break
                 rele.on()
@@ -429,7 +429,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                     interrompeu = abortar_job_evento.wait(t_on)
                 finally:
                     rele.off()
-                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                if interrompeu or abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 pulsos_realizados += 1
                 if i < num_batidas - 1 and abortar_job_evento.wait(t_off):
@@ -519,7 +519,7 @@ def testar_reles_um_a_um(tempo_ligado_s=0.5):
                     interrompeu = abortar_job_evento.wait(tempo_ligado_s)
                 finally:
                     rele.off()
-                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                if interrompeu or abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     return False
                 if i < NIVEIS_MAX and abortar_job_evento.wait(0.3):
                     return False

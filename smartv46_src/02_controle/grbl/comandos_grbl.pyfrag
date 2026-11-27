@@ -177,7 +177,7 @@
                 if not self._garantir_sessao_nolock(2.5):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if ajuste_xy:
-                if _job_em_execucao or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
+                if (_tipo_operacao == "job") or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return False, "Calibracao indisponivel durante movimento, Home ou job."
                 status = self._status_parado_nolock()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
