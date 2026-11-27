@@ -64,8 +64,8 @@ JOG_FEED_RATE = 900.0
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # perfil Home V46.5 validado pelo operador
 HOME_AUTO_TRECHO_MM = 3.0
-HOME_AUTO_RECUO_X_MM = 5.0
-HOME_AUTO_RECUO_Y_MM = 15.0
+HOME_AUTO_RECUO_X_MM = 2.0
+HOME_AUTO_RECUO_Y_MM = 6.0
 HOME_DIRECOES_GRBL = (-1, -1)
 NOME_MODELO = "deeplabv3plus_int8.onnx"
 LIMIAR_IA_PADRAO = 0.42
@@ -2904,7 +2904,7 @@ class ControladorGRBL:
 
     def _jog_passo_home_xy(self, eixo, deslocamento, feed, passo_max=5.0,
                           detectar_contato=True):
-        """Jog de um eixo, inclusive recuo de 5 mm."""
+        """Jog de um eixo, inclusive o recuo configurado."""
         contatos, estado = self._jog_passo_xy_home(
             {eixo: deslocamento}, feed, passo_max, detectar_contato
         )
@@ -3223,7 +3223,7 @@ class ControladorGRBL:
 
     def executar_home_xy_chaves(self, direcao_x, direcao_y, curso_x, curso_y,
                                coord_x=0.0, coord_y=0.0, passo=5.0, feed=500.0,
-                               recuo=5.0, seguranca_confirmada=False, recuo_y=None):
+                               recuo=HOME_AUTO_RECUO_X_MM, seguranca_confirmada=False, recuo_y=None):
         """Referencia X e Y por Pn: via USB; nunca executa $H nem move Z."""
         bloquear_z_fisico("Home XY em andamento: Z fisico proibido")
         self.invalidar_home_xy("Iniciando nova referencia XY")
@@ -3502,7 +3502,7 @@ class ConfiguracaoHomeXY:
         if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
             raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
         if (cfg.recuo,cfg.recuo_y) != (HOME_AUTO_RECUO_X_MM,HOME_AUTO_RECUO_Y_MM):
-            raise ValueError("Recuos desta bancada: X5 e Y15 mm.")
+            raise ValueError(f"Recuos desta bancada: X{HOME_AUTO_RECUO_X_MM:g} e Y{HOME_AUTO_RECUO_Y_MM:g} mm.")
         return cfg
 
 
@@ -5177,7 +5177,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
-      <div style="font-size:10px;">Recuos X5 / Y15 mm. Home (0,0) independente da grade.</div>
+      <div style="font-size:10px;">Recuos X2 / Y6 mm. Home (0,0) independente da grade.</div>
 
         </div>
         <div class="card">
@@ -5426,7 +5426,7 @@ async function acaoUGS(tipo) {
 }
 
 async function homeAutomatico() {
-  if (!confirm('Home XY: busca nativa X−/Y−, recuos X5/Y15 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
+  if (!confirm('Home XY: busca nativa X−/Y−, recuos X2/Y6 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
   const resp=await apiPost('iniciar_home_xy',{seguranca_confirmada:true});
   if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
   atualizarStatus();
