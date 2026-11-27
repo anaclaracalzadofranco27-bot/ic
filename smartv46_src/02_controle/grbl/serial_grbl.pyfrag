@@ -60,7 +60,6 @@ class ControladorGRBL:
             "eixo": "", "erro": "", "passos": 0,
         }
         self.config_eeprom = {}
-        self.offsets_wcs = {}
         self.estado_parser = "G0 G54 G17 G21 G90 G94"
 
     def listar_portas_disponiveis(self):
@@ -77,7 +76,7 @@ class ControladorGRBL:
     def conectar(self, porta=None, baud=None):
         global SIMULADO, PINO_REF_CONFIRMADO
         PINO_REF_CONFIRMADO=False
-        self._assinatura_home_v44=None
+        self._assinatura_home_xy=None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")

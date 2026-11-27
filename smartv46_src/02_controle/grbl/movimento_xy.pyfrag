@@ -13,32 +13,10 @@
         ok,st,det=self.mover_xy_e_aguardar(x,y,feed=feed)
         return ok,det or st
 
-    def aguardar_grbl_idle(self, timeout=None):
-        timeout = TIMEOUT_IDLE_GRBL if timeout is None else timeout
-        limite = time.perf_counter() + timeout
-        while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado:
-                time.sleep(0.05)
-                limite += 0.05
-                continue
-            if time.perf_counter() > limite:
-                registrar_log(f"TIMEOUT ({timeout:.0f}s) esperando GRBL ficar Idle.", "erro")
-                return False, "GRBL nao ficou Idle"
-            status = self.ler_status_grbl()
-            if status.startswith("<Alarm"):
-                registrar_log(f"GRBL em alarme: {status}{explicar_pinos(status)}", "erro")
-                return False, "GRBL em alarme"
-            if status.startswith("<Idle"):
-                return True, ""
-            if status.startswith(("<Check", "<Hold", "<Door", "<Sleep")):
-                return False, f"Estado nao executavel: {status}"
-            time.sleep(INTERVALO_POLL_IDLE_S)
-        return False, "interrompido"
-
     def validar_sentido_home_plotagem(self):
         # O recuo se afasta da chave: busca nativa negativa nos dois eixos
         # para uma area nativa X+/Y+. Nao alterar a rotina de busca.
-        assinatura = getattr(self, "_assinatura_home_v44", None)
+        assinatura = getattr(self, "_assinatura_home_xy", None)
         if assinatura is None or tuple(assinatura[:2]) != (-1, -1):
             return False, "Sentido Home incompativel com a area: X logico negativo = X GRBL positivo; Y positivo. Confira os sentidos nativos e a bancada antes de mover."
         return True, ""
@@ -113,14 +91,8 @@
             time.sleep(INTERVALO_POLL_IDLE_S)
         return False,"interrompido","Movimento cancelado."
 
-    def mover_xy_sincrono(self, x_mm, y_mm, feed=None, timeout=None):
-        ok, status, detalhe = self.mover_xy_e_aguardar(x_mm, y_mm, timeout=timeout, feed=feed)
-        if not ok and detalhe:
-            registrar_log(detalhe, "erro")
-        return ok, status
-
     def voltar_origem(self, pos=None):
-        # Retorna ao local fisico de Home/G54; depois de relabel, passa a ser B.
+        # Retorna a origem fisica de trabalho, independente da grade.
         alvo_x, alvo_y = (float(v) for v in ponto_home_xy())
         pos_ref = pos or self.capturar_posicao().wpos[:2]
         dist = math.hypot(alvo_x - pos_ref[0], alvo_y - pos_ref[1])
@@ -133,10 +105,4 @@
             return True, ""
         registrar_log(detalhe, "erro")
         return False, status
-
-    def zerar_eixo(self, eixo="XY", valor_x=0.0, valor_y=0.0, valor_z=0.0):
-        # Origem de trabalho e definida APENAS apos as chaves X/Y e recuo de 2 mm.
-        registrar_log("Zeramento manual/G92 desativado: use Home XY pelas chaves.", "erro")
-        return False
-
 

@@ -237,21 +237,3 @@ def iniciar_job_selecionado(grbl, reset_ctrl, fonte_esperada=None, revisao_esper
     return _preparador_jobs.iniciar(grbl, reset_ctrl, fonte_esperada, revisao_esperada)
 
 
-
-# Sonda Y2 e perimetro em thread: a interface nunca fica bloqueada
-# aguardando ~300 mm de movimento, e o botao Abortar segue responsivo.
-_estado_sonda_y2 = {
-    "ativo": False, "concluido": False, "erro": "", "fase": "",
-    "medicao": None, "perimetro": False,
-}
-
-
-def iniciar_sonda_y2_automatica(grbl, testar_perimetro=False):
-    return False,"Sonda Y2 e perimetro desativados. Use Home XY."
-
-
-# Entrada de compatibilidade: mesma configuracao e mesma reserva do Home XY.
-def iniciar_home_automatico(grbl, direcao_x=-1, direcao_y=-1, seguranca_confirmada=False):
-    return iniciar_home_xy_em_background(grbl, direcao_x=direcao_x,
-        direcao_y=direcao_y, seguranca_confirmada=seguranca_confirmada)
-

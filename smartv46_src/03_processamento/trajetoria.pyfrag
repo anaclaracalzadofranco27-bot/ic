@@ -70,7 +70,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
 
     if VOLTAR_ORIGEM and pontos:
         inicio_home = ponto_home_xy()
-        linhas_gcode.append(f"G0 X{inicio_home[0]:.3f} Y{inicio_home[1]:.3f} ; retorna ao local Home G54 ({CANTO_HOME_XY})")
+        linhas_gcode.append(f"G0 X{inicio_home[0]:.3f} Y{inicio_home[1]:.3f} ; retorna ao Home G54 (0,0)")
 
     dt_ms = (time.perf_counter() - t0) * 1000.0
     ESTADO_ESTUDIO["matriz"] = matriz.tolist()

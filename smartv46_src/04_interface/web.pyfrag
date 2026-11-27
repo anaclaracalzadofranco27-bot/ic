@@ -315,8 +315,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex;flex-direction:column;gap:5px;">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
-            <button class="btn" onclick="acaoUGS('zerar_x')">Zerar X0</button>
-            <button class="btn" onclick="acaoUGS('zerar_y')">Zerar Y0</button>
 
 
           </div>
@@ -584,7 +582,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="modal-body">
       <div class="row">
         <button class="btn btn-sky" onclick="consultarSettingsGrbl()">↻ Ler Parametros Atuais ($$)</button>
-        <button class="btn btn-amber" onclick="enviarRawGrbl('$21=0')">Desativar Hard Limits ($21=0)</button>
 
 
       </div>
@@ -596,10 +593,9 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 <script>
 let estadoMatriz = [];
 let previaGcode = null;
-let sondaY2AnteriorAtiva = false;
 let modoVista3D = false;
 let posCabecote = { valido: false, x_mm: null, y_mm: null, x_idx: null, y_idx: null, nivel_z: 0 };
-let configCoord = { origem_x_na_direita: true, sinal_eixo_x: 1.0, inverter_jog_x: false };
+let configCoord = {};
 let fonteJobAtiva = 'matriz';
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
@@ -652,28 +648,6 @@ function lerNumeroInput(id, padrao) {
   return Number.isFinite(v) ? v : padrao;
 }
 
-async function aplicarConfigCoordenadas() {
-  const invJogX = document.getElementById('cfg-inv-jog-x').checked;
-  const invJogY = document.getElementById('cfg-inv-jog-y').checked;
-  const origemDir = document.getElementById('cfg-origem-direita').checked;
-  const pa = [lerNumeroInput('inp-xa', 0.0), lerNumeroInput('inp-ya', 0.0)];
-  const pb = [lerNumeroInput('inp-xb', 297.0), lerNumeroInput('inp-yb', 0.0)];
-  const pc = [lerNumeroInput('inp-xc', 297.0), lerNumeroInput('inp-yc', 297.0)];
-  const pd = [lerNumeroInput('inp-xd', 0.0), lerNumeroInput('inp-yd', 297.0)];
-  const r = await apiPost('config_coordenadas', {
-    origem_x_na_direita: origemDir,
-    inverter_jog_x: invJogX,
-    inverter_jog_y: invJogY,
-    ponto_a: pa,
-    ponto_b: pb,
-    ponto_c: pc,
-    ponto_d: pd
-  });
-  if (!r.ok) { alert(r.erro || 'Calibracao recusada. Confira a distancia entre centros extremos.'); return; }
-  if (r.coord) configCoord = r.coord;
-  await carregarEstadoInicial();
-}
-
 async function aplicarJanelaPlotagem() {
   const usar = true;
   const modo = 'encaixar';
@@ -688,54 +662,6 @@ async function aplicarJanelaPlotagem() {
   if (!r.ok) { alert(r.erro || 'Erro ao aplicar area de plotagem.'); return; }
   if (r.coord) configCoord = r.coord;
   await carregarEstadoInicial();
-}
-
-async function resetarQuadrado297() {
-  const trocados = !!configCoord.cantos_x_corrigidos_fisicamente;
-  document.getElementById('inp-xa').value = trocados ? '297.000' : '0.000';
-  document.getElementById('inp-ya').value = '0.000';
-  document.getElementById('inp-xb').value = trocados ? '0.000' : '297.000';
-  document.getElementById('inp-yb').value = '0.000';
-  document.getElementById('inp-xc').value = trocados ? '0.000' : '297.000';
-  document.getElementById('inp-yc').value = '297.000';
-  document.getElementById('inp-xd').value = trocados ? '297.000' : '0.000';
-  document.getElementById('inp-yd').value = '297.000';
-  await aplicarConfigCoordenadas();
-}
-
-async function calibrarCantoMatriz(etapa) {
-  if (etapa === 'testar_perimetro' && !confirm(
-    'O perímetro pode buscar automaticamente a segunda chave Y desde A/B, ' +
-    'se ainda não estiver calibrada. Confirme Home válido, Pn:Y livre, ' +
-    'sensores testados, área livre e parada elétrica independente. Iniciar?'
-  )) return;
-  const r = await apiPost('calibrar_caixa_fisica', { etapa });
-  if (!r.ok) { alert(r.erro || 'Calibracao/posicionamento recusado.'); return; }
-  if (etapa === 'testar_perimetro') {
-    const info = document.getElementById('estado-borda-y-oposta');
-    info.textContent = r.mensagem || 'Rotina automática iniciada.';
-    return;
-  }
-  if (r.coord) configCoord = r.coord;
-  await carregarEstadoInicial();
-  await atualizarStatus();
-}
-
-async function inverterMotorXGrbl() {
-  await apiPost('inverter_motor_x_grbl');
-  atualizarStatus();
-}
-
-async function inverterMotorYGrbl() {
-  if (!confirm('O bit Y do $3 sera invertido no GRBL (mudanca fisica permanente).\n' +
-               'Use somente com a CNC parada, Z desabilitado e com area livre.\n' +
-               'Depois teste jog Y de 0,5 mm e refaca Home XY e a calibracao.\n' +
-               'Nao inverta Y de novo se ja tiver corrigido o sentido no firmware. Continuar?')) return;
-  const r = await apiPost('inverter_motor_y_grbl', { confirmado: true });
-  if (!r.ok) alert(r.erro || 'Nao foi possivel inverter Y no GRBL.');
-  else alert('Direcao Y invertida em $3=' + r.mascara +
-             '. Confira o sentido com um jog curto antes de qualquer Home.');
-  atualizarStatus();
 }
 
 async function conectarPortas() {
@@ -943,11 +869,6 @@ async function consultarSettingsGrbl() {
   document.getElementById('box-grbl-settings').textContent = (r.linhas || []).join('\n') || 'Sem resposta.';
 }
 
-async function enviarRawGrbl(cmd) {
-  await apiPost('terminal_cmd', { cmd });
-  await consultarSettingsGrbl();
-}
-
 function alternarVista() {
   modoVista3D = !modoVista3D;
   document.getElementById('btn-modo-vista').textContent = modoVista3D ? 'Vista 2D' : 'Vista 3D';
@@ -1032,7 +953,7 @@ function desenharMatriz() {
     }
 
     ctx.font = 'bold 11px monospace';
-    if (configCoord.usar_janela_plotagem) {
+    {
       const [xMin,yTopo] = configCoord.grade_top_left || [-297,297];
       const [xMax,yBase] = configCoord.grade_bottom_right || [0,0];
       ctx.fillStyle = '#f43f5e';
@@ -1043,26 +964,6 @@ function desenharMatriz() {
       ctx.fillText(`(${Number(xMin).toFixed(2)}, ${Number(yBase).toFixed(2)})`, pad + 2, H - 8);
       ctx.fillStyle = '#38bdf8';
       ctx.fillText(`(${Number(xMax).toFixed(2)}, ${Number(yBase).toFixed(2)})`, W - pad - 88, H - 8);
-    } else {
-      const pa = configCoord.ponto_a || [0, 0];
-      const pb = configCoord.ponto_b || [297, 0];
-      const pc = configCoord.ponto_c || [297, 297];
-      const pd = configCoord.ponto_d || [0, 297];
-      // A a direita quando a origem X esta na direita (bancada padrao);
-      // a troca antiga de rotulos A/B inverte novamente.
-      const aDireita = !!configCoord.origem_x_na_direita !== !!configCoord.cantos_x_corrigidos_fisicamente;
-      const supEsq = aDireita ? ['C', pc] : ['D', pd];
-      const supDir = aDireita ? ['D', pd] : ['C', pc];
-      const infEsq = aDireita ? ['B', pb] : ['A', pa];
-      const infDir = aDireita ? ['A', pa] : ['B', pb];
-      ctx.fillStyle = '#f43f5e';
-      ctx.fillText(`${supEsq[0]}(${supEsq[1][0]}, ${supEsq[1][1]})`, pad + 2, 18);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText(`${supDir[0]}(${supDir[1][0]}, ${supDir[1][1]})`, W - pad - 108, 18);
-      ctx.fillStyle = '#10b981';
-      ctx.fillText(`${infEsq[0]}(${infEsq[1][0]}, ${infEsq[1][1]})`, pad + 2, H - 8);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillText(`${infDir[0]}(${infDir[1][0]}, ${infDir[1][1]})`, W - pad - 92, H - 8);
     }
 
     // A origem de trabalho nao e necessariamente um centro de pino.
@@ -1173,13 +1074,6 @@ async function carregarEstadoInicial() {
       lblJ.style.color = '#95a6d1';
       lblJ.textContent = 'Área total ativa (100 × 100 pinos).';
     }
-    const estadoBorda = document.getElementById('estado-borda-y-oposta');
-    if (estadoBorda) {
-      estadoBorda.textContent = d.coord.borda_y_oposta_calibrada
-        ? 'Borda C/D medida pela chave 2 no último Home.'
-        : 'Borda C/D ainda não medida pela chave 2. Use ⌂ Home.';
-      estadoBorda.style.color = d.coord.borda_y_oposta_calibrada ? '#34d399' : '#fbbf24';
-    }
     const av = document.getElementById('lbl-avisos');
     av.style.display = (d.coord.avisos && d.coord.avisos.length) ? 'block' : 'none';
     av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
@@ -1266,25 +1160,7 @@ async function atualizarStatus() {
       ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
       : 'Pn: sem leitura';
 
-    if (st.sonda_y2) {
-      const s = st.sonda_y2;
-      const infoY2 = document.getElementById('estado-borda-y-oposta');
-      if (infoY2 && (s.ativo || s.concluido || s.erro)) {
-        infoY2.style.whiteSpace = 'pre-wrap';
-        infoY2.style.color = s.erro ? '#f87171' : (s.concluido ? '#34d399' : '#fbbf24');
-        infoY2.textContent = s.erro
-          ? 'Home interrompido: ' + s.erro
-          : (s.fase || 'Procurando segunda chave Y...');
-      }
-      if (!s.ativo && s.concluido && sondaY2AnteriorAtiva) {
-        await carregarEstadoInicial();
-      }
-      sondaY2AnteriorAtiva = !!s.ativo;
-    }
-    if (st.sonda_y2 && st.sonda_y2.ativo) {
-      document.getElementById('info-progresso').textContent = st.sonda_y2.fase +
-        (st.home_xy && st.home_xy.ativo ? ' · ' + st.home_xy.fase : '');
-    } else if (st.home_xy && st.home_xy.ativo) {
+    if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
     } else if (primeiroPinoPendente44) {
       document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botão de confirmação no controle de plotagem.';

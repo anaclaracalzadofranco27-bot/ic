@@ -2,7 +2,7 @@ def assinatura_geometria_execucao():
     """Assinatura da geometria, janela e GPIO usada durante um job."""
     return (
         (PINO_REF_X, PINO_REF_Y, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
-        bool(ORIGEM_X_NA_DIREITA), bool(USAR_JANELA_PLOTAGEM),
+        bool(USAR_JANELA_PLOTAGEM),
         float(PLOT_X_MIN), float(PLOT_X_MAX), float(PLOT_Y_MIN), float(PLOT_Y_MAX),
         tuple(PINOS_GPIO_Z),
     )

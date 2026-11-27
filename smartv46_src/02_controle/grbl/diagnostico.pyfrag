@@ -46,28 +46,7 @@ def fora_dos_limites(x_mm, y_mm):
                 XY_Y_MIN-0.000001 <= y_mm <= XY_Y_MAX+0.000001)
 
 
-def validar_cantos(tol_mm=3.0):
+def avisos_referencia_grade():
     return [] if PINO_REF_CONFIRMADO else ["Grade provisoria: o ciclo pode iniciar no Home; confirme o alinhamento no primeiro ponto antes de pulsar Z."]
-
-
-# Recuo maximo apos tocar uma chave (a chave Y da bancada precisa de ~15 mm
-# para soltar; 20 mm deixa folga sem permitir afastamentos absurdos).
-RECUO_MAX_HOME_MM = 20.0
-# C/D ficam esta distancia ANTES do contato da chave 2 quando ela aciona
-# antes do Y nominal, para que o perimetro nao volte a pressiona-la.
-MARGEM_Y2_CONTATO_MM = 4.0
-
-
-class ErroGeometriaY2(RuntimeError):
-    """Chave 2 achada e liberada, mas a geometria nao comporta 297 mm.
-
-    A posicao continua confiavel (recuo confirmado pelo GRBL), entao o Home
-    nao e invalidado; apenas os cantos C/D nao sao gravados.
-    """
-
-    def __init__(self, mensagem, y_contato, y_alcancavel):
-        super().__init__(mensagem)
-        self.y_contato = float(y_contato)
-        self.y_alcancavel = float(y_alcancavel)
 
 

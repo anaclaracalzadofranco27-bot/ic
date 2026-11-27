@@ -418,9 +418,6 @@
                 "info",
             )
 
-    def sondar_chave_y_oposta(self,*args,**kwargs):
-        raise RuntimeError("Sonda Y2 desativada no V44.")
-
     def _verificar_origem_home(self, mpos_home):
         """Consulta persistencia de G54 e modo ativo; aceita 3 ou 4 eixos."""
         ok, resposta = self.enviar_comando("$#", timeout=5.0, logar=False)
@@ -541,7 +538,7 @@
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
                 if not self._confirmar_home_posicao(leitura):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
-                self._assinatura_home_v44 = (direcao_x,direcao_y,recuo,recuo_y)
+                self._assinatura_home_xy = (direcao_x,direcao_y,recuo,recuo_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "

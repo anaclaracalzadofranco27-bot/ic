@@ -83,7 +83,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
                 "job": dict(_job_progresso),
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
-                "sonda_y2": dict(_estado_sonda_y2),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -107,9 +106,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         acao = dados.get("action", "")
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
-            acao == "calibrar_caixa_fisica" and dados.get("etapa") == "testar_perimetro"
-        ) or (
+        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -141,18 +138,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             registrar_log(f"Acao {acao} interrompida: {detalhe}", "erro")
             self._enviar_json({
                 "ok": False, "erro": detalhe, "acao": acao,
-                "orientacao": (
-                    "Nao repita a sonda ate conferir GRBL Idle, Pn:Y, "
-                    "posicao proxima a C e sentido fisico de Y."
-                    if acao == "calibrar_y_oposto" else
-                    "Verifique estado do GRBL e registros da operacao."
-                ),
+                "orientacao": "Verifique estado do GRBL e registros da operacao.",
             }, 409)
         except Exception as exc:
             registrar_log(f"Acao {acao} falhou: {type(exc).__name__}: {exc}", "erro")
             self._enviar_json({
                 "ok": False,
-                "erro": "Falha interna inesperada; verifique os logs do SmartV42.",
+                "erro": "Falha interna inesperada; verifique os logs do SmartV46.",
                 "acao": acao,
             }, 500)
 
@@ -178,8 +170,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True, "fontes_job": estado})
             return
 
-        if acao in ("corrigir_rotulos_fisicos_ab","config_coordenadas","calibrar_y_oposto","calibrar_caixa_fisica","inverter_motor_x_grbl","inverter_motor_y_grbl"):
-            raise ValueError("Configuracao antiga desativada no V44. Use Home e a referencia de um pino.")
         if acao == "ir_xy_mm":
             x,y=float(dados["x"]),float(dados["y"])
             bloquear_z_fisico("Movimento manual XY")
@@ -284,8 +274,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "ugs_cmd":
             cmd = dados.get("cmd", "")
-            if cmd in ("ir_g28","ir_g30","salvar_g28","salvar_g30","check_mode") or (cmd=="wcs" and dados.get("wcs")!="G54"):
-                raise ValueError("V44 usa exclusivamente G54 e Home pelas chaves.")
             if cmd in ("hold", "resume"):
                 ok, mensagem = _grbl_global.controlar_pausa(cmd == "hold")
                 self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
@@ -302,33 +290,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 }, 200 if ok_parada else 503)
                 return
             elif cmd == "unlock":
-                _grbl_global.enviar_comando("$X")
-            elif cmd == "home_grbl":
-                self._enviar_json({"ok": False, "erro": "Home $H desabilitado: use Home XY por chaves sem Z."}, 409)
-                return
-            elif cmd in ("definir_home_manual", "zerar_x", "zerar_y"):
-                self._enviar_json({
-                    "ok": False,
-                    "erro": "Origem manual desativada: faca Home XY pelas chaves, com recuo de 2 mm."
-                }, 409)
-                return
+                ok, detalhe = _grbl_global.enviar_comando("$X")
+                if not ok:
+                    raise RuntimeError(detalhe or "GRBL nao confirmou desbloqueio.")
             elif cmd == "ir_zero_trabalho":
                 bloquear_z_fisico("Retorno manual a origem")
                 ok, detalhe = _grbl_global.voltar_origem()
                 if not ok:
                     raise RuntimeError(f"Retorno a origem falhou: {detalhe}")
-            elif cmd == "ir_g28":
-                _grbl_global.ir_para_g28()
-            elif cmd == "salvar_g28":
-                _grbl_global.salvar_g28()
-            elif cmd == "ir_g30":
-                _grbl_global.ir_para_g30()
-            elif cmd == "salvar_g30":
-                _grbl_global.salvar_g30()
-            elif cmd == "check_mode":
-                _grbl_global.alternar_modo_check()
-            elif cmd == "wcs":
-                _grbl_global.selecionar_wcs(dados.get("wcs", "G54"))
             elif cmd == "teste_t":
                 if not testar_reles_um_a_um():
                     self._enviar_json({"ok": False, "erro": "Teste Z interrompido ou bloqueado."}, 409)
@@ -337,6 +306,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if not acionar_sequencia_cabecote():
                     self._enviar_json({"ok": False, "erro": "Sequencia Z interrompida ou bloqueada."}, 409)
                     return
+            else:
+                raise ValueError("Comando nao suportado. Use Home XY e os controles atuais.")
             self._enviar_json({"ok": True})
             return
 
@@ -512,31 +483,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    global _grbl_global, _reset_global, SIMULADO, ORIGEM_X_NA_DIREITA, SINAL_EIXO_X
+    global _grbl_global, _reset_global, SIMULADO
 
-    parser = argparse.ArgumentParser(description="Smart Matrix Studio V44 (G-code XY + Z GPIO)")
+    parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
     parser.add_argument("--porta", type=str, default=PORTA_GRBL, help="Porta serial do GRBL")
-    parser.add_argument("--origem-esquerda", action="store_true", help="Define (0,0) na extremidade esquerda em vez da direita")
-    parser.add_argument("--sinal-x", type=float, default=1.0, help="Sinal do eixo X (+1.0 ou -1.0)")
     parser.add_argument("--http-port", type=int, default=0, help="Porta HTTP fixa (0 = automatica)")
     args, _ = parser.parse_known_args()
 
     if args.simulado:
         SIMULADO = True
-    # Conversao X fixa na fronteira GRBL; opcoes antigas nao alteram a geometria.
-
-    if carregar_calibracao_matriz():
-        registrar_log(f"Calibracao carregada de {ARQUIVO_CALIBRACAO_MATRIZ} (sobrescreve os PONTO_A..D do codigo): "
-                      f"A={PONTO_A} B={PONTO_B} C={PONTO_C} D={PONTO_D}", "aviso")
-    if carregar_janela_plotagem() and USAR_JANELA_PLOTAGEM:
-        registrar_log(
-            f"Area de plotagem carregada ({MODO_JANELA_PLOTAGEM}): "
-            f"X=[{PLOT_X_MIN}, {PLOT_X_MAX}] Y=[{PLOT_Y_MIN}, {PLOT_Y_MAX}]",
-            "aviso",
-        )
-    for aviso in validar_cantos():
-        registrar_log(f"ATENCAO CANTOS: {aviso}", "aviso")
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.

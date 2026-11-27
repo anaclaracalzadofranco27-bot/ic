@@ -30,7 +30,7 @@ python tools/build_smartv46.py --check
 python -m unittest discover -s tests -v
 ```
 
-O gerador concatena os 23 fragmentos em ordem explicita (o executor vem apos a trajetoria) e valida a sintaxe. O resultado e um script autocontido, preservando o namespace compartilhado e o comportamento do arquivo V46 enviado. Nao sao modulos Python independentes. Nao edite diretamente o arquivo gerado. O nome smartv42.py continua disponivel como copia identica para chamadas antigas; ambos executam a V46.
+O gerador concatena os 21 fragmentos em ordem explicita (o executor vem apos a trajetoria) e valida a sintaxe. O resultado e um script autocontido, preservando o namespace compartilhado e o comportamento do arquivo V46 enviado. Nao sao modulos Python independentes. Nao edite diretamente o arquivo gerado. O nome smartv42.py continua disponivel como copia identica para chamadas antigas; ambos executam a V46.
 
 ## Organizacao interna do controle
 
@@ -43,17 +43,15 @@ O gerador concatena os 23 fragmentos em ordem explicita (o executor vem apos a t
 | grbl/comandos_grbl.pyfrag | Envio de comandos, configuracoes, reset e parada |
 | grbl/movimento_xy.pyfrag | Jog, movimentos XY, chegada e retorno ao Home |
 | grbl/home_xy.pyfrag | Busca das chaves, recuo, G54 e validacao de Home |
-| grbl/compatibilidade_grbl.pyfrag | Rotinas legadas a auditar e remover em etapa posterior |
 | grbl/terminal_grbl.pyfrag | Interpretacao dos comandos do terminal |
 | grbl/home_worker.pyfrag | Reserva da maquina e thread do Home |
 | execucao/estado_maquina.pyfrag | Estado compartilhado e reserva de operacoes |
-| execucao/compatibilidade_executor.pyfrag | Entrada legada de execucao de matriz |
 | execucao/gcode.pyfrag | Parser, previa e validacao do programa |
 | execucao/executor.pyfrag | Snapshot de parametros e motor unificado XY/Z |
 | gpio_z.pyfrag | Relés, pulsos e intertravamentos Z |
 | reset_arduino.pyfrag | Comunicacao e ciclo mecanico de reset |
 
-Os fragmentos de metodos de ControladorGRBL continuam formando **uma unica classe**, na ordem explicita de tools/build_smartv46.py; nao sao arquivos importaveis separadamente. A divisao inicial preserva integralmente o codigo executavel (concatenacao identica byte a byte). Nao corrige ainda os problemas de comportamento apontados na auditoria. Os trechos de compatibilidade ficam isolados para revisao posterior; nenhum parametro, movimento ou protecao foi alterado.
+Os fragmentos de metodos de ControladorGRBL continuam formando **uma unica classe**, na ordem explicita de tools/build_smartv46.py; nao sao arquivos importaveis separadamente. A divisao inicial preserva integralmente o codigo executavel (concatenacao identica byte a byte). Nao corrige ainda os problemas de comportamento apontados na auditoria. Os dois fragmentos de compatibilidade obsoletos foram retirados da versao ativa na etapa 5. O historico anterior continua disponivel no Git e em legacy_v42.
 
 ## Atualizacao automatica pelo ChatGPT ou Codex
 
@@ -98,6 +96,10 @@ EstadoPosicaoGRBL e um registro imutavel por publicacao: MPos, WPos nativo, WPos
 ## Home XY consolidado
 
 O botao Home usa uma unica configuracao nominal e uma unica reserva (nomes antigos da API convergem para a mesma rotina). Busca nativa X-/Y-, curso maximo 300 mm por eixo, segmento nominal 5 mm, feed 500 mm/min, recuos X5/Y15 mm. Sentido ou recuo incompativel e rejeitado antes de movimentar. A busca por chaves continua com os jogs simultaneos e recuos existentes. Apos liberar ambas as chaves, duas leituras Idle confirmam a liberacao; G54 e gravado somente apos essa etapa. O programa consulta $# (G54 XY deve corresponder ao MPos final e G92 XY deve estar zerado), $G (G54/G21/G90) e um novo status coerente antes de confirmar a referencia. Falha apos inicio da busca usa a rotina unificada de parada e exige novo Home; nao repete movimentos. Nenhum ajuste de EEPROM, NC ou de geometria da grade e feito. O operador deve confirmar alimentacao e identificar a chave de origem Y: se as duas chaves Y compartilham Pn:Y, o software nao consegue distinguir qual foi acionada. Nao foi adicionada segunda aproximacao lenta nesta etapa porque a mecanica precisa ser validada na bancada. O simulador tem chaves fixas e relatorio G92 coerente com o Home.
+
+## Limpeza de codigo obsoleto
+
+Foram removidos os dois fragmentos de compatibilidade, a calibracao ABCD/Y2, espelhamentos e inversoes sem efeito, fila sem produtores, parsers de coordenadas antigos, persistencia de calibracao desativada, comandos e controles de interface sem caminho ativo. O terminal mantem a lista restrita de comandos; comandos desconhecidos sao rejeitados, nao enviados a placa. O simulador conserva os recursos de protocolo para testes. O executavel smartv42.py continua como alias identico de smartv46.py. A geometria continua usando a unica conversao XY, Home (0,0), pino de referencia independente e passo de 3 mm; a tolerancia de distancia ao centro nao foi alterada. Nenhum comando de Home, abortamento, GPIO Z ou parametro de placa foi alterado.
 
 ## Coordenadas e protecoes
 

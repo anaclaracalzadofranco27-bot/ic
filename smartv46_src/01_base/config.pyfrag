@@ -20,7 +20,6 @@ import io
 import json
 import math
 import os
-import queue
 import re
 import socket
 import socketserver
@@ -81,36 +80,16 @@ CURSO_NOMINAL_DESLOCAMENTO_MM = 299.0
 LIMITE_X_MM = CURSO_NOMINAL_DESLOCAMENTO_MM
 LIMITE_Y_MM = CURSO_NOMINAL_DESLOCAMENTO_MM
 
-# Grade cartesiana G54: X negativo, Y positivo. Campos antigos mantidos
-# apenas para compatibilidade com a interface; nao controlam movimentos.
-ORIGEM_X_NA_DIREITA = False
-SINAL_EIXO_X = -1.0  # conversao involutiva: logico <-> GRBL
-SINAL_EIXO_Y = 1.0
+# Grade cartesiana G54: X logico negativo, Y positivo.
 
 def xy_logico_grbl(x, y):
     """Unica transformacao de trabalho; vale nos dois sentidos. Nao aplica ao MPos/Home."""
     return (-float(x) if float(x) != 0.0 else 0.0, float(y))
 
-INVERTER_JOG_X = False
-INVERTER_JOG_Y = False
-ARQUIVO_CALIBRACAO_MATRIZ = "calibracao_matriz.json"
-MODELO_CALIBRACAO = "grade_cartesiana_v45_3mm_X_negativo_Y_positivo"
-USAR_CALIBRACAO_4_PONTOS = False
-PONTO_A = [0.0, 0.0]
-PONTO_B = [-297.0, 0.0]
-PONTO_C = [-297.0, 297.0]
-PONTO_D = [0.0, 297.0]
-BORDA_Y_OPOSTA_CALIBRADA = False
-CANTOS_X_CORRIGIDOS_FISICAMENTE = False
-CANTO_HOME_XY = "A"  # alias de compatibilidade
+MODELO_CALIBRACAO = "grade_cartesiana_3mm_X_negativo_Y_positivo"
 
 def ponto_home_xy():
     return (0.0, 0.0)
-
-X_INICIO_FISICO = 0.000
-Y_INICIO_FISICO = 0.000
-X_FIM_FISICO = -297.000
-Y_FIM_FISICO = 297.000
 
 # =============================================================================
 # AREA DE PLOTAGEM (janela): limita a plotagem a uma regiao da malha que tem
@@ -119,7 +98,6 @@ Y_FIM_FISICO = 297.000
 #     nos pinos da area.
 #   - "recortar": somente os pontos da imagem que ja caem na area sao plotados.
 # Para G-code importado a area funciona como trava: Z fora dela e recusado.
-# Os valores ficam salvos em ARQUIVO_JANELA_PLOTAGEM.
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
@@ -139,7 +117,6 @@ TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
 TEMPO_CONFIRMACAO_PINO_S = 120.0
-ARQUIVO_JANELA_PLOTAGEM = "janela_plotagem_v44.json"
 
 TIMEOUT_OK_GRBL = 5.0
 TIMEOUT_IDLE_GRBL = 10.0
@@ -181,10 +158,8 @@ MODO_Z_FISICO_HABILITADO = False
 PINOS_GPIO_Z = [5, 6, 16, 27, 23, 17, 24, 25]
 reles_z = []
 
-fila_de_movimentos = queue.Queue()
 sistema_ativo = threading.Event()
 sistema_ativo.set()
-pausado_evento = threading.Event()
 abortar_job_evento = threading.Event()
 
 _sessao_onnx = None
@@ -192,9 +167,6 @@ _input_name_onnx = None
 _input_hw_onnx = (513, 513)
 _processo_atual = psutil.Process(os.getpid()) if psutil else None
 
-RE_MPOS = re.compile(r"MPos:\s*(-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*)")
-RE_WPOS = re.compile(r"WPos:\s*(-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*)")
-RE_WCO = re.compile(r"WCO:\s*(-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*)")
 RE_PINOS_GRBL = re.compile(r"Pn:([A-Za-z]+)")
 RE_FS_GRBL = re.compile(r"FS:\s*(\d+\.?\d*),(\d+\.?\d*)")
 RE_OV_GRBL = re.compile(r"Ov:\s*(\d+),(\d+),(\d+)")
@@ -263,31 +235,6 @@ ESTADO_ESTUDIO = {
     "logs": deque(maxlen=100),
     "terminal": deque(maxlen=250),
 }
-
-
-def salvar_calibracao_matriz():
-    return False  # V44 nao utiliza arquivos de quatro cantos.
-
-
-def carregar_calibracao_matriz():
-    return False
-
-
-def validar_calibracao_cantos(pontos=None, tolerancia_extensao_mm=12.0):
-    return (False, "Calibracao ABCD desativada no V44.") if pontos is not None else validar_janela_calibrada()
-
-
-def _interpolar_cantos(u, v, pontos=None):
-    # Alias legado para a grade cartesiana; nao interpola cantos.
-    return indice_para_mm_fisico(u*99, v*99)
-
-
-def _inverter_cantos(x_mm, y_mm):
-    x0, y0 = origem_grade_cartesiana()
-    x, y = float(x_mm), float(y_mm)
-    if not all(math.isfinite(v) for v in (x,y)):
-        raise ValueError("XY nao finito")
-    return ((x-x0)/297.0, (y0-y)/297.0)
 
 
 def indice_para_mm_fisico(x_idx, y_idx):
@@ -365,35 +312,13 @@ def aplicar_janela_na_matriz(matriz_bruta):
     return saida
 
 
-def salvar_janela_plotagem():
-    dados = {
-        "usar_janela_plotagem": bool(USAR_JANELA_PLOTAGEM),
-        "modo_janela_plotagem": MODO_JANELA_PLOTAGEM,
-        "plot_x_min": float(PLOT_X_MIN),
-        "plot_x_max": float(PLOT_X_MAX),
-        "plot_y_min": float(PLOT_Y_MIN),
-        "plot_y_max": float(PLOT_Y_MAX),
-    }
-    try:
-        with open(ARQUIVO_JANELA_PLOTAGEM, "w", encoding="utf-8") as f:
-            json.dump(dados, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
-
-
-def carregar_janela_plotagem():
-    # Sempre inicia na area explicitamente autorizada; nao herda janela antiga.
-    return False
-
-
 def desvio_centro_malha_mm(x_mm, y_mm):
     """Distancia ao centro fisico mais proximo para validar pressionamentos Z."""
-    u, v = _inverter_cantos(x_mm, y_mm)
-    if not (-0.001 <= u <= 1.001 and -0.001 <= v <= 1.001):
-        return float("inf")
-    # A escolha do centro mais proximo serve EXCLUSIVAMENTE para medir erro;
-    # nunca substitui a posicao lida, a origem ou o destino do movimento.
+    # A mesma transformacao continua da grade, com a margem anterior
+    # de 0,001 da extensao (0,297 mm). Somente mede erro; nao ajusta XY.
     col, lin = mm_fisico_para_indice(x_mm, y_mm)
+    if not (-0.099 <= col <= 99.099 and -0.099 <= lin <= 99.099):
+        return float("inf")
     idx_x = min(TAMANHO_MATRIZ[1]-1, max(0, round(col)))
     idx_y = min(TAMANHO_MATRIZ[0]-1, max(0, round(lin)))
     px, py = indice_para_mm_fisico(idx_x, idx_y)
@@ -402,8 +327,6 @@ def desvio_centro_malha_mm(x_mm, y_mm):
 
 def obter_estado_coordenadas():
     x_meio, y_meio = indice_para_mm_fisico(49.5, 49.5)
-    curso_x = abs(0.5 * (PONTO_B[0] + PONTO_C[0]) - 0.5 * (PONTO_A[0] + PONTO_D[0]))
-    curso_y = abs(0.5 * (PONTO_D[1] + PONTO_C[1]) - 0.5 * (PONTO_A[1] + PONTO_B[1]))
     ind_j = obter_indices_janela_plotagem()
     return {
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
@@ -413,28 +336,9 @@ def obter_estado_coordenadas():
         "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
         "tolerancia_xy_mm": TOL_POSICAO_XY_MM,
-        "usar_calibracao_4_pontos": False,
-        "ponto_a": [round(float(PONTO_A[0]), 3), round(float(PONTO_A[1]), 3)],
-        "ponto_b": [round(float(PONTO_B[0]), 3), round(float(PONTO_B[1]), 3)],
-        "ponto_c": [round(float(PONTO_C[0]), 3), round(float(PONTO_C[1]), 3)],
-        "ponto_d": [round(float(PONTO_D[0]), 3), round(float(PONTO_D[1]), 3)],
-        "borda_y_oposta_calibrada": BORDA_Y_OPOSTA_CALIBRADA,
-        "cantos_x_corrigidos_fisicamente": CANTOS_X_CORRIGIDOS_FISICAMENTE,
-        "canto_home_xy": CANTO_HOME_XY,
         "ponto_home_xy": [round(float(v), 3) for v in ponto_home_xy()],
         "x_meio_fisico": round(float(x_meio), 3),
         "y_meio_fisico": round(float(y_meio), 3),
-        "curso_x_grbl": round(float(curso_x), 3),
-        "curso_y_grbl": round(float(curso_y), 3),
-        "origem_x_na_direita": ORIGEM_X_NA_DIREITA,
-        "sinal_eixo_x": SINAL_EIXO_X,
-        "sinal_eixo_y": SINAL_EIXO_Y,
-        "inverter_jog_x": INVERTER_JOG_X,
-        "inverter_jog_y": INVERTER_JOG_Y,
-        "x_inicio_fisico": round(float(PONTO_A[0]), 3),
-        "y_inicio_fisico": round(float(PONTO_A[1]), 3),
-        "x_fim_fisico": round(float(PONTO_C[0]), 3),
-        "y_fim_fisico": round(float(PONTO_C[1]), 3),
         "limite_x_mm": LIMITE_X_MM,
         "limite_y_mm": LIMITE_Y_MM,
         "passo_nominal_mm": PASSO_NOMINAL_MALHA_MM,
@@ -448,7 +352,7 @@ def obter_estado_coordenadas():
         "plot_y_min": PLOT_Y_MIN,
         "plot_y_max": PLOT_Y_MAX,
         "janela_indices": list(ind_j) if ind_j else None,
-        "avisos": validar_cantos(),
+        "avisos": avisos_referencia_grade(),
     }
 
 

@@ -76,8 +76,7 @@ def monitorar_telemetria():
 
             msg = (
                 f"TELEMETRIA | CPU: {cpu}% | RAM: {ram}% | "
-                f"Mem proc: {mem_processo_mb:.1f}MB | Temp: {temp_c:.1f}C | "
-                f"Fila: {fila_de_movimentos.qsize()}"
+                f"Mem proc: {mem_processo_mb:.1f}MB | Temp: {temp_c:.1f}C"
             )
             registrar_log(msg, tipo="info", nome_arquivo="log_telemetria_rasp.txt")
             time.sleep(5)

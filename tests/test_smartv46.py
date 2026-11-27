@@ -471,5 +471,34 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(m.PINO_REF_CONFIRMADO)
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
 
+    def test_codigo_legado_removido(self):
+        import inspect
+        for nome in ('executar_job_em_background','configurar_sistema_coordenadas',
+                     'salvar_calibracao_matriz','carregar_calibracao_matriz',
+                     'iniciar_sonda_y2_automatica','fila_de_movimentos','PONTO_A',
+                     'ORIGEM_X_NA_DIREITA','RE_MPOS'):
+            self.assertFalse(hasattr(m,nome),nome)
+        for nome in ('zerar_eixo','mover_xy_sincrono','calibrar_home','ir_para_g28',
+                     'sondar_chave_y_oposta','aguardar_grbl_idle'):
+            self.assertFalse(hasattr(m.ControladorGRBL,nome),nome)
+        coord=m.obter_estado_coordenadas()
+        self.assertEqual(coord['ponto_home_xy'],[0,0])
+        self.assertEqual(coord['passo_nominal_mm'],3)
+        self.assertNotIn('ponto_a',coord)
+        self.assertNotIn('origem_x_na_direita',coord)
+        fonte=inspect.getsource(m.StudioRequestHandler._executar_acao_POST)
+        self.assertNotIn('ir_para_g28',fonte)
+        self.assertIn('Comando nao suportado',fonte)
+        self.assertNotIn("acaoUGS('zerar_x')",m.HTML_CONCEITUAL)
+        self.assertNotIn('st.sonda_y2',m.HTML_CONCEITUAL)
+
+    def test_comandos_obsoletos_nao_movem(self):
+        from unittest.mock import Mock
+        grbl=Mock()
+        for cmd in ('$H','G28','G30','G92 X0','HOME_CAL','$3=0','$21=0'):
+            res=m.executar_comando_terminal_integrado(cmd,grbl,None)
+            self.assertFalse(res['ok'],cmd)
+        self.assertEqual(grbl.mock_calls,[])
+
 if __name__ == '__main__':
     unittest.main()
