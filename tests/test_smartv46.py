@@ -500,5 +500,69 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(res['ok'],cmd)
         self.assertEqual(grbl.mock_calls,[])
 
+    def test_conexao_sem_banner_consulta_placa_ja_inicializada(self):
+        import threading
+        from unittest.mock import Mock
+        porta = m.PortaSimulada("grbl")
+        porta.fila.clear()
+        porta.wco = [-703.573,-728.323,0.0]
+        porta.wcs_offsets["G54"] = list(porta.wco)
+        grbl = m.ControladorGRBL()
+        escritos = []
+        escrever_original = porta.write
+        def escrever(dado):
+            escritos.append(dado)
+            return escrever_original(dado)
+        porta.write = escrever
+        serial_falso = Mock()
+        serial_falso.Serial.return_value = porta
+        with patch.object(m,'serial',serial_falso), patch.object(m,'SIMULADO',False), patch.object(m,'TIMEOUT_BOOT_GRBL_S',0.02), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
+            self.assertTrue(grbl.conectar('/dev/ttyACM0'))
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.posicao_trabalho_confirmada())
+            self.assertEqual(escritos[:2],[b'?',b'$G\n'])
+            self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
+            self.assertTrue(all(v in (b'?',b'$G\n',b'$$\n',b'G21\n',b'G90\n',b'G54\n') for v in escritos),escritos)
+
+    def test_inicio_sem_banner_rejeita_ack_antigo(self):
+        import threading
+        from collections import deque
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl._aguarda_banner = True
+        grbl._inicio_sem_banner_permitido = True
+        fila = deque()
+        grbl.ser = Mock()
+        def escrever(dado):
+            if dado == b'?':
+                fila.append(b'<Idle|MPos:0,0,0,0>\r\n')
+            elif dado == b'$G\n':
+                fila.append(b'ok\r\n')
+            return len(dado)
+        grbl.ser.write.side_effect = escrever
+        grbl.ser.readline.side_effect = lambda: fila.popleft() if fila else b''
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_paradas_em_curso',0):
+            with grbl.lock:
+                self.assertFalse(grbl._sincronizar_inicio_sem_banner_nolock(0.1))
+            self.assertFalse(grbl._serial_sincronizada)
+            self.assertTrue(grbl._exige_banner_reset)
+            self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
+            self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list],[b'?',b'$G\n'])
+
+    def test_inicio_sem_banner_nao_substitui_reset_apos_falha(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        grbl._aguarda_banner = True
+        grbl._inicio_sem_banner_permitido = True
+        grbl._exige_banner_reset = True
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False):
+            with grbl.lock:
+                self.assertFalse(grbl._sincronizar_inicio_sem_banner_nolock(0.1))
+            grbl.ser.write.assert_not_called()
+            self.assertFalse(grbl._serial_sincronizada)
+
 if __name__ == '__main__':
     unittest.main()

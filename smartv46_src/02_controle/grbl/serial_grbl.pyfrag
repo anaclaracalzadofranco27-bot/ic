@@ -40,6 +40,9 @@ class ControladorGRBL:
         self._serial_epoch = 0
         self._serial_sincronizada = False
         self._aguarda_banner = False
+        # Uma sessao incerta exige reset/banner, mesmo se a porta for reaberta.
+        self._exige_banner_reset = False
+        self._inicio_sem_banner_permitido = False
         self._comando_pendente = None
         self._status_pendente = False
         self._faltas_status = 0
@@ -84,6 +87,10 @@ class ControladorGRBL:
         self._atualizar_posicao(estado="SEM REFERENCIA", ultimo_status_raw="", pinos_pn="")
         with self.lock:
             with self._write_lock:
+                # Nao perder a informacao de uma transacao incerta ao reconectar.
+                self._exige_banner_reset = (self._exige_banner_reset
+                    or self._comando_pendente is not None or self._status_pendente)
+                self._inicio_sem_banner_permitido = not self._exige_banner_reset
                 self._serial_epoch += 1
                 self._serial_sincronizada = False
                 self._aguarda_banner = True
@@ -145,12 +152,17 @@ class ControladorGRBL:
                     return False
 
             t0 = time.perf_counter()
-            if self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=True):
-                registrar_log(f"GRBL sincronizado em {time.perf_counter() - t0:.2f}s.", "ok")
-            else:
-                self.erro_serial = "Sem banner GRBL: use Reiniciar GRBL, confira alimentacao/USB e refaca Home."
+            sincronizou = self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=True)
+            if not sincronizou and self._inicio_sem_banner_permitido and not operacao_cancelada():
+                registrar_log("Sem banner de partida; consultando GRBL ja inicializado (? e $G).", "info")
+                sincronizou = self._sincronizar_inicio_sem_banner_nolock()
+            self._inicio_sem_banner_permitido = False
+            if not sincronizou:
+                if self._aguarda_banner:
+                    self.erro_serial = "Comunicacao GRBL nao confirmada. Confira alimentacao/USB; use Reiniciar GRBL."
                 registrar_log(self.erro_serial, "aviso")
                 return False
+            registrar_log(f"GRBL sincronizado em {time.perf_counter() - t0:.2f}s.", "ok")
 
         status_grbl = self.preparar_grbl()
         registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
@@ -189,6 +201,8 @@ class ControladorGRBL:
                 return
             self._serial_sincronizada = False
             self._aguarda_banner = False
+            self._exige_banner_reset = True
+            self._inicio_sem_banner_permitido = False
             self._comando_pendente = None
             self._status_pendente = False
             self.erro_serial = str(motivo)
@@ -202,6 +216,8 @@ class ControladorGRBL:
             self._serial_epoch += 1
             self._serial_sincronizada = True
             self._aguarda_banner = False
+            self._exige_banner_reset = False
+            self._inicio_sem_banner_permitido = False
             self._comando_pendente = None
             self._status_pendente = False
             self._faltas_status = 0
@@ -229,10 +245,115 @@ class ControladorGRBL:
                     break
                 if linha.startswith("Grbl "):
                     return self._registrar_banner_nolock(linha, epoch)
+                # Resposta de transacao anterior impede o atalho sem banner.
+                if linha == "ok" or linha.startswith(("error:", "<", "[GC:", "$")):
+                    self._inicio_sem_banner_permitido = False
+                    self._exige_banner_reset = True
                 registrar_terminal("RX", "Antes do banner (ignorado): " + linha, "aviso")
         except Exception as exc:
             self._falha_protocolo_nolock("Falha ao aguardar banner: " + str(exc), epoch)
         return False
+
+    def _sincronizar_inicio_sem_banner_nolock(self, timeout=2.5):
+        """Alternativa SOMENTE na abertura de uma porta sem transacao incerta.
+
+        O estado publicado continua invalido durante a sondagem. '?' e '$G'
+        sao consultas, nao comandos de movimento. Um 'ok' isolado nao basta.
+        A falha desta tentativa exige reset/banner; nao repetir a sondagem.
+        Chamador deve possuir self.lock.
+        """
+        if (not self._inicio_sem_banner_permitido or self._exige_banner_reset
+                or self._serial_sincronizada or not self._aguarda_banner
+                or not self.ser or operacao_cancelada()):
+            return False
+        self._inicio_sem_banner_permitido = False
+        epoch = self._serial_epoch
+        limite = time.perf_counter() + timeout
+
+        def verificar_sessao():
+            if (epoch != self._serial_epoch or operacao_cancelada()
+                    or _paradas_em_curso or self._exige_banner_reset):
+                raise RuntimeError("Conexao interrompida durante diagnostico.")
+
+        def consultar(dados):
+            with self._write_lock:
+                verificar_sessao()
+                n = self.ser.write(dados)
+                if n is not None and n != len(dados):
+                    raise OSError("Escrita parcial durante diagnostico inicial.")
+
+        def receber():
+            verificar_sessao()
+            linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+            verificar_sessao()
+            if not linha:
+                raise RuntimeError("Sem resposta completa ao diagnostico inicial.")
+            registrar_terminal("RX", linha, "info")
+            return linha
+
+        try:
+            # Nao concatenar um report antigo incompleto ao novo diagnostico.
+            if self._rx_buffer:
+                raise RuntimeError("Bytes pendentes antes da consulta inicial.")
+            consultar(b"?")
+            registrar_terminal("TX", ">>> ? (diagnostico inicial)", "cmd")
+            linha = receber()
+            if not (linha.startswith("<") and linha.endswith(">")):
+                raise RuntimeError("Resposta de status inesperada: " + linha)
+            campos_status = linha[1:-1].split("|")
+            estado = campos_status[0].split(":")[0].upper()
+            if estado not in ("IDLE", "ALARM"):
+                raise RuntimeError("GRBL nao esta parado (Idle/Alarm): " + linha)
+            campos = {}
+            for campo in campos_status[1:]:
+                if ":" not in campo:
+                    continue
+                nome, valor = campo.split(":",1)
+                if nome in campos:
+                    raise ValueError("Campo duplicado no status inicial.")
+                campos[nome] = valor
+            mp = self._vetor_status(campos, "MPos")
+            wp = self._vetor_status(campos, "WPos")
+            wc = self._vetor_status(campos, "WCO")
+            if mp is None and wp is None:
+                raise ValueError("Status inicial sem coordenadas.")
+            if mp is not None and wp is not None and wc is not None and any(
+                    abs(mp[i]-wp[i]-wc[i]) > 0.01 for i in range(3)):
+                raise ValueError("Coordenadas incoerentes no status inicial.")
+            if self._rx_buffer:
+                raise RuntimeError("Dados adicionais inesperados apos status inicial.")
+            # Uma resposta modal tipada deve preceder seu ACK. Nao aceitar
+            # confirmacao solta de comando antigo como prova de sincronismo.
+            consultar(b"$G\n")
+            registrar_terminal("TX", ">>> $G (diagnostico inicial)", "cmd")
+            modal = receber()
+            if not (modal.startswith("[GC:") and modal.endswith("]")):
+                raise RuntimeError("Resposta modal inesperada: " + modal)
+            modos = modal[4:-1].split()
+            if (sum(v in ("G54","G55","G56","G57","G58","G59") for v in modos) != 1
+                    or sum(v in ("G20","G21") for v in modos) != 1
+                    or sum(v in ("G90","G91") for v in modos) != 1):
+                raise ValueError("Resposta $G incompleta/invalida.")
+            if receber() != "ok" or self._rx_buffer:
+                raise RuntimeError("Confirmacao $G ausente ou dados adicionais inesperados.")
+            with self._write_lock:
+                verificar_sessao()
+                self._serial_epoch += 1
+                self._serial_sincronizada = True
+                self._aguarda_banner = False
+                self._exige_banner_reset = False
+                self._comando_pendente = None
+                self._status_pendente = False
+                self._faltas_status = 0
+                self.estado_parser = modal[4:-1]
+                self.erro_serial = ""
+                # A sondagem valida comunicacao, nao Home nem posicao atual.
+                self.invalidar_home_xy("GRBL identificado sem banner; execute Home.", estado_grbl="SEM REFERENCIA")
+            registrar_log("GRBL identificado por ? e $G sem banner de partida.", "ok")
+            return True
+        except Exception as exc:
+            self._falha_protocolo_nolock("Diagnostico inicial nao confirmado: " + str(exc), epoch)
+            return False
 
     def ler_status_grbl(self, timeout=1.2):
         if not self.ser:

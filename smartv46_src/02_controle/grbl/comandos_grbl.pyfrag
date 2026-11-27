@@ -111,6 +111,8 @@
                 self._serial_epoch += 1
                 self._serial_sincronizada = False
                 self._aguarda_banner = False
+                self._exige_banner_reset = True
+                self._inicio_sem_banner_permitido = False
                 self._comando_pendente = None
                 self._status_pendente = False
                 self._faltas_status = 0
