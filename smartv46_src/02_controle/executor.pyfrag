@@ -172,6 +172,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     altura, largura = TAMANHO_MATRIZ
     matriz = [[0] * largura for _ in range(altura)]
     tracos = []
+    pontos_z_continuos = []
     x = y = None
     anterior = None
     z_comando = 0
@@ -185,12 +186,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     amostrar = max(1, math.ceil(total_movimentos / max_trechos)) if max_trechos else total_movimentos + 1
 
     def posicao_na_grade(xx, yy):
-        # A inversa bilinear da malha evita um espelhamento diferente do
-        # caminho usado pelo arquivo gerado a partir da matriz.
-        u, v = _inverter_cantos(xx, yy)
-        if ORIGEM_X_NA_DIREITA:
-            u = 1.0 - u
-        return u * (largura - 1), v * (altura - 1)
+        return mm_fisico_para_indice(xx, yy)
 
     for bloco in programa:
         tipo = bloco.get("tipo")
@@ -213,8 +209,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
                 if all(math.isfinite(v) for v in (*p0, *p1)):
                     g = re.match(r"^\s*G0?([01])\b", bloco.get("texto", "").upper())
                     tracos.append([
-                        round(p0[0], 2), round(p0[1], 2),
-                        round(p1[0], 2), round(p1[1], 2),
+                        p0[0], p0[1], p1[0], p1[1],
                         int(g.group(1)) if g else 0,
                     ])
         elif tipo == "z":
@@ -241,7 +236,10 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
             if not ponto_na_janela_plotagem(x, y):
                 z_fora += 1
                 continue
+            # A matriz discreta e apenas resumo dos pinos; o desenho usa XY
+            # continuo do arquivo, inclusive quando dentro da tolerancia Z.
             matriz[lin][col] = max(matriz[lin][col], int(bloco["nivel"]))
+            pontos_z_continuos.append([gx, gy, int(bloco["nivel"])])
             z_visivel += 1
 
     pinos_distintos = sum(bool(nivel) for linha in matriz for nivel in linha)
@@ -259,6 +257,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     return {
         "matriz": matriz,
         "tracos": tracos,
+        "pontos_z_continuos": pontos_z_continuos,
         "pinos_ativos": pinos_distintos,
         "acionamentos_z": z_comando,
         "acionamentos_z_visiveis": z_visivel,
@@ -477,7 +476,8 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
         contexto["posicao_xy"] = (x, y)
         real_x,real_y=grbl.wpos[:2]
-        xi, yi = mm_fisico_para_indice(real_x, real_y)
+        indice = indice_continuo_na_grade(real_x, real_y)
+        xi, yi = indice if indice is not None else (None, None)
         _job_progresso.update({"x_mm": real_x, "y_mm": real_y, "x_idx": xi, "y_idx": yi})
         return
     if tipo == "z":

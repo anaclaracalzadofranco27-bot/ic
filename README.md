@@ -58,6 +58,8 @@ A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cab
 
 A placa pode conservar G54 antigo na EEPROM mesmo com MPos zerado. O programa invalida a referencia e o cache de WCO ao reconectar/resetar, aceita relatorios de tres ou quatro eixos, e exige MPos/WCO/WPos coerentes apos G10 L20 P1 X0 Y0. XY e Z dependem de leitura confirmada, Home e intertravamentos existentes. A interface distingue a posicao bruta do GRBL da posicao fisica referenciada; nao desenha cabecote sem posicao valida. A origem Home (0,0) e independente dos centros da grade de 3 mm. A serpentina parte da coluna ativa mais a direita, de baixo para cima, ignorando Z0. Nao altera parametros EEPROM nem sentidos ou recuos de Home. Confirme alimentacao dos drivers antes do Home: o GRBL nao mede deslocamento real por encoder.
 
+A posicao XY reportada nao e arredondada para um pino: o indice da grade e continuo, sem clamp ou espelhamento, e fica ausente fora dos centros extremos. A proximidade a um centro continua sendo calculada separadamente apenas para os intertravamentos Z; a tolerancia existente nao desloca o alvo. A previa 2D/3D do G-code usa as coordenadas continuas dos acionamentos. Home e pino de referencia aparecem separados. A grade continua com passo de 3 mm; mudar a referencia de um pino nao redefine G54.
+
 ## Coordenadas e protecoes
 
 X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.

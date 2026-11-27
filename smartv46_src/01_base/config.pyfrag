@@ -297,13 +297,21 @@ def origem_grade_cartesiana():
             PINO_REF_Y + math.floor((297.0-PINO_REF_Y)/p)*p)
 
 
-def mm_fisico_para_indice(x_grbl, y_grbl):
-    """Inversa exata da transformacao de centros, independente do recorte."""
-    u, v = _inverter_cantos(x_grbl, y_grbl)
-    if ORIGEM_X_NA_DIREITA:
-        u = 1.0-u
-    return (int(round(max(0, min(1, u))*(TAMANHO_MATRIZ[1]-1))),
-            int(round(max(0, min(1, v))*(TAMANHO_MATRIZ[0]-1))))
+def mm_fisico_para_indice(x_mm, y_mm):
+    """Indice continuo da grade logica, sem arredondar, limitar ou espelhar XY."""
+    x0, y0 = origem_grade_cartesiana()
+    x, y = float(x_mm), float(y_mm)
+    if not all(math.isfinite(v) for v in (x,y)):
+        raise ValueError("XY nao finito")
+    return ((x-x0)/PASSO_NOMINAL_MALHA_MM, (y0-y)/PASSO_NOMINAL_MALHA_MM)
+
+
+def indice_continuo_na_grade(x_mm, y_mm):
+    """None fora dos centros extremos; nao inventa um pino na borda."""
+    col, lin = mm_fisico_para_indice(x_mm, y_mm)
+    if 0 <= col <= TAMANHO_MATRIZ[1]-1 and 0 <= lin <= TAMANHO_MATRIZ[0]-1:
+        return col, lin
+    return None
 
 
 def ponto_na_janela_plotagem(x_mm, y_mm, tolerancia_mm=1e-6):
@@ -375,7 +383,11 @@ def desvio_centro_malha_mm(x_mm, y_mm):
     u, v = _inverter_cantos(x_mm, y_mm)
     if not (-0.001 <= u <= 1.001 and -0.001 <= v <= 1.001):
         return float("inf")
-    idx_x, idx_y = mm_fisico_para_indice(x_mm, y_mm)
+    # A escolha do centro mais proximo serve EXCLUSIVAMENTE para medir erro;
+    # nunca substitui a posicao lida, a origem ou o destino do movimento.
+    col, lin = mm_fisico_para_indice(x_mm, y_mm)
+    idx_x = min(TAMANHO_MATRIZ[1]-1, max(0, round(col)))
+    idx_y = min(TAMANHO_MATRIZ[0]-1, max(0, round(lin)))
     px, py = indice_para_mm_fisico(idx_x, idx_y)
     return math.hypot(x_mm-px, y_mm-py)
 

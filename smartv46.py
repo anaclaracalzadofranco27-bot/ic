@@ -297,13 +297,21 @@ def origem_grade_cartesiana():
             PINO_REF_Y + math.floor((297.0-PINO_REF_Y)/p)*p)
 
 
-def mm_fisico_para_indice(x_grbl, y_grbl):
-    """Inversa exata da transformacao de centros, independente do recorte."""
-    u, v = _inverter_cantos(x_grbl, y_grbl)
-    if ORIGEM_X_NA_DIREITA:
-        u = 1.0-u
-    return (int(round(max(0, min(1, u))*(TAMANHO_MATRIZ[1]-1))),
-            int(round(max(0, min(1, v))*(TAMANHO_MATRIZ[0]-1))))
+def mm_fisico_para_indice(x_mm, y_mm):
+    """Indice continuo da grade logica, sem arredondar, limitar ou espelhar XY."""
+    x0, y0 = origem_grade_cartesiana()
+    x, y = float(x_mm), float(y_mm)
+    if not all(math.isfinite(v) for v in (x,y)):
+        raise ValueError("XY nao finito")
+    return ((x-x0)/PASSO_NOMINAL_MALHA_MM, (y0-y)/PASSO_NOMINAL_MALHA_MM)
+
+
+def indice_continuo_na_grade(x_mm, y_mm):
+    """None fora dos centros extremos; nao inventa um pino na borda."""
+    col, lin = mm_fisico_para_indice(x_mm, y_mm)
+    if 0 <= col <= TAMANHO_MATRIZ[1]-1 and 0 <= lin <= TAMANHO_MATRIZ[0]-1:
+        return col, lin
+    return None
 
 
 def ponto_na_janela_plotagem(x_mm, y_mm, tolerancia_mm=1e-6):
@@ -375,7 +383,11 @@ def desvio_centro_malha_mm(x_mm, y_mm):
     u, v = _inverter_cantos(x_mm, y_mm)
     if not (-0.001 <= u <= 1.001 and -0.001 <= v <= 1.001):
         return float("inf")
-    idx_x, idx_y = mm_fisico_para_indice(x_mm, y_mm)
+    # A escolha do centro mais proximo serve EXCLUSIVAMENTE para medir erro;
+    # nunca substitui a posicao lida, a origem ou o destino do movimento.
+    col, lin = mm_fisico_para_indice(x_mm, y_mm)
+    idx_x = min(TAMANHO_MATRIZ[1]-1, max(0, round(col)))
+    idx_y = min(TAMANHO_MATRIZ[0]-1, max(0, round(lin)))
     px, py = indice_para_mm_fisico(idx_x, idx_y)
     return math.hypot(x_mm-px, y_mm-py)
 
@@ -3456,6 +3468,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     altura, largura = TAMANHO_MATRIZ
     matriz = [[0] * largura for _ in range(altura)]
     tracos = []
+    pontos_z_continuos = []
     x = y = None
     anterior = None
     z_comando = 0
@@ -3469,12 +3482,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     amostrar = max(1, math.ceil(total_movimentos / max_trechos)) if max_trechos else total_movimentos + 1
 
     def posicao_na_grade(xx, yy):
-        # A inversa bilinear da malha evita um espelhamento diferente do
-        # caminho usado pelo arquivo gerado a partir da matriz.
-        u, v = _inverter_cantos(xx, yy)
-        if ORIGEM_X_NA_DIREITA:
-            u = 1.0 - u
-        return u * (largura - 1), v * (altura - 1)
+        return mm_fisico_para_indice(xx, yy)
 
     for bloco in programa:
         tipo = bloco.get("tipo")
@@ -3497,8 +3505,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
                 if all(math.isfinite(v) for v in (*p0, *p1)):
                     g = re.match(r"^\s*G0?([01])\b", bloco.get("texto", "").upper())
                     tracos.append([
-                        round(p0[0], 2), round(p0[1], 2),
-                        round(p1[0], 2), round(p1[1], 2),
+                        p0[0], p0[1], p1[0], p1[1],
                         int(g.group(1)) if g else 0,
                     ])
         elif tipo == "z":
@@ -3525,7 +3532,10 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
             if not ponto_na_janela_plotagem(x, y):
                 z_fora += 1
                 continue
+            # A matriz discreta e apenas resumo dos pinos; o desenho usa XY
+            # continuo do arquivo, inclusive quando dentro da tolerancia Z.
             matriz[lin][col] = max(matriz[lin][col], int(bloco["nivel"]))
+            pontos_z_continuos.append([gx, gy, int(bloco["nivel"])])
             z_visivel += 1
 
     pinos_distintos = sum(bool(nivel) for linha in matriz for nivel in linha)
@@ -3543,6 +3553,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     return {
         "matriz": matriz,
         "tracos": tracos,
+        "pontos_z_continuos": pontos_z_continuos,
         "pinos_ativos": pinos_distintos,
         "acionamentos_z": z_comando,
         "acionamentos_z_visiveis": z_visivel,
@@ -3761,7 +3772,8 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
         contexto["posicao_xy"] = (x, y)
         real_x,real_y=grbl.wpos[:2]
-        xi, yi = mm_fisico_para_indice(real_x, real_y)
+        indice = indice_continuo_na_grade(real_x, real_y)
+        xi, yi = indice if indice is not None else (None, None)
         _job_progresso.update({"x_mm": real_x, "y_mm": real_y, "x_idx": xi, "y_idx": yi})
         return
     if tipo == "z":
@@ -4965,12 +4977,20 @@ function desenharMatriz() {
       ctx.restore();
     }
 
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const nv = estadoMatriz[y][x] || 0;
-        if (nv === 0) continue;
+    const zImportado = fonteJobAtiva === 'gcode' && Array.isArray(previaGcode?.pontos_z_continuos);
+    if (zImportado) {
+      for (const [x,y,nv] of previaGcode.pontos_z_continuos) {
         ctx.fillStyle = cores[Math.min(8, nv)];
-        ctx.fillRect(pad + x * cellW, pad + y * cellH, Math.max(1.5, cellW - 0.4), Math.max(1.5, cellH - 0.4));
+        ctx.fillRect(pad + x*cellW, pad + y*cellH, Math.max(1.5,cellW-0.4), Math.max(1.5,cellH-0.4));
+      }
+    } else {
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          const nv = estadoMatriz[y][x] || 0;
+          if (nv === 0) continue;
+          ctx.fillStyle = cores[Math.min(8, nv)];
+          ctx.fillRect(pad + x * cellW, pad + y * cellH, Math.max(1.5, cellW - 0.4), Math.max(1.5, cellH - 0.4));
+        }
       }
     }
 
@@ -5025,7 +5045,7 @@ function desenharMatriz() {
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
-    const [hx,hy] = projetar(0,0);
+    const [hx,hy] = projetar(...(configCoord.ponto_home_xy || [0,0]));
     ctx.save();
     ctx.fillStyle = '#fbbf24';
     ctx.fillRect(hx-3, hy-3, 6, 6);
@@ -5033,6 +5053,18 @@ function desenharMatriz() {
     ctx.textAlign = 'right';
     ctx.fillText('Home (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
     ctx.restore();
+    // Pino de referencia e um ponto independente, nao altera o Home.
+    if (Array.isArray(configCoord.pino_ref)) {
+      const [rx,ry] = projetar(...configCoord.pino_ref);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx-4, ry-4, 8, 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '10px monospace';
+      ctx.fillText(configCoord.pino_ref_confirmado ? 'Pino ref.' : 'Pino ref. provisório', rx+7, ry+15);
+      ctx.restore();
+    }
     if (posCabecote.valido) {
       const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle = '#f43f5e';
@@ -5044,14 +5076,40 @@ function desenharMatriz() {
   } else {
     const cx0 = W * 0.5, cy0 = H * 0.16;
     const scale = Math.min(W, H) * (2.65 / 620);
+    const zImportado = fonteJobAtiva === 'gcode' && Array.isArray(previaGcode?.pontos_z_continuos);
+    const desenharPino = (x,y,nv) => {
+      const isoX = cx0 + (x-y)*scale;
+      const isoY = cy0 + (x+y)*(scale*0.52) - nv*3.2;
+      ctx.fillStyle = nv > 0 ? cores[Math.min(8,nv)] : '#162038';
+      ctx.fillRect(isoX,isoY,3.2,3.2+nv*2.2);
+    };
     for (let y = 0; y < rows; y += 2) {
-      for (let x = 0; x < cols; x += 2) {
-        const nv = estadoMatriz[y][x] || 0;
-        const isoX = cx0 + (x - y) * scale;
-        const isoY = cy0 + (x + y) * (scale * 0.52) - nv * 3.2;
-        ctx.fillStyle = nv > 0 ? cores[Math.min(8, nv)] : '#162038';
-        ctx.fillRect(isoX, isoY, 3.2, 3.2 + nv * 2.2);
+      for (let x = 0; x < cols; x += 2) desenharPino(x,y,0);
+    }
+    if (zImportado) {
+      for (const [x,y,nv] of previaGcode.pontos_z_continuos) desenharPino(x,y,nv);
+    } else {
+      for (let y=0;y<rows;y++) for (let x=0;x<cols;x++) {
+        const nv=estadoMatriz[y][x] || 0;
+        if (nv>0) desenharPino(x,y,nv);
       }
+    }
+    const [gx,gy] = configCoord.grade_top_left || [-297,297];
+    const passo = configCoord.passo_nominal_mm || 3;
+    const isoXY = (x,y) => {
+      const col=(x-gx)/passo, lin=(gy-y)/passo;
+      return [cx0+(col-lin)*scale,cy0+(col+lin)*(scale*0.52)];
+    };
+    const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
+    ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
+    ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
+    if (Array.isArray(configCoord.pino_ref)) {
+      const [rx,ry]=isoXY(...configCoord.pino_ref);
+      ctx.strokeStyle='#38bdf8';ctx.strokeRect(rx-4,ry-4,8,8);
+    }
+    if (posCabecote.valido) {
+      const [cx,cy]=isoXY(posCabecote.x_mm,posCabecote.y_mm);
+      ctx.strokeStyle='#f43f5e';ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.stroke();
     }
   }
 }
@@ -5145,7 +5203,7 @@ async function atualizarStatus() {
     const st = await res.json();
     if(st.coord) document.getElementById('v44-ref').textContent = (st.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + st.coord.pino_ref.join(', ') + (st.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
     const posicaoValida = st.posicao_valida === true;
-    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(2)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
+    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
@@ -5180,7 +5238,7 @@ async function atualizarStatus() {
       nivel_z: st.job.nivel_z || 0
     };
     document.getElementById('dro-pn').textContent = st.status_recente
-      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida && st.idx ? ' | Col:'+st.idx[0]+',Lin:'+st.idx[1] : '')
+      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
       : 'Pn: sem leitura';
 
     if (st.sonda_y2) {
@@ -5608,7 +5666,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "pinos_ativos": _grbl_global.pinos_pn,
                 "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
-                "idx": list(mm_fisico_para_indice(*_grbl_global.wpos[:2])) if posicao_valida else None,
+                "idx": indice_continuo_na_grade(*_grbl_global.wpos[:2]) if posicao_valida else None,
                 "job": _job_progresso,
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
                 "sonda_y2": dict(_estado_sonda_y2),

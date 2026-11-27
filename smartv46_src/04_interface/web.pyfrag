@@ -1002,12 +1002,20 @@ function desenharMatriz() {
       ctx.restore();
     }
 
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const nv = estadoMatriz[y][x] || 0;
-        if (nv === 0) continue;
+    const zImportado = fonteJobAtiva === 'gcode' && Array.isArray(previaGcode?.pontos_z_continuos);
+    if (zImportado) {
+      for (const [x,y,nv] of previaGcode.pontos_z_continuos) {
         ctx.fillStyle = cores[Math.min(8, nv)];
-        ctx.fillRect(pad + x * cellW, pad + y * cellH, Math.max(1.5, cellW - 0.4), Math.max(1.5, cellH - 0.4));
+        ctx.fillRect(pad + x*cellW, pad + y*cellH, Math.max(1.5,cellW-0.4), Math.max(1.5,cellH-0.4));
+      }
+    } else {
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          const nv = estadoMatriz[y][x] || 0;
+          if (nv === 0) continue;
+          ctx.fillStyle = cores[Math.min(8, nv)];
+          ctx.fillRect(pad + x * cellW, pad + y * cellH, Math.max(1.5, cellW - 0.4), Math.max(1.5, cellH - 0.4));
+        }
       }
     }
 
@@ -1062,7 +1070,7 @@ function desenharMatriz() {
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
-    const [hx,hy] = projetar(0,0);
+    const [hx,hy] = projetar(...(configCoord.ponto_home_xy || [0,0]));
     ctx.save();
     ctx.fillStyle = '#fbbf24';
     ctx.fillRect(hx-3, hy-3, 6, 6);
@@ -1070,6 +1078,18 @@ function desenharMatriz() {
     ctx.textAlign = 'right';
     ctx.fillText('Home (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
     ctx.restore();
+    // Pino de referencia e um ponto independente, nao altera o Home.
+    if (Array.isArray(configCoord.pino_ref)) {
+      const [rx,ry] = projetar(...configCoord.pino_ref);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx-4, ry-4, 8, 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '10px monospace';
+      ctx.fillText(configCoord.pino_ref_confirmado ? 'Pino ref.' : 'Pino ref. provisório', rx+7, ry+15);
+      ctx.restore();
+    }
     if (posCabecote.valido) {
       const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle = '#f43f5e';
@@ -1081,14 +1101,40 @@ function desenharMatriz() {
   } else {
     const cx0 = W * 0.5, cy0 = H * 0.16;
     const scale = Math.min(W, H) * (2.65 / 620);
+    const zImportado = fonteJobAtiva === 'gcode' && Array.isArray(previaGcode?.pontos_z_continuos);
+    const desenharPino = (x,y,nv) => {
+      const isoX = cx0 + (x-y)*scale;
+      const isoY = cy0 + (x+y)*(scale*0.52) - nv*3.2;
+      ctx.fillStyle = nv > 0 ? cores[Math.min(8,nv)] : '#162038';
+      ctx.fillRect(isoX,isoY,3.2,3.2+nv*2.2);
+    };
     for (let y = 0; y < rows; y += 2) {
-      for (let x = 0; x < cols; x += 2) {
-        const nv = estadoMatriz[y][x] || 0;
-        const isoX = cx0 + (x - y) * scale;
-        const isoY = cy0 + (x + y) * (scale * 0.52) - nv * 3.2;
-        ctx.fillStyle = nv > 0 ? cores[Math.min(8, nv)] : '#162038';
-        ctx.fillRect(isoX, isoY, 3.2, 3.2 + nv * 2.2);
+      for (let x = 0; x < cols; x += 2) desenharPino(x,y,0);
+    }
+    if (zImportado) {
+      for (const [x,y,nv] of previaGcode.pontos_z_continuos) desenharPino(x,y,nv);
+    } else {
+      for (let y=0;y<rows;y++) for (let x=0;x<cols;x++) {
+        const nv=estadoMatriz[y][x] || 0;
+        if (nv>0) desenharPino(x,y,nv);
       }
+    }
+    const [gx,gy] = configCoord.grade_top_left || [-297,297];
+    const passo = configCoord.passo_nominal_mm || 3;
+    const isoXY = (x,y) => {
+      const col=(x-gx)/passo, lin=(gy-y)/passo;
+      return [cx0+(col-lin)*scale,cy0+(col+lin)*(scale*0.52)];
+    };
+    const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
+    ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
+    ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
+    if (Array.isArray(configCoord.pino_ref)) {
+      const [rx,ry]=isoXY(...configCoord.pino_ref);
+      ctx.strokeStyle='#38bdf8';ctx.strokeRect(rx-4,ry-4,8,8);
+    }
+    if (posCabecote.valido) {
+      const [cx,cy]=isoXY(posCabecote.x_mm,posCabecote.y_mm);
+      ctx.strokeStyle='#f43f5e';ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.stroke();
     }
   }
 }
@@ -1182,7 +1228,7 @@ async function atualizarStatus() {
     const st = await res.json();
     if(st.coord) document.getElementById('v44-ref').textContent = (st.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + st.coord.pino_ref.join(', ') + (st.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
     const posicaoValida = st.posicao_valida === true;
-    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(2)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
+    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
@@ -1217,7 +1263,7 @@ async function atualizarStatus() {
       nivel_z: st.job.nivel_z || 0
     };
     document.getElementById('dro-pn').textContent = st.status_recente
-      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida && st.idx ? ' | Col:'+st.idx[0]+',Lin:'+st.idx[1] : '')
+      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
       : 'Pn: sem leitura';
 
     if (st.sonda_y2) {

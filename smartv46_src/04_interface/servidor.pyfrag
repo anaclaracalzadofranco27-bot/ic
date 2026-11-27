@@ -71,7 +71,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "pinos_ativos": _grbl_global.pinos_pn,
                 "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
-                "idx": list(mm_fisico_para_indice(*_grbl_global.wpos[:2])) if posicao_valida else None,
+                "idx": indice_continuo_na_grade(*_grbl_global.wpos[:2]) if posicao_valida else None,
                 "job": _job_progresso,
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
                 "sonda_y2": dict(_estado_sonda_y2),
