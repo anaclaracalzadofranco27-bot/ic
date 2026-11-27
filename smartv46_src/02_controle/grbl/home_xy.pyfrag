@@ -421,64 +421,72 @@
     def sondar_chave_y_oposta(self,*args,**kwargs):
         raise RuntimeError("Sonda Y2 desativada no V44.")
 
+    def _verificar_origem_home(self, mpos_home):
+        """Consulta persistencia de G54 e modo ativo; aceita 3 ou 4 eixos."""
+        ok, resposta = self.enviar_comando("$#", timeout=5.0, logar=False)
+        if not ok:
+            raise RuntimeError("Nao foi possivel consultar $# apos gravar G54: " + resposta)
+        registros = {}
+        for linha in resposta.splitlines():
+            match = re.fullmatch(r"\[(G54|G92):([^\]]+)\]", linha.strip())
+            if match:
+                nome, vetor = match.groups()
+                if nome in registros:
+                    raise RuntimeError("Registro duplicado em $#.")
+                try:
+                    registros[nome] = self._vetor_status({nome: vetor}, nome)
+                except (ValueError, OverflowError):
+                    raise RuntimeError("Registro invalido em $#.")
+        if "G54" not in registros or "G92" not in registros:
+            raise RuntimeError("$# nao confirmou G54 e G92.")
+        if any(abs(registros["G54"][i]-mpos_home[i])>0.15 for i in (0,1)):
+            raise RuntimeError("G54 gravado nao corresponde ao MPos do Home.")
+        if any(abs(registros["G92"][i])>0.001 for i in (0,1)):
+            raise RuntimeError("G92 XY nao foi zerado.")
+        ok, resposta = self.enviar_comando("$G", timeout=5.0, logar=False)
+        modos = [linha[4:-1].split() for linha in resposta.splitlines()
+                 if linha.startswith("[GC:") and linha.endswith("]")]
+        if not ok or len(modos)!=1 or not {"G54","G21","G90"}.issubset(modos[0]):
+            raise RuntimeError("$G nao confirmou G54/G21/G90 apos Home.")
+        if any(v in modos[0] for v in ("G55","G56","G57","G58","G59","G20","G91")):
+            raise RuntimeError("$G informou sistema de coordenadas incompativel.")
+
     def executar_home_xy_chaves(self, direcao_x, direcao_y, curso_x, curso_y,
                                coord_x=0.0, coord_y=0.0, passo=5.0, feed=500.0,
                                recuo=5.0, seguranca_confirmada=False, recuo_y=None):
         """Referencia X e Y por Pn: via USB; nunca executa $H nem move Z."""
-        global PINO_REF_CONFIRMADO
-        assinatura_home=(direcao_x,direcao_y,recuo,recuo_y if recuo_y is not None else recuo)
-        if getattr(self,"_assinatura_home_v44",None)!=assinatura_home:
-            PINO_REF_CONFIRMADO=False
-        self._assinatura_home_v44=assinatura_home
         bloquear_z_fisico("Home XY em andamento: Z fisico proibido")
         self.invalidar_home_xy("Iniciando nova referencia XY")
         self._home_duplo_registrado = False
-        self._home_duplo_mov_registrado = False
         self.home_xy_estado.update({
             "ativo": True, "concluido": False, "erro": "",
             "fase": "Validando configuracao GRBL", "eixo": "", "passos": 0,
         })
+        busca_iniciada = False
         try:
-            if not seguranca_confirmada:
-                raise ValueError("Confirme parada de emergencia fisica independente antes de iniciar.")
+            cfg = ConfiguracaoHomeXY.validar(
+                direcao_x=direcao_x,direcao_y=direcao_y,curso_x=curso_x,curso_y=curso_y,
+                coord_x=coord_x,coord_y=coord_y,passo=passo,feed=feed,recuo=recuo,
+                recuo_y=HOME_AUTO_RECUO_Y_MM if recuo_y is None else recuo_y,
+                seguranca_confirmada=seguranca_confirmada)
+            recuo_y = cfg.recuo_y
+            recuos = {"X": recuo, "Y": recuo_y}
             if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
                 raise RuntimeError("Conexao GRBL inconsistente: Home XY bloqueado.")
-            if direcao_x not in (-1, 1) or direcao_y not in (-1, 1):
-                raise ValueError("Defina expressamente a direcao de busca X e Y em coordenadas GRBL.")
-            if recuo_y is None:
-                recuo_y = recuo
-            for nome, valor in (("curso X", curso_x), ("curso Y", curso_y), ("coordenada X", coord_x),
-                                ("coordenada Y", coord_y), ("passo", passo), ("feed", feed),
-                                ("recuo X", recuo), ("recuo Y", recuo_y)):
-                if not math.isfinite(valor):
-                    raise ValueError(f"{nome} deve ser finito.")
-            if not 0.1 <= passo <= 10.0 or not 20.0 <= feed <= 600.0:
-                raise ValueError("Home requer passo 0.1..10 mm e feed 20..600 mm/min.")
-            if not 1.0 <= curso_x <= 300.0 or not 1.0 <= curso_y <= 300.0:
-                raise ValueError("Cursos MAXIMOS de BUSCA devem estar em 1..300 mm; recuo apos contato permanece 5 mm.")
-            if not 2.0 <= recuo <= RECUO_MAX_HOME_MM or not 2.0 <= recuo_y <= RECUO_MAX_HOME_MM:
-                raise ValueError(
-                    f"Recuos X/Y devem estar entre 2 e {RECUO_MAX_HOME_MM:.0f} mm. "
-                    "Verifique fisicamente o espaco livre antes de aumentar."
-                )
-            recuos = {"X": recuo, "Y": recuo_y}
-            if abs(coord_x)>1e-9 or abs(coord_y)>1e-9:
-                raise ValueError("V44 define apenas G54 X0 Y0 apos o recuo.")
-
-            ok_cfg, msg_cfg, cfg = self.consultar_configuracoes_grbl()
-            if ok_cfg and float(cfg.get("$13","-1")) != 0:
-                raise RuntimeError("GRBL deve reportar em mm ($13=0); nenhum parametro alterado automaticamente.")
-            if not ok_cfg or "$21" not in cfg or "$22" not in cfg:
-                raise RuntimeError(f"Nao foi possivel confirmar $21 e $22 do firmware: {msg_cfg}")
-            if float(cfg["$22"]) != 0.0:
-                raise RuntimeError("Desative o homing do firmware ($22=0), conferindo pelo comando $ antes.")
-            if float(cfg["$21"]) != 0.0:
-                raise RuntimeError(
-                    "$21=1 causaria ALARM nas chaves X/Y. Home por software requer $21=0, "
-                    "com parada fisica independente. O programa NAO desabilita limites automaticamente."
-                )
-            if float(cfg.get("$20", "0")) != 0:
-                raise RuntimeError("$20=1 (soft limits) depende de referencia valida do GRBL; revise $20.")
+            if operacao_cancelada():
+                raise RuntimeError("Home cancelado antes da busca.")
+            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl()
+            obrigatorios = ("$13", "$20", "$21", "$22")
+            if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
+                raise RuntimeError(f"Nao foi possivel confirmar $13/$20/$21/$22: {msg_cfg}")
+            for chave in obrigatorios:
+                if float(parametros_grbl[chave]) != 0:
+                    raise RuntimeError(f"Home XY por software requer {chave}=0. Revise a placa; EEPROM nao alterada.")
+            # Define unidades/modo antes dos jogs; nao altera parametros $$.
+            for comando in ("G21", "G90", "G54"):
+                ok, detalhe = self.enviar_comando(comando, timeout=5.0, logar=False)
+                if not ok:
+                    raise RuntimeError(f"GRBL recusou {comando}: {detalhe}")
             self._status_home_xy()
             registrar_log(
                 f"Home XY CONFIG: X {'+' if direcao_x > 0 else '-'}, "
@@ -487,16 +495,20 @@
                 f"X={curso_x:.1f} mm Y={curso_y:.1f} mm, "
                 f"recuo apos contato X={recuo:.1f}, Y={recuo_y:.1f} mm.", "info"
             )
+            busca_iniciada = True
             self._home_xy_busca_sincronizada(
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
             if _job_abortar or abortar_job_evento.is_set():
                 raise RuntimeError("Home cancelado antes de gravar origem.")
-            estado = self._status_home_xy()
-            if not estado.startswith("<Idle") or any(eixo in pinos_ativos(estado) for eixo in "XY"):
-                raise RuntimeError("Home XY nao pode definir origem com fins de curso acionados.")
-            mpos_home = tuple(self.mpos[:2])
+            for amostra in range(2):
+                if amostra:
+                    time.sleep(0.15)
+                estado = self._status_home_xy()
+                if not estado.startswith("<Idle") or any(eixo in pinos_ativos(estado) for eixo in "XY"):
+                    raise RuntimeError("Home XY exige duas leituras Idle com ambas as chaves livres.")
+            mpos_home = self.capturar_posicao().mpos[:2]
             self._estado_home_xy("Gravando origem G54 (sem G92)")
             # Limpa offsets temporarios G92 legados, depois registra somente G54.
             for comando in ("G21", "G90", "G54", "G92.1",
@@ -504,6 +516,8 @@
                 ok, msg = self.enviar_comando(comando, timeout=5.0, logar=False)
                 if not ok:
                     raise RuntimeError(f"GRBL recusou {comando}: {msg}")
+            self._estado_home_xy("Verificando G54 e modos GRBL")
+            self._verificar_origem_home(mpos_home)
             # G10/G92.1 invalidam WCO anterior. Aguarda relatorio novo e coerente,
             # sem enviar movimento nem presumir WCO=0.
             prazo_origem = time.monotonic() + 4.0
@@ -527,6 +541,7 @@
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
                 if not self._confirmar_home_posicao(leitura):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
+                self._assinatura_home_v44 = (direcao_x,direcao_y,recuo,recuo_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
@@ -538,12 +553,10 @@
             erro = str(exc)
             self.home_xy_estado.update({"concluido": False, "fase": "Home XY interrompido", "erro": erro})
             registrar_log(f"HOME XY NAO CONCLUIDO: {erro}", "erro")
-            # O jog eh finito; um cancelamento adicional evita que a proxima etapa prossiga.
-            try:
-                if self.ser and not (_job_abortar or abortar_job_evento.is_set()):
-                    self.enviar_byte_tempo_real(b"\x85", "Home XY interrompido: cancelar jog")
-            except Exception:
-                pass
+            # Se a busca iniciou, nao presumir que a fila de jog esteja vazia.
+            # Usa a mesma parada de abortamento; nao repete a busca.
+            if busca_iniciada and not operacao_cancelada():
+                self.parar_grbl()
             return False, erro
         finally:
             self.home_xy_estado["ativo"] = False

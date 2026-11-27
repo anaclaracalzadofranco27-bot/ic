@@ -431,5 +431,45 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('"wpos": leitura.wpos if posicao_valida else None', fonte)
         self.assertNotIn('_grbl_global.wpos', fonte)
 
+    def test_home_config_unica_sem_sentido_incompativel(self):
+        cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+        self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
+        self.assertEqual((cfg.recuo,cfg.recuo_y),(5,15))
+        self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
+        for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":5},
+                         {"coord_x":1},{"curso_x":301},{"feed":float("nan")}):
+            with self.subTest(invalido=invalido), self.assertRaises(ValueError):
+                m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,**invalido)
+        with self.assertRaises(ValueError):
+            m.ConfiguracaoHomeXY.validar()
+
+    def test_verificar_g54_quatro_eixos(self):
+        grbl = m.ControladorGRBL()
+        with patch.object(grbl,'enviar_comando',side_effect=[
+                (True,'[G54:-703.573,-728.323,0.000,0.000]\\n[G92:0,0,0,0]'.replace('\\n','\n')),
+                (True,'[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]')]):
+            grbl._verificar_origem_home((-703.573,-728.323))
+        with patch.object(grbl,'enviar_comando',return_value=(True,'[G54:-703.573,-728.323,0,0]\\n[G92:0,0,0,0]'.replace('\\n','\n'))):
+            with self.assertRaises(RuntimeError):
+                grbl._verificar_origem_home((5,15))
+
+    def test_home_simulado_completo(self):
+        import threading
+        grbl = m.ControladorGRBL()
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            # Contatos em distancias distintas exercitam a busca conjunta
+            # e depois a continuacao do eixo ainda pendente.
+            grbl.ser.home_simulado_x = -3.0
+            grbl.ser.home_simulado_y = -8.0
+            cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+            ok,msg = grbl.executar_home_xy_chaves(**vars(cfg))
+            self.assertTrue(ok,msg)
+            self.assertTrue(grbl.home_xy_referenciado)
+            self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
+            self.assertEqual(grbl.capturar_posicao().pinos_pn,'')
+            self.assertFalse(m.PINO_REF_CONFIRMADO)
+            self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+
 if __name__ == '__main__':
     unittest.main()

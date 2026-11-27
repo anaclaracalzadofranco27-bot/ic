@@ -250,44 +250,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": ok, "erro": None if ok else detalhe}, 200 if ok else 409)
             return
 
-        if acao == "home_automatico":
+        if acao in ("home_automatico", "iniciar_home_xy"):
+            # Mesmos defaults e validacao para ambos os nomes da API.
             if dados.get("seguranca_confirmada") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+                self._enviar_json({"ok": False, "erro": "Confirme alimentacao, percurso livre e parada eletrica independente."}, 400)
                 return
-            ok, mensagem = iniciar_home_automatico(_grbl_global, int(dados.get("direcao_x",-1)), int(dados.get("direcao_y",-1)))
-            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
-                              200 if ok else 409)
-            return
-
-        if acao == "iniciar_home_xy":
-            if dados.get("seguranca_confirmada") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+            try:
+                parametros = {
+                    "direcao_x": float(dados.get("direcao_x", HOME_DIRECOES_GRBL[0])),
+                    "direcao_y": float(dados.get("direcao_y", HOME_DIRECOES_GRBL[1])),
+                    "curso_x": float(dados.get("curso_x", HOME_AUTO_CURSO_MAX_MM)),
+                    "curso_y": float(dados.get("curso_y", HOME_AUTO_CURSO_MAX_MM)),
+                    "passo": float(dados.get("passo", HOME_AUTO_TRECHO_MM)),
+                    "feed": float(dados.get("feed", HOME_AUTO_FEED)),
+                    "recuo": float(dados.get("recuo_x", HOME_AUTO_RECUO_X_MM)),
+                    "recuo_y": float(dados.get("recuo_y", HOME_AUTO_RECUO_Y_MM)),
+                    "coord_x": float(dados.get("coord_x", 0.0)),
+                    "coord_y": float(dados.get("coord_y", 0.0)),
+                    "seguranca_confirmada": True,
+                }
+                # Os sentidos sao inteiros apos validacao sem truncar sinais invalidos.
+                if (parametros["direcao_x"], parametros["direcao_y"]) != HOME_DIRECOES_GRBL:
+                    raise ValueError("Home exige busca nativa X- e Y-.")
+                parametros["direcao_x"],parametros["direcao_y"] = HOME_DIRECOES_GRBL
+                ConfiguracaoHomeXY.validar(**parametros)
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._enviar_json({"ok": False, "erro": str(exc)}, 400)
                 return
-            direcao_x = int(dados.get("direcao_x", 0))
-            direcao_y = int(dados.get("direcao_y", 0))
-            if direcao_x not in (-1, 1) or direcao_y not in (-1, 1):
-                self._enviar_json({"ok": False, "erro": "Selecione o sentido de busca GRBL de X e Y."}, 400)
-                return
-            curso_x = float(dados.get("curso_x", 30))
-            curso_y = float(dados.get("curso_y", 30))
-            passo = float(dados.get("passo", 5.0))
-            feed = float(dados.get("feed", 500))
-            recuo_x = float(dados.get("recuo_x", 5.0))
-            recuo_y = float(dados.get("recuo_y", 15.0))
-            coord_x = float(dados.get("coord_x", ponto_home_xy()[0]))
-            coord_y = float(dados.get("coord_y", ponto_home_xy()[1]))
-            if not all(math.isfinite(v) for v in (curso_x, curso_y, passo, feed, recuo_x, recuo_y, coord_x, coord_y)):
-                self._enviar_json({"ok": False, "erro": "Parametros numericos invalidos para Home XY."}, 400)
-                return
-            if not _grbl_global.ser or (not _grbl_global.modo_simulacao and not _grbl_global.conexao_real):
-                self._enviar_json({"ok": False, "erro": "Conecte GRBL fisico ou simulador antes de iniciar Home XY."}, 409)
-                return
-            ok, mensagem = iniciar_home_xy_em_background(
-                _grbl_global, direcao_x=direcao_x, direcao_y=direcao_y,
-                curso_x=curso_x, curso_y=curso_y, passo=passo, feed=feed,
-                coord_x=coord_x, coord_y=coord_y, recuo=recuo_x, recuo_y=recuo_y,
-                seguranca_confirmada=True,
-            )
+            ok, mensagem = iniciar_home_xy_em_background(_grbl_global, **parametros)
             self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
                               200 if ok else 409)
             return

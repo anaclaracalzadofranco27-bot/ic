@@ -457,8 +457,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
-      <div class="row"><span>Busca X (GRBL)</span><select id="home-dir-x-v44"><option value="-1">X− (anterior)</option><option value="1">X+</option></select><span>Busca Y (GRBL)</span><select id="home-dir-y-v44"><option value="-1">Y− (anterior)</option><option value="1">Y+</option></select></div>
-      <div style="font-size:10px;">Sentidos nativos do GRBL. X lógico negativo corresponde a X GRBL positivo; Y direto. Recuos: X5 / Y15 mm.</div>
+      <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
+      <div style="font-size:10px;">Recuos X5 / Y15 mm. Home (0,0) independente da grade.</div>
 
         </div>
         <div class="card">
@@ -779,9 +779,8 @@ async function acaoUGS(tipo) {
 }
 
 async function homeAutomatico() {
-  const dx=Number(document.getElementById('home-dir-x-v44').value),dy=Number(document.getElementById('home-dir-y-v44').value);
-  if (!confirm(`Buscar apenas origem pelas chaves? X${dx>0?'+':'-'} Y${dy>0?'+':'-'}; recuos X5/Y15 mm. Confirme sentidos ja testados, percurso livre e parada eletrica independente. Z fica desligado.`)) return;
-  const resp=await apiPost('home_automatico',{seguranca_confirmada:true,direcao_x:dx,direcao_y:dy});
+  if (!confirm('Home XY: busca nativa X−/Y−, recuos X5/Y15 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
+  const resp=await apiPost('iniciar_home_xy',{seguranca_confirmada:true});
   if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
   atualizarStatus();
 }

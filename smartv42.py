@@ -60,6 +60,14 @@ PORTA_ARDUINO_RESET = os.environ.get("SMART_MATRIX_PORTA_RESET", "SIMULADO")
 BAUD = 115200
 FEED_RATE = 900.0
 JOG_FEED_RATE = 900.0
+
+# Unica configuracao nominal de Home XY da bancada (nativo GRBL).
+HOME_AUTO_CURSO_MAX_MM = 300.0
+HOME_AUTO_FEED = 500.0
+HOME_AUTO_TRECHO_MM = 5.0
+HOME_AUTO_RECUO_X_MM = 5.0
+HOME_AUTO_RECUO_Y_MM = 15.0
+HOME_DIRECOES_GRBL = (-1, -1)
 NOME_MODELO = "deeplabv3plus_int8.onnx"
 LIMIAR_IA_PADRAO = 0.42
 
@@ -1118,8 +1126,8 @@ class PortaSimulada:
         self.check_mode = False
         # Chaves VIRTUAIS apenas no simulador: testes reproduziveis sem acionar hardware.
         self.home_simulado_x = -3.0
-        self.home_simulado_y = 3.0
-        self.home_simulado_y_sentido = 1  # -1: chave virtual em Y negativo
+        self.home_simulado_y = -3.0
+        self.home_simulado_y_sentido = -1  # mesma orientacao nominal da bancada
         self.home_simulado_y_oposto = None  # outra chave Y, somente no simulador
         self.settings = {
             0: ("10", "Step pulse time, microseconds"),
@@ -1135,7 +1143,7 @@ class PortaSimulada:
             13: ("0", "Report in inches, boolean"),
             20: ("0", "Soft limits enable, boolean"),
             21: ("0", "Hard limits enable, boolean"),
-            22: ("1", "Homing cycle enable, boolean"),
+            22: ("0", "Homing cycle enable, boolean"),
             23: ("3", "Homing direction invert, mask"),
             24: ("25.000", "Homing locate feed rate, mm/min"),
             25: ("500.000", "Homing search seek rate, mm/min"),
@@ -1274,7 +1282,7 @@ class PortaSimulada:
                     self.fila.append((f"[{wcs_k}:{v[0]:.3f},{v[1]:.3f},{v[2]:.3f}]", 0.0))
                 self.fila.append((f"[G28:{self.g28_pos[0]:.3f},{self.g28_pos[1]:.3f},{self.g28_pos[2]:.3f}]", 0.0))
                 self.fila.append((f"[G30:{self.g30_pos[0]:.3f},{self.g30_pos[1]:.3f},{self.g30_pos[2]:.3f}]", 0.0))
-                self.fila.append((f"[G92:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}]", 0.0))
+                self.fila.append(("[G92:0.000,0.000,0.000]", 0.0))
                 self.fila.append(("[TLO:0.000]", 0.0))
                 self.fila.append(("[PRB:0.000,0.000,0.000:0]", 0.0))
                 self.fila.append(("ok", 0.0))
@@ -2779,64 +2787,72 @@ class ControladorGRBL:
     def sondar_chave_y_oposta(self,*args,**kwargs):
         raise RuntimeError("Sonda Y2 desativada no V44.")
 
+    def _verificar_origem_home(self, mpos_home):
+        """Consulta persistencia de G54 e modo ativo; aceita 3 ou 4 eixos."""
+        ok, resposta = self.enviar_comando("$#", timeout=5.0, logar=False)
+        if not ok:
+            raise RuntimeError("Nao foi possivel consultar $# apos gravar G54: " + resposta)
+        registros = {}
+        for linha in resposta.splitlines():
+            match = re.fullmatch(r"\[(G54|G92):([^\]]+)\]", linha.strip())
+            if match:
+                nome, vetor = match.groups()
+                if nome in registros:
+                    raise RuntimeError("Registro duplicado em $#.")
+                try:
+                    registros[nome] = self._vetor_status({nome: vetor}, nome)
+                except (ValueError, OverflowError):
+                    raise RuntimeError("Registro invalido em $#.")
+        if "G54" not in registros or "G92" not in registros:
+            raise RuntimeError("$# nao confirmou G54 e G92.")
+        if any(abs(registros["G54"][i]-mpos_home[i])>0.15 for i in (0,1)):
+            raise RuntimeError("G54 gravado nao corresponde ao MPos do Home.")
+        if any(abs(registros["G92"][i])>0.001 for i in (0,1)):
+            raise RuntimeError("G92 XY nao foi zerado.")
+        ok, resposta = self.enviar_comando("$G", timeout=5.0, logar=False)
+        modos = [linha[4:-1].split() for linha in resposta.splitlines()
+                 if linha.startswith("[GC:") and linha.endswith("]")]
+        if not ok or len(modos)!=1 or not {"G54","G21","G90"}.issubset(modos[0]):
+            raise RuntimeError("$G nao confirmou G54/G21/G90 apos Home.")
+        if any(v in modos[0] for v in ("G55","G56","G57","G58","G59","G20","G91")):
+            raise RuntimeError("$G informou sistema de coordenadas incompativel.")
+
     def executar_home_xy_chaves(self, direcao_x, direcao_y, curso_x, curso_y,
                                coord_x=0.0, coord_y=0.0, passo=5.0, feed=500.0,
                                recuo=5.0, seguranca_confirmada=False, recuo_y=None):
         """Referencia X e Y por Pn: via USB; nunca executa $H nem move Z."""
-        global PINO_REF_CONFIRMADO
-        assinatura_home=(direcao_x,direcao_y,recuo,recuo_y if recuo_y is not None else recuo)
-        if getattr(self,"_assinatura_home_v44",None)!=assinatura_home:
-            PINO_REF_CONFIRMADO=False
-        self._assinatura_home_v44=assinatura_home
         bloquear_z_fisico("Home XY em andamento: Z fisico proibido")
         self.invalidar_home_xy("Iniciando nova referencia XY")
         self._home_duplo_registrado = False
-        self._home_duplo_mov_registrado = False
         self.home_xy_estado.update({
             "ativo": True, "concluido": False, "erro": "",
             "fase": "Validando configuracao GRBL", "eixo": "", "passos": 0,
         })
+        busca_iniciada = False
         try:
-            if not seguranca_confirmada:
-                raise ValueError("Confirme parada de emergencia fisica independente antes de iniciar.")
+            cfg = ConfiguracaoHomeXY.validar(
+                direcao_x=direcao_x,direcao_y=direcao_y,curso_x=curso_x,curso_y=curso_y,
+                coord_x=coord_x,coord_y=coord_y,passo=passo,feed=feed,recuo=recuo,
+                recuo_y=HOME_AUTO_RECUO_Y_MM if recuo_y is None else recuo_y,
+                seguranca_confirmada=seguranca_confirmada)
+            recuo_y = cfg.recuo_y
+            recuos = {"X": recuo, "Y": recuo_y}
             if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
                 raise RuntimeError("Conexao GRBL inconsistente: Home XY bloqueado.")
-            if direcao_x not in (-1, 1) or direcao_y not in (-1, 1):
-                raise ValueError("Defina expressamente a direcao de busca X e Y em coordenadas GRBL.")
-            if recuo_y is None:
-                recuo_y = recuo
-            for nome, valor in (("curso X", curso_x), ("curso Y", curso_y), ("coordenada X", coord_x),
-                                ("coordenada Y", coord_y), ("passo", passo), ("feed", feed),
-                                ("recuo X", recuo), ("recuo Y", recuo_y)):
-                if not math.isfinite(valor):
-                    raise ValueError(f"{nome} deve ser finito.")
-            if not 0.1 <= passo <= 10.0 or not 20.0 <= feed <= 600.0:
-                raise ValueError("Home requer passo 0.1..10 mm e feed 20..600 mm/min.")
-            if not 1.0 <= curso_x <= 300.0 or not 1.0 <= curso_y <= 300.0:
-                raise ValueError("Cursos MAXIMOS de BUSCA devem estar em 1..300 mm; recuo apos contato permanece 5 mm.")
-            if not 2.0 <= recuo <= RECUO_MAX_HOME_MM or not 2.0 <= recuo_y <= RECUO_MAX_HOME_MM:
-                raise ValueError(
-                    f"Recuos X/Y devem estar entre 2 e {RECUO_MAX_HOME_MM:.0f} mm. "
-                    "Verifique fisicamente o espaco livre antes de aumentar."
-                )
-            recuos = {"X": recuo, "Y": recuo_y}
-            if abs(coord_x)>1e-9 or abs(coord_y)>1e-9:
-                raise ValueError("V44 define apenas G54 X0 Y0 apos o recuo.")
-
-            ok_cfg, msg_cfg, cfg = self.consultar_configuracoes_grbl()
-            if ok_cfg and float(cfg.get("$13","-1")) != 0:
-                raise RuntimeError("GRBL deve reportar em mm ($13=0); nenhum parametro alterado automaticamente.")
-            if not ok_cfg or "$21" not in cfg or "$22" not in cfg:
-                raise RuntimeError(f"Nao foi possivel confirmar $21 e $22 do firmware: {msg_cfg}")
-            if float(cfg["$22"]) != 0.0:
-                raise RuntimeError("Desative o homing do firmware ($22=0), conferindo pelo comando $ antes.")
-            if float(cfg["$21"]) != 0.0:
-                raise RuntimeError(
-                    "$21=1 causaria ALARM nas chaves X/Y. Home por software requer $21=0, "
-                    "com parada fisica independente. O programa NAO desabilita limites automaticamente."
-                )
-            if float(cfg.get("$20", "0")) != 0:
-                raise RuntimeError("$20=1 (soft limits) depende de referencia valida do GRBL; revise $20.")
+            if operacao_cancelada():
+                raise RuntimeError("Home cancelado antes da busca.")
+            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl()
+            obrigatorios = ("$13", "$20", "$21", "$22")
+            if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
+                raise RuntimeError(f"Nao foi possivel confirmar $13/$20/$21/$22: {msg_cfg}")
+            for chave in obrigatorios:
+                if float(parametros_grbl[chave]) != 0:
+                    raise RuntimeError(f"Home XY por software requer {chave}=0. Revise a placa; EEPROM nao alterada.")
+            # Define unidades/modo antes dos jogs; nao altera parametros $$.
+            for comando in ("G21", "G90", "G54"):
+                ok, detalhe = self.enviar_comando(comando, timeout=5.0, logar=False)
+                if not ok:
+                    raise RuntimeError(f"GRBL recusou {comando}: {detalhe}")
             self._status_home_xy()
             registrar_log(
                 f"Home XY CONFIG: X {'+' if direcao_x > 0 else '-'}, "
@@ -2845,16 +2861,20 @@ class ControladorGRBL:
                 f"X={curso_x:.1f} mm Y={curso_y:.1f} mm, "
                 f"recuo apos contato X={recuo:.1f}, Y={recuo_y:.1f} mm.", "info"
             )
+            busca_iniciada = True
             self._home_xy_busca_sincronizada(
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
             if _job_abortar or abortar_job_evento.is_set():
                 raise RuntimeError("Home cancelado antes de gravar origem.")
-            estado = self._status_home_xy()
-            if not estado.startswith("<Idle") or any(eixo in pinos_ativos(estado) for eixo in "XY"):
-                raise RuntimeError("Home XY nao pode definir origem com fins de curso acionados.")
-            mpos_home = tuple(self.mpos[:2])
+            for amostra in range(2):
+                if amostra:
+                    time.sleep(0.15)
+                estado = self._status_home_xy()
+                if not estado.startswith("<Idle") or any(eixo in pinos_ativos(estado) for eixo in "XY"):
+                    raise RuntimeError("Home XY exige duas leituras Idle com ambas as chaves livres.")
+            mpos_home = self.capturar_posicao().mpos[:2]
             self._estado_home_xy("Gravando origem G54 (sem G92)")
             # Limpa offsets temporarios G92 legados, depois registra somente G54.
             for comando in ("G21", "G90", "G54", "G92.1",
@@ -2862,6 +2882,8 @@ class ControladorGRBL:
                 ok, msg = self.enviar_comando(comando, timeout=5.0, logar=False)
                 if not ok:
                     raise RuntimeError(f"GRBL recusou {comando}: {msg}")
+            self._estado_home_xy("Verificando G54 e modos GRBL")
+            self._verificar_origem_home(mpos_home)
             # G10/G92.1 invalidam WCO anterior. Aguarda relatorio novo e coerente,
             # sem enviar movimento nem presumir WCO=0.
             prazo_origem = time.monotonic() + 4.0
@@ -2885,6 +2907,7 @@ class ControladorGRBL:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
                 if not self._confirmar_home_posicao(leitura):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
+                self._assinatura_home_v44 = (direcao_x,direcao_y,recuo,recuo_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
@@ -2896,12 +2919,10 @@ class ControladorGRBL:
             erro = str(exc)
             self.home_xy_estado.update({"concluido": False, "fase": "Home XY interrompido", "erro": erro})
             registrar_log(f"HOME XY NAO CONCLUIDO: {erro}", "erro")
-            # O jog eh finito; um cancelamento adicional evita que a proxima etapa prossiga.
-            try:
-                if self.ser and not (_job_abortar or abortar_job_evento.is_set()):
-                    self.enviar_byte_tempo_real(b"\x85", "Home XY interrompido: cancelar jog")
-            except Exception:
-                pass
+            # Se a busca iniciou, nao presumir que a fila de jog esteja vazia.
+            # Usa a mesma parada de abortamento; nao repete a busca.
+            if busca_iniciada and not operacao_cancelada():
+                self.parar_grbl()
             return False, erro
         finally:
             self.home_xy_estado["ativo"] = False
@@ -3117,23 +3138,73 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
     return {"ok": ok, "resposta": resp}
 
 
+@dataclass(frozen=True)
+class ConfiguracaoHomeXY:
+    direcao_x: int = HOME_DIRECOES_GRBL[0]
+    direcao_y: int = HOME_DIRECOES_GRBL[1]
+    curso_x: float = HOME_AUTO_CURSO_MAX_MM
+    curso_y: float = HOME_AUTO_CURSO_MAX_MM
+    coord_x: float = 0.0
+    coord_y: float = 0.0
+    passo: float = HOME_AUTO_TRECHO_MM
+    feed: float = HOME_AUTO_FEED
+    recuo: float = HOME_AUTO_RECUO_X_MM
+    recuo_y: float = HOME_AUTO_RECUO_Y_MM
+    seguranca_confirmada: bool = False
+
+    @classmethod
+    def validar(cls, **parametros):
+        cfg = cls(**parametros)
+        if cfg.seguranca_confirmada is not True:
+            raise ValueError("Confirme percurso livre, alimentacao dos drivers e parada eletrica independente.")
+        if (cfg.direcao_x, cfg.direcao_y) != HOME_DIRECOES_GRBL:
+            raise ValueError("Home desta bancada exige busca nativa X- e Y-. Nenhum movimento enviado.")
+        if not all(isinstance(v, (int,float)) and not isinstance(v,bool) and math.isfinite(v)
+                   for v in (cfg.curso_x,cfg.curso_y,cfg.coord_x,cfg.coord_y,cfg.passo,cfg.feed,cfg.recuo,cfg.recuo_y)):
+            raise ValueError("Parametros Home devem ser numeros finitos.")
+        if not (1.0 <= cfg.curso_x <= HOME_AUTO_CURSO_MAX_MM and 1.0 <= cfg.curso_y <= HOME_AUTO_CURSO_MAX_MM):
+            raise ValueError("Limite de busca X/Y deve estar entre 1 e 300 mm.")
+        if not (0.1 <= cfg.passo <= 10.0 and 20.0 <= cfg.feed <= 600.0):
+            raise ValueError("Home requer segmento 0,1..10 mm e feed 20..600 mm/min.")
+        if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
+            raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
+        if (cfg.recuo,cfg.recuo_y) != (HOME_AUTO_RECUO_X_MM,HOME_AUTO_RECUO_Y_MM):
+            raise ValueError("Recuos desta bancada: X5 e Y15 mm.")
+        return cfg
+
+
 def iniciar_home_xy_em_background(grbl, **parametros):
-    """Reserva a maquina durante todo o Home XY. Abort continua disponivel."""
+    """Entrada unica; valida antes de reservar e nao modifica chaves virtuais."""
+    try:
+        cfg = ConfiguracaoHomeXY.validar(**parametros)
+    except (TypeError, ValueError) as exc:
+        return False, str(exc)
+    if not grbl.ser or grbl.conexao_real == grbl.modo_simulacao:
+        return False, "Conecte GRBL fisico ou simulador antes de iniciar Home XY."
     if not reservar_operacao("home"):
         return False, "Maquina ocupada com job, comando manual ou parada."
     bloquear_z_fisico("Home XY reservado: somente motores X/Y autorizados")
+    grbl.invalidar_home_xy("Home XY solicitado")
+    grbl.home_xy_estado.update({"ativo": True, "concluido": False, "fase": "Preparando Home XY",
+                                "eixo": "", "erro": "", "passos": 0})
     def _worker():
         try:
             if not operacao_cancelada():
-                grbl.executar_home_xy_chaves(**parametros)
+                grbl.executar_home_xy_chaves(**vars(cfg))
+            else:
+                grbl.home_xy_estado.update({"fase": "Home cancelado antes do inicio", "erro": "Abortado"})
         finally:
+            grbl.home_xy_estado["ativo"] = False
             liberar_operacao()
     try:
         threading.Thread(target=_worker, daemon=True, name="home-xy-chaves").start()
     except Exception as exc:
+        grbl.home_xy_estado.update({"ativo": False, "concluido": False, "erro": str(exc),
+                                    "fase": "Home nao iniciado"})
         liberar_operacao()
         return False, f"Nao foi possivel iniciar Home XY: {exc}"
     return True, "Home XY iniciou; acompanhe o estado e use Abortar para interromper."
+
 
 # ==============================================================================
 # SECAO 3: CONTROLADOR ARDUINO DE RESET SUPERIOR (4 ATUADORES + EIXO X')
@@ -4801,8 +4872,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
-      <div class="row"><span>Busca X (GRBL)</span><select id="home-dir-x-v44"><option value="-1">X− (anterior)</option><option value="1">X+</option></select><span>Busca Y (GRBL)</span><select id="home-dir-y-v44"><option value="-1">Y− (anterior)</option><option value="1">Y+</option></select></div>
-      <div style="font-size:10px;">Sentidos nativos do GRBL. X lógico negativo corresponde a X GRBL positivo; Y direto. Recuos: X5 / Y15 mm.</div>
+      <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
+      <div style="font-size:10px;">Recuos X5 / Y15 mm. Home (0,0) independente da grade.</div>
 
         </div>
         <div class="card">
@@ -5123,9 +5194,8 @@ async function acaoUGS(tipo) {
 }
 
 async function homeAutomatico() {
-  const dx=Number(document.getElementById('home-dir-x-v44').value),dy=Number(document.getElementById('home-dir-y-v44').value);
-  if (!confirm(`Buscar apenas origem pelas chaves? X${dx>0?'+':'-'} Y${dy>0?'+':'-'}; recuos X5/Y15 mm. Confirme sentidos ja testados, percurso livre e parada eletrica independente. Z fica desligado.`)) return;
-  const resp=await apiPost('home_automatico',{seguranca_confirmada:true,direcao_x:dx,direcao_y:dy});
+  if (!confirm('Home XY: busca nativa X−/Y−, recuos X5/Y15 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
+  const resp=await apiPost('iniciar_home_xy',{seguranca_confirmada:true});
   if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
   atualizarStatus();
 }
@@ -5920,48 +5990,10 @@ def iniciar_sonda_y2_automatica(grbl, testar_perimetro=False):
     return False,"Sonda Y2 e perimetro desativados. Use Home XY."
 
 
-# -----------------------------------------------------------------------------
-# Home automatico em um clique: chaves X/Y -> A, A -> B, B -> chave 2 (C),
-# C -> D -> A. Parametros fixos da bancada ($3=3: X+ de A para B, Y+ de A
-# para D). O modal Home XY continua disponivel para ajustes avancados.
-# -----------------------------------------------------------------------------
-HOME_AUTO_CURSO_MAX_MM = 300.0   # cobre a malha inteira a partir de qualquer ponto
-HOME_AUTO_FEED = 500.0
-HOME_AUTO_TRECHO_MM = 5.0
-HOME_AUTO_RECUO_X_MM = 5.0
-HOME_AUTO_RECUO_Y_MM = 15.0   # a chave Y precisa de ~15 mm para soltar
-HOME_AUTO_FEED_PERIMETRO = 1000.0    # A->B, C->D, D->A
-HOME_AUTO_FEED_CHAVE2_APROX = 800.0  # B->C ate 25 mm antes de 297
-HOME_AUTO_FEED_CHAVE2_BUSCA = 480.0  # B->C perto da chave 2 (ate Y=350)
-HOME_AUTO_Y_LIMITE_CHAVE2_MM = 350.0   # busca da chave 2 vai ate Y=350 a partir de A
-HOME_AUTO_RECUO_CHAVE2_MM = 15.0  # recuo depois de tocar a chave 2 (Y2)
-HOME_AUTO_TESTE_PNY_MM = 10.0   # Pn:Y no inicio: anda Y+ isso para saber qual chave e
-
-
-def validar_layout_home_automatico():
-    return ""
-
-
-def iniciar_home_automatico(grbl, direcao_x=-1, direcao_y=-1):
-    # Mesma rotina, velocidade, segmentos, recuos e verificacoes do V43.
-    # Sem sonda Y2, perimetro ou deslocamento extra apos gravar G54.
-    if direcao_x not in (-1,1) or direcao_y not in (-1,1):
-        return False,"Selecione os sentidos de busca das chaves ja testados."
-    if not grbl.ser:
-        return False,"Conecte o GRBL."
-    if isinstance(grbl.ser, PortaSimulada):
-        for numero in (20,21,22):
-            grbl.ser.settings[numero]=("0",grbl.ser.settings[numero][1])
-        grbl.ser.home_simulado_x_sentido=direcao_x
-        grbl.ser.home_simulado_x=grbl.ser.mpos[0]+3*direcao_x
-        grbl.ser.home_simulado_y_sentido=direcao_y
-        grbl.ser.home_simulado_y=grbl.ser.mpos[1]+3*direcao_y
-        grbl.ser.home_simulado_y_oposto=None
-    return iniciar_home_xy_em_background(grbl, direcao_x=direcao_x, direcao_y=direcao_y,
-        curso_x=HOME_AUTO_CURSO_MAX_MM,curso_y=HOME_AUTO_CURSO_MAX_MM,
-        coord_x=0.0,coord_y=0.0,passo=HOME_AUTO_TRECHO_MM,feed=HOME_AUTO_FEED,
-        recuo=HOME_AUTO_RECUO_X_MM,recuo_y=HOME_AUTO_RECUO_Y_MM,seguranca_confirmada=True)
-
+# Entrada de compatibilidade: mesma configuracao e mesma reserva do Home XY.
+def iniciar_home_automatico(grbl, direcao_x=-1, direcao_y=-1, seguranca_confirmada=False):
+    return iniciar_home_xy_em_background(grbl, direcao_x=direcao_x,
+        direcao_y=direcao_y, seguranca_confirmada=seguranca_confirmada)
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -6215,44 +6247,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": ok, "erro": None if ok else detalhe}, 200 if ok else 409)
             return
 
-        if acao == "home_automatico":
+        if acao in ("home_automatico", "iniciar_home_xy"):
+            # Mesmos defaults e validacao para ambos os nomes da API.
             if dados.get("seguranca_confirmada") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+                self._enviar_json({"ok": False, "erro": "Confirme alimentacao, percurso livre e parada eletrica independente."}, 400)
                 return
-            ok, mensagem = iniciar_home_automatico(_grbl_global, int(dados.get("direcao_x",-1)), int(dados.get("direcao_y",-1)))
-            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
-                              200 if ok else 409)
-            return
-
-        if acao == "iniciar_home_xy":
-            if dados.get("seguranca_confirmada") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+            try:
+                parametros = {
+                    "direcao_x": float(dados.get("direcao_x", HOME_DIRECOES_GRBL[0])),
+                    "direcao_y": float(dados.get("direcao_y", HOME_DIRECOES_GRBL[1])),
+                    "curso_x": float(dados.get("curso_x", HOME_AUTO_CURSO_MAX_MM)),
+                    "curso_y": float(dados.get("curso_y", HOME_AUTO_CURSO_MAX_MM)),
+                    "passo": float(dados.get("passo", HOME_AUTO_TRECHO_MM)),
+                    "feed": float(dados.get("feed", HOME_AUTO_FEED)),
+                    "recuo": float(dados.get("recuo_x", HOME_AUTO_RECUO_X_MM)),
+                    "recuo_y": float(dados.get("recuo_y", HOME_AUTO_RECUO_Y_MM)),
+                    "coord_x": float(dados.get("coord_x", 0.0)),
+                    "coord_y": float(dados.get("coord_y", 0.0)),
+                    "seguranca_confirmada": True,
+                }
+                # Os sentidos sao inteiros apos validacao sem truncar sinais invalidos.
+                if (parametros["direcao_x"], parametros["direcao_y"]) != HOME_DIRECOES_GRBL:
+                    raise ValueError("Home exige busca nativa X- e Y-.")
+                parametros["direcao_x"],parametros["direcao_y"] = HOME_DIRECOES_GRBL
+                ConfiguracaoHomeXY.validar(**parametros)
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._enviar_json({"ok": False, "erro": str(exc)}, 400)
                 return
-            direcao_x = int(dados.get("direcao_x", 0))
-            direcao_y = int(dados.get("direcao_y", 0))
-            if direcao_x not in (-1, 1) or direcao_y not in (-1, 1):
-                self._enviar_json({"ok": False, "erro": "Selecione o sentido de busca GRBL de X e Y."}, 400)
-                return
-            curso_x = float(dados.get("curso_x", 30))
-            curso_y = float(dados.get("curso_y", 30))
-            passo = float(dados.get("passo", 5.0))
-            feed = float(dados.get("feed", 500))
-            recuo_x = float(dados.get("recuo_x", 5.0))
-            recuo_y = float(dados.get("recuo_y", 15.0))
-            coord_x = float(dados.get("coord_x", ponto_home_xy()[0]))
-            coord_y = float(dados.get("coord_y", ponto_home_xy()[1]))
-            if not all(math.isfinite(v) for v in (curso_x, curso_y, passo, feed, recuo_x, recuo_y, coord_x, coord_y)):
-                self._enviar_json({"ok": False, "erro": "Parametros numericos invalidos para Home XY."}, 400)
-                return
-            if not _grbl_global.ser or (not _grbl_global.modo_simulacao and not _grbl_global.conexao_real):
-                self._enviar_json({"ok": False, "erro": "Conecte GRBL fisico ou simulador antes de iniciar Home XY."}, 409)
-                return
-            ok, mensagem = iniciar_home_xy_em_background(
-                _grbl_global, direcao_x=direcao_x, direcao_y=direcao_y,
-                curso_x=curso_x, curso_y=curso_y, passo=passo, feed=feed,
-                coord_x=coord_x, coord_y=coord_y, recuo=recuo_x, recuo_y=recuo_y,
-                seguranca_confirmada=True,
-            )
+            ok, mensagem = iniciar_home_xy_em_background(_grbl_global, **parametros)
             self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
                               200 if ok else 409)
             return

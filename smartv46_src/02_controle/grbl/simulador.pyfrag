@@ -30,8 +30,8 @@ class PortaSimulada:
         self.check_mode = False
         # Chaves VIRTUAIS apenas no simulador: testes reproduziveis sem acionar hardware.
         self.home_simulado_x = -3.0
-        self.home_simulado_y = 3.0
-        self.home_simulado_y_sentido = 1  # -1: chave virtual em Y negativo
+        self.home_simulado_y = -3.0
+        self.home_simulado_y_sentido = -1  # mesma orientacao nominal da bancada
         self.home_simulado_y_oposto = None  # outra chave Y, somente no simulador
         self.settings = {
             0: ("10", "Step pulse time, microseconds"),
@@ -47,7 +47,7 @@ class PortaSimulada:
             13: ("0", "Report in inches, boolean"),
             20: ("0", "Soft limits enable, boolean"),
             21: ("0", "Hard limits enable, boolean"),
-            22: ("1", "Homing cycle enable, boolean"),
+            22: ("0", "Homing cycle enable, boolean"),
             23: ("3", "Homing direction invert, mask"),
             24: ("25.000", "Homing locate feed rate, mm/min"),
             25: ("500.000", "Homing search seek rate, mm/min"),
@@ -186,7 +186,7 @@ class PortaSimulada:
                     self.fila.append((f"[{wcs_k}:{v[0]:.3f},{v[1]:.3f},{v[2]:.3f}]", 0.0))
                 self.fila.append((f"[G28:{self.g28_pos[0]:.3f},{self.g28_pos[1]:.3f},{self.g28_pos[2]:.3f}]", 0.0))
                 self.fila.append((f"[G30:{self.g30_pos[0]:.3f},{self.g30_pos[1]:.3f},{self.g30_pos[2]:.3f}]", 0.0))
-                self.fila.append((f"[G92:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}]", 0.0))
+                self.fila.append(("[G92:0.000,0.000,0.000]", 0.0))
                 self.fila.append(("[TLO:0.000]", 0.0))
                 self.fila.append(("[PRB:0.000,0.000,0.000:0]", 0.0))
                 self.fila.append(("ok", 0.0))
