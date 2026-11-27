@@ -848,6 +848,18 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(reles[0].on.call_count,5)
             self.assertFalse(m.z_em_execucao.is_set())
             grbl.ser.write.assert_not_called()
+            with patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'_job_em_execucao',False):
+                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1)
+                self.assertTrue(ok,info)
+                self.assertEqual(info['pulsos'],2)
+                self.assertEqual(reles[0].on.call_count,7)
+                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-211.6,44.7))
+                self.assertFalse(ok)
+                self.assertIn('Plotagem:',info['erro'])
+                self.assertEqual(reles[0].on.call_count,7)
+                self.assertFalse(m.PINO_REF_CONFIRMADO)
+                self.assertFalse(m.z_em_execucao.is_set())
+                grbl.ser.write.assert_not_called()
 
     def test_z_leitura_expirada_exige_atualizacao(self):
         import time

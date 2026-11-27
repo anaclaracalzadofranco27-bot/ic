@@ -114,3 +114,7 @@ A pasta legacy_v42 conserva os fontes, documentacao e testes anteriores para con
 ### Coordenacao XY e GPIO Z
 
 O GRBL confirma a chegada XY. O controle dos pulsos Z usa a ultima publicacao Idle com Home e coordenadas validos (janela de atualidade existente de 3 s); nao envia uma nova consulta `?` a cada pulso quando a leitura permanece valida. Se a leitura expirar ou for invalidada, atualiza antes do proximo pulso. A reserva de operacao e a fase Z impedem comandos de movimento concorrentes, sem bloquear Abortar. Os reles sao desligados ao final da sequencia e a espera pos-Z do ciclo permanece. Nao confundir esta coordenacao por software com um intertravamento eletrico ou sensor fisico de retorno do cabecote.
+
+### Teste manual dos GPIOs Z
+
+Os testes manuais Z1 a Z8 e a sequencia de reles nao exigem `PINO_REF_CONFIRMADO`. A confirmacao da grade permanece na plotagem automatica, inclusive no primeiro pino. O teste manual continua exigindo XY referenciado e parado, posicao valida dentro da area Z e alinhamento com o centro nominal de um pino; o operador deve verificar fisicamente o alinhamento e a area livre antes de acionar. O teste nao altera a calibracao nem marca a grade como confirmada.
