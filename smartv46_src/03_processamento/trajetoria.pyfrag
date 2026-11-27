@@ -1,0 +1,97 @@
+# ==============================================================================
+# SECAO 5: GERACAO DE TRAJETORIA SERPENTINA (COM ORIGEM NA DIREITA) E EXECUCAO
+# ==============================================================================
+
+def montar_pontos(matriz):
+    """
+    Ordena os pontos ativos (nivel > 0) em varredura serpentina (zig-zag) ao longo de Y.
+    CORRECAO ESSENCIAL PARA ORIGEM (0,0) NA EXTREMIDADE DIREITA:
+      - Quando ORIGEM_X_NA_DIREITA == True, a coluna da direita da imagem (x_idx = 99)
+        corresponde a coordenada fisica X = 0.0 mm (onde o cabecote ja comeca!).
+      - Portanto, iteramos x_idx de (cols - 1) ate 0 (da direita para a esquerda),
+        para que o cabecote comece a plotar imediatamente perto do (0,0) na direita
+        e avance suavemente para a esquerda ate 247.5 mm, sem precisar atravessar
+        toda a mesa em vazio no inicio!
+      - Quando ORIGEM_X_NA_DIREITA == False, iteramos de 0 ate (cols - 1) normalmente.
+    """
+    pontos = []
+    alt, larg = matriz.shape
+    colunas_x = range(larg - 1, -1, -1)
+
+    passo_col = 0
+    for x in colunas_x:
+        ys = range(alt) if (passo_col % 2 == 0) else range(alt - 1, -1, -1)
+        algum_na_coluna = False
+        for y in ys:
+            nivel = int(matriz[y, x])
+            if nivel > 0:
+                pontos.append((x, y, nivel))
+                algum_na_coluna = True
+        if algum_na_coluna:
+            passo_col += 1
+    return pontos
+
+
+def compilar_matriz_para_estudio(matriz, modo_operacao="Domo Gaussiano 3D"):
+    """
+    Compila a matriz 100x100 em instrucoes G-Code e pontos de trajetoria,
+    usando `indice_para_mm_fisico(x_idx, y_idx)` para que as coordenadas X/Y em mm
+    reflitam exatamente a origem fisica configurada (Direita = 0,0 por padrao).
+    """
+    t0 = time.perf_counter()
+    pontos = [
+        (xi, yi, nivel) for xi, yi, nivel in montar_pontos(matriz)
+        if ponto_na_janela_plotagem(*indice_para_mm_fisico(xi, yi))
+    ]
+    cfg_z = obter_estado_config_z()
+    on_ms = cfg_z["z_on_ms"]
+    off_ms = cfg_z["z_off_ms"]
+
+    origem_desc = "DIREITA (colunas espelhadas)" if ORIGEM_X_NA_DIREITA else "ESQUERDA (colunas normais)"
+    linhas_gcode = [
+        "G21 ; unidades em mm",
+        "G90 ; posicionamento absoluto",
+        "G54 ; coordenadas LOGICAS Smart Matrix: X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
+    ] if pontos else []
+
+    trajetoria_ui = []
+    for x_i, y_i, nivel in pontos:
+        x_mm, y_mm = indice_para_mm_fisico(x_i, y_i)
+        idx_pino = max(0, min(len(PINOS_GPIO_Z) - 1, int(nivel) - 1))
+        pino_bcm = PINOS_GPIO_Z[idx_pino]
+        qtd_pulsos = obter_pulsos_para_nivel(nivel)
+
+        linhas_gcode.append(
+            f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.0f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
+        )
+        linhas_gcode.append(
+            f"M42 P1 ; Z_LEVEL={nivel} GPIO={pino_bcm} PULSOS={qtd_pulsos} ON_MS={on_ms} OFF_MS={off_ms} IDX=({x_i},{y_i})"
+        )
+        trajetoria_ui.append({
+            "x": int(x_i),
+            "y": int(y_i),
+            "x_mm": round(float(x_mm), 3),
+            "y_mm": round(float(y_mm), 3),
+            "nivel": int(nivel),
+            "gpio": int(pino_bcm),
+            "pulsos": int(qtd_pulsos),
+        })
+
+    if VOLTAR_ORIGEM and pontos:
+        inicio_home = ponto_home_xy()
+        linhas_gcode.append(f"G0 X{inicio_home[0]:.3f} Y{inicio_home[1]:.3f} ; retorna ao local Home G54 ({CANTO_HOME_XY})")
+
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    ESTADO_ESTUDIO["matriz"] = matriz.tolist()
+    ESTADO_ESTUDIO["pontos"] = trajetoria_ui
+    ESTADO_ESTUDIO["linhas_gcode"] = linhas_gcode
+    ESTADO_ESTUDIO["resumo"].update({
+        "modo_operacao": modo_operacao,
+        "pontos_ativos": len(pontos),
+        "linhas_gcode_total": len(linhas_gcode),
+        "tempo_geracao_gcode_ms": round(dt_ms, 2),
+    })
+    registrar_log(f"Compilacao G-Code ({dt_ms:.2f} ms | {len(pontos)} pinos | G54 X negativo / Y positivo)")
+    return linhas_gcode, trajetoria_ui, dt_ms
+
+

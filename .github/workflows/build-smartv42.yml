@@ -1,19 +1,16 @@
-name: Bot Smart Matrix 42 - reconstruir codigo
+name: SmartV46 - reconstruir e testar
 on:
   push:
     branches: [main]
     paths:
-      - 'smartv42_src/**'
-      - 'tools/build_smartv42.py'
+      - 'smartv46_src/**'
+      - 'tools/**'
       - 'tests/**'
+      - 'smartv46.py'
+      - 'smartv42.py'
       - '.github/workflows/build-smartv42.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'smartv42_src/**'
-      - 'tools/**'
-      - 'tests/**'
-      - '.github/workflows/build-smartv42.yml'
   workflow_dispatch:
 
 permissions:
@@ -24,30 +21,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Recriar smartv42.py
-        run: python tools/build_smartv42.py
+      - name: Reconstruir arquivos
+        run: python tools/build_smartv46.py
       - name: Validar sintaxe
-        run: python -m py_compile smartv42.py
-      - name: Preparar testes sem CNC
+        run: python -m py_compile smartv46.py smartv42.py
+      - name: Instalar dependencias de teste
         run: python -m pip install numpy Pillow
-      - name: Testar Z discreto e parser hibrido
+      - name: Testar sem hardware
         run: python -m unittest discover -s tests -v
-      - name: Verificar arquivo gerado
-        run: python tools/build_smartv42.py --check
-      - name: Bot atualiza arquivo final
-        if: github.ref == 'refs/heads/main'
+      - name: Verificar sincronizacao
+        run: python tools/build_smartv46.py --check
+      - name: Publicar arquivos gerados
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          if ! git diff --quiet -- smartv42.py; then
+          if ! git diff --quiet -- smartv46.py smartv42.py; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add smartv42.py
-            git commit -m 'build: regenerar smartv42.py [skip ci]'
+            git add smartv46.py smartv42.py
+            git commit -m 'build: regenerar SmartV46 [skip ci]'
             git push origin HEAD:main
-          else
-            echo 'smartv42.py ja esta sincronizado.'
           fi

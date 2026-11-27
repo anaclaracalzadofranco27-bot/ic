@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# GERADO AUTOMATICAMENTE: edite apenas smartv42_src/ e rode tools/build_smartv42.py.
-# NAO EDITE smartv42.py DIRETAMENTE: GitHub Actions reconstruira o arquivo.
+# SmartV46: X logico negativo, X nativo GRBL positivo. Home nativo preservado.
 """
-SMART MATRIX STUDIO v1.8 — EDIÇÃO COMPLETA UGS + SMARTV13 (EESC-USP)
-Plataforma CNC Tátil, IA Embarcada, Calibração de Home, Console UGS & Reset Mecânico
-  1. Eixos X/Y: Placa CNC GRBL 1.1 em /dev/ttyACM0 (G1 + G4 P0 + confirmação Idle + proteção Pn:XY + JOG $J=)
-  2. Eixo Z (Atuador de Pinos): 8 Relés via GPIO da Raspberry Pi 5 na sequência oficial da bancada:
-     PINOS_GPIO_Z = [5, 6, 16, 27, 23, 17, 24, 25]
-     Com duração de pulso (ms) e quantidade de pulsos por nível (Z1..Z8 / NUM_PULSOS_Z) 100% configuráveis pelo usuário.
-  3. Sincronização de Origem Física (0,0 na Extremidade Direita ou Esquerda) + Inversão de Eixos ($3) e Coordenadas:
-     - Suporta ORIGEM_X_NA_DIREITA (quando o ponto 0,0 físico fica na extremidade direita e a mesa avança para a esquerda)
-     - Suporta inverter o sentido físico do Jog X/Y na interface e espelhar a matriz para não desenhar invertido.
-  4. Comandos Completos do UGS (Universal Gcode Sender) + Calibração de Home ($H, Home Manual G10/G92,
-     G28/G28.1, G30/G30.1, WCS G54-G59, Check Mode $C, Sleep $SLP, Overrides em Tempo Real e EEPROM $$)
-  5. Terminal Serial Interativo Embutido (Web + CLI) para envio de comandos G-Code, GRBL e calibração de pinos/pulsos.
+SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
+Origem G54 (0,0). Area Z X[-211.6,-124.0], Y[44.7,177.7], passo de 3 mm.
+Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
+Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
+modo explicitamente armado; confirmacao da grade pode ocorrer no primeiro ponto
+do ciclo, antes de qualquer pulso Z. GRBL reporta
+posicao estimada por passos, nao mede posicao mecanica real.
 """
 
 import argparse
@@ -79,71 +73,65 @@ CURSO_NOMINAL_DESLOCAMENTO_MM = 299.0
 LIMITE_X_MM = CURSO_NOMINAL_DESLOCAMENTO_MM
 LIMITE_Y_MM = CURSO_NOMINAL_DESLOCAMENTO_MM
 
-# -----------------------------------------------------------------------------
-# SINCRONIZAÇÃO DO SISTEMA DE COORDENADAS COM A BANCADA FÍSICA:
-# Se na sua matriz física o ponto (0,0) inicial fica na EXTREMIDADE DIREITA:
-#   - MODO_COORD_X = "zero_direita_negativo": O cabeçote começa na extrema direita como X=0.0
-#     e se desloca para a esquerda usando coordenadas X negativas (ou positivas se $3 inverter o motor).
-#   - ESPELHAR_MATRIZ_X = True: Espelha horizontalmente os índices X da matriz (99 - x) para que a imagem
-#     não saia espelhada quando o cabeçote começa pela extremidade direita.
-#   - SINAL_EIXO_X = 1 (ou -1): Multiplica as coordenadas X enviadas ao GRBL (use -1 se para ir da direita
-#     para a esquerda no seu GRBL for necessário enviar X negativo, ou +1 se X+ já move para a esquerda).
-#   - INVERTER_JOG_X = False: Se True, inverte os botões "← X-" e "→ X+" na interface para bater com a visão frontal.
-# -----------------------------------------------------------------------------
-ORIGEM_X_NA_DIREITA = True   # A=(0,0) fica embaixo a DIREITA; X+ vai para a esquerda (B)
-SINAL_EIXO_X = 1.0          # +1.0 = envia X positivo | -1.0 = envia X negativo
-SINAL_EIXO_Y = 1.0          # +1.0 = Y positivo de A para D (0 a 297), com $3=3 na placa
-INVERTER_JOG_X = True       # True = seta → leva o cabecote para a direita (para A, X-)
-INVERTER_JOG_Y = False      # False = seta ↑ envia Y+ (de A para D)
+# Grade cartesiana G54: X negativo, Y positivo. Campos antigos mantidos
+# apenas para compatibilidade com a interface; nao controlam movimentos.
+ORIGEM_X_NA_DIREITA = False
+SINAL_EIXO_X = -1.0  # conversao involutiva: logico <-> GRBL
+SINAL_EIXO_Y = 1.0
 
-# =============================================================================
-# CALIBRAÇÃO BILINEAR PELOS 4 CANTOS DA MATRIZ 297x297 mm (X E Y POSITIVOS)
-# Bancada com $3=3: X+ vai de A para B e Y+ vai de A para D.
-# Home pelas chaves X/Y no canto A; a chave 2 de Y fica na borda C/D.
-# Vista de frente: A embaixo a direita, B embaixo a esquerda, C em cima a
-# esquerda, D em cima a direita (ORIGEM_X_NA_DIREITA espelha as colunas da
-# imagem para ela nao sair invertida).
-#   - Ponto A (Inferior Direito  | col=99 da imagem): X = 0.000,   Y = 0.000
-#   - Ponto B (Inferior Esquerdo | col=0  da imagem): X = 297.000, Y = 0.000
-#   - Ponto C (Superior Esquerdo | col=0  da imagem): X = 297.000, Y = 297.000
-#   - Ponto D (Superior Direito  | col=99 da imagem): X = 0.000,   Y = 297.000
-# A imagem e plotada dentro do retangulo A-B-C-D.
-# =============================================================================
+def xy_logico_grbl(x, y):
+    """Unica transformacao de trabalho; vale nos dois sentidos. Nao aplica ao MPos/Home."""
+    return (-float(x) if float(x) != 0.0 else 0.0, float(y))
+
+INVERTER_JOG_X = False
+INVERTER_JOG_Y = False
 ARQUIVO_CALIBRACAO_MATRIZ = "calibracao_matriz.json"
-# Arquivos de outra versao do modelo (Y negativo, A a esquerda) sao ignorados.
-MODELO_CALIBRACAO = "100x100_3mm_297mm_A_direita_Y_positivo"
-USAR_CALIBRACAO_4_PONTOS = True
-
-PONTO_A = [0.000, 0.000]        # Base-Direita  (Home nas chaves X/Y)
-PONTO_B = [297.000, 0.000]      # Base-Esquerda
-PONTO_C = [297.000, 297.000]    # Topo-Esquerda (borda da chave 2 de Y)
-PONTO_D = [0.000, 297.000]      # Topo-Direita  (borda da chave 2 de Y)
-
-# Segunda chave de Y: sua posicao de contato nao e o centro fisico do ultimo pino.
-# So marcar como calibrada apos buscar, cancelar Jog, recuar e confirmar Pn:Y livre.
+MODELO_CALIBRACAO = "grade_cartesiana_v45_3mm_X_negativo_Y_positivo"
+USAR_CALIBRACAO_4_PONTOS = False
+PONTO_A = [0.0, 0.0]
+PONTO_B = [-297.0, 0.0]
+PONTO_C = [-297.0, 297.0]
+PONTO_D = [0.0, 297.0]
 BORDA_Y_OPOSTA_CALIBRADA = False
-# Correcao opt-in dos rotulos fisicos A/B (tambem C/D), sem modificar $3.
 CANTOS_X_CORRIGIDOS_FISICAMENTE = False
-CANTO_HOME_XY = "A"  # O Home permanece na mesma extremidade depois da troca.
+CANTO_HOME_XY = "A"  # alias de compatibilidade
 
 def ponto_home_xy():
-    """Coordenada G54 do local fisico da referencia Home XY."""
-    return PONTO_B if CANTO_HOME_XY == "B" else PONTO_A
+    return (0.0, 0.0)
 
 X_INICIO_FISICO = 0.000
 Y_INICIO_FISICO = 0.000
-X_FIM_FISICO = 297.000
+X_FIM_FISICO = -297.000
 Y_FIM_FISICO = 297.000
 
 # =============================================================================
-# JANELA OPCIONAL DE RECORTE: mascara pontos sem reescalar o passo fisico.
-# Padrao: 100x100 pinos sobre a area inteira entre os centros 0..297 mm.
+# AREA DE PLOTAGEM (janela): limita a plotagem a uma regiao da malha que tem
+# pinos. O passo fisico de 3 mm nunca muda.
+#   - "encaixar": a imagem inteira e reduzida (mantendo proporcao) para caber
+#     nos pinos da area.
+#   - "recortar": somente os pontos da imagem que ja caem na area sao plotados.
+# Para G-code importado a area funciona como trava: Z fora dela e recusado.
+# Os valores ficam salvos em ARQUIVO_JANELA_PLOTAGEM.
 # =============================================================================
-USAR_JANELA_PLOTAGEM = False
-PLOT_X_MIN = 0.0
-PLOT_X_MAX = 297.0
-PLOT_Y_MIN = 0.0
-PLOT_Y_MAX = 297.0
+USAR_JANELA_PLOTAGEM = True
+MODO_JANELA_PLOTAGEM = "encaixar"
+PLOT_X_MIN = -211.6   # GRBL X = +124.0 + 87.6
+PLOT_X_MAX = -124.0   # GRBL X = +124.0 (distancia ate o inicio do eixo X)
+PLOT_Y_MIN = 44.7
+PLOT_Y_MAX = 177.7    # 44.7 + 133.0
+# Envelope conservador de transito entre origem e area Z; nao e curso mecanico medido.
+XY_X_MIN, XY_X_MAX = -211.6, 0.0
+XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
+AREA_Z_MAXIMA = (-211.6, -124.0, 44.7, 177.7)
+# Referencia PROVISORIA para previa; nunca libera Z real sem confirmacao.
+PINO_REF_X, PINO_REF_Y = -211.6, 44.7
+PINO_REF_CONFIRMADO = False
+# Margem apenas no planejamento automatico, nunca expande a area real Z.
+TOL_POSICAO_XY_MM = 0.20
+TOL_CENTRO_PINO_MM = 0.35
+MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
+TEMPO_CONFIRMACAO_PINO_S = 120.0
+ARQUIVO_JANELA_PLOTAGEM = "janela_plotagem_v44.json"
 
 TIMEOUT_OK_GRBL = 5.0
 TIMEOUT_IDLE_GRBL = 10.0
@@ -154,6 +142,10 @@ MARGEM_TIMEOUT_MOV_S = 5.0
 PAUSA_ANTES_Z_S = 0.01
 TEMPO_ON_Z_S = 0.01
 TEMPO_OFF_Z_S = 0.01
+# Espera DEPOIS que o Z termina e ANTES de o XY sair para o proximo ponto.
+# Da tempo do pino/cabecote subir e se soltar, evitando enroscar entre pinos.
+# 0 desativa. Valor em segundos (ex.: 2.0 ou 3.0).
+ESPERA_APOS_Z_S = 2.0
 
 # Quantidade padrão de pulsos (configurável via terminal e interface, conforme foto)
 NUM_PULSOS_Z = 7
@@ -245,15 +237,15 @@ ESTADO_ESTUDIO = {
     "pontos": [],
     "linhas_gcode": [],
     "resumo": {
-        "modo_operacao": "Domo Gaussiano 3D",
-        "pontos_ativos": 2453,
+        "modo_operacao": "Aguardando imagem",
+        "pontos_ativos": 0,
         "total_grade": 10000,
-        "reducao_pinos_pct": 75.5,
-        "linhas_gcode_total": 7366,
-        "tempo_inferencia_ms": 9.0,
-        "tempo_geracao_gcode_ms": 14.2,
-        "tempo_total_estimado_s": 540.0,
-        "distancia_total_mm": 12450.0,
+        "reducao_pinos_pct": 0.0,
+        "linhas_gcode_total": 0,
+        "tempo_inferencia_ms": 0.0,
+        "tempo_geracao_gcode_ms": 0.0,
+        "tempo_total_estimado_s": 0.0,
+        "distancia_total_mm": 0.0,
         "arquivo_gcode": "trajetoria_smart_matrix.gcode",
     },
     "progresso_idx": 0,
@@ -266,161 +258,43 @@ ESTADO_ESTUDIO = {
 
 
 def salvar_calibracao_matriz():
-    dados = {
-        "usar_calibracao_4_pontos": USAR_CALIBRACAO_4_PONTOS,
-        "ponto_a": PONTO_A,
-        "ponto_b": PONTO_B,
-        "ponto_c": PONTO_C,
-        "ponto_d": PONTO_D,
-        "borda_y_oposta_calibrada": BORDA_Y_OPOSTA_CALIBRADA,
-        "cantos_x_corrigidos_fisicamente": CANTOS_X_CORRIGIDOS_FISICAMENTE,
-        "canto_home_xy": CANTO_HOME_XY,
-        "origem_x_na_direita": ORIGEM_X_NA_DIREITA,
-        "inverter_jog_x": INVERTER_JOG_X,
-        "inverter_jog_y": INVERTER_JOG_Y,
-        "sinal_eixo_x": SINAL_EIXO_X,
-        "sinal_eixo_y": SINAL_EIXO_Y,
-        "modelo": MODELO_CALIBRACAO,
-    }
-    try:
-        with open(ARQUIVO_CALIBRACAO_MATRIZ, "w", encoding="utf-8") as f:
-            json.dump(dados, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
+    return False  # V44 nao utiliza arquivos de quatro cantos.
 
 
 def carregar_calibracao_matriz():
-    """Carrega configuracao legada apenas se os quatro cantos cobrem 100x100 a 3 mm.
-
-    Uma calibracao antiga de 24x21/247.5 mm NUNCA substitui silenciosamente os
-    pontos de 297 mm. Nao salva nem migra sem intervencao do operador.
-    """
-    global USAR_CALIBRACAO_4_PONTOS, PONTO_A, PONTO_B, PONTO_C, PONTO_D
-    global ORIGEM_X_NA_DIREITA, INVERTER_JOG_X, INVERTER_JOG_Y, SINAL_EIXO_X, SINAL_EIXO_Y
-    global BORDA_Y_OPOSTA_CALIBRADA, CANTOS_X_CORRIGIDOS_FISICAMENTE, CANTO_HOME_XY
-    if not os.path.isfile(ARQUIVO_CALIBRACAO_MATRIZ):
-        return False
-    try:
-        with open(ARQUIVO_CALIBRACAO_MATRIZ, "r", encoding="utf-8") as arquivo:
-            dados = json.load(arquivo)
-        nomes = ("ponto_a", "ponto_b", "ponto_c", "ponto_d")
-        pontos = [[float(v) for v in dados[nome]] for nome in nomes]
-        ok, motivo = validar_calibracao_cantos(pontos)
-        if not ok:
-            registrar_log(f"Calibracao salva IGNORADA: {motivo} Refaça medicao dos 4 cantos.", "erro")
-            return False
-        if dados.get("modelo") != MODELO_CALIBRACAO:
-            # Modelo antigo (Y negativo ou A a esquerda). Na bancada com $3=3,
-            # Y+ vai de A para D e A fica embaixo a direita.
-            registrar_log(
-                "Calibracao salva IGNORADA: arquivo de versao anterior "
-                f"({dados.get('modelo')}). Usando A=(0,0) embaixo a direita, "
-                "B=(297,0), C=(297,297), D=(0,297). Execute o Home automatico.",
-                "aviso"
-            )
-            return False
-        origem_direita = bool(dados.get("origem_x_na_direita", ORIGEM_X_NA_DIREITA))
-        sx = -1.0 if float(dados.get("sinal_eixo_x", SINAL_EIXO_X)) < 0 else 1.0
-        sy = -1.0 if float(dados.get("sinal_eixo_y", SINAL_EIXO_Y)) < 0 else 1.0
-        PONTO_A, PONTO_B, PONTO_C, PONTO_D = pontos
-        BORDA_Y_OPOSTA_CALIBRADA = dados.get("borda_y_oposta_calibrada") is True
-        CANTOS_X_CORRIGIDOS_FISICAMENTE = dados.get("cantos_x_corrigidos_fisicamente") is True
-        CANTO_HOME_XY = "B" if dados.get("canto_home_xy") == "B" else "A"
-        USAR_CALIBRACAO_4_PONTOS = True
-        ORIGEM_X_NA_DIREITA = origem_direita
-        INVERTER_JOG_X = bool(dados.get("inverter_jog_x", INVERTER_JOG_X))
-        INVERTER_JOG_Y = bool(dados.get("inverter_jog_y", INVERTER_JOG_Y))
-        SINAL_EIXO_X, SINAL_EIXO_Y = sx, sy
-        return True
-    except (ValueError, TypeError, KeyError, OSError, json.JSONDecodeError) as exc:
-        registrar_log(f"Calibracao salva invalida e ignorada: {exc}", "erro")
-        return False
+    return False
 
 
 def validar_calibracao_cantos(pontos=None, tolerancia_extensao_mm=12.0):
-    """Exige quatro cantos medidos compativeis com a malha 100x100 de ~3 mm."""
-    pontos = (PONTO_A, PONTO_B, PONTO_C, PONTO_D) if pontos is None else pontos
-    try:
-        pts = [(float(p[0]), float(p[1])) for p in pontos]
-        if len(pts) != 4 or any(not all(math.isfinite(v) for v in p) for p in pts):
-            return False, "Quatro cantos finitos A/B/C/D sao obrigatorios."
-    except (ValueError, TypeError, IndexError):
-        return False, "Coordenadas XY invalidas nos quatro cantos."
-    a, b, c, d = pts
-    edges = [(b[0]-a[0], b[1]-a[1]), (c[0]-b[0], c[1]-b[1]),
-             (d[0]-c[0], d[1]-c[1]), (a[0]-d[0], a[1]-d[1])]
-    distancias = [math.hypot(*e) for e in edges]
-    for i, dist in enumerate(distancias):
-        if abs(dist - EXTENSAO_UTIL_MALHA_MM) > tolerancia_extensao_mm:
-            return False, (
-                f"Calibracao antiga/incompativel: aresta {i+1} tem {dist:.2f} mm; "
-                f"esperado aproximadamente {EXTENSAO_UTIL_MALHA_MM:.1f} mm "
-                "para 100 pinos espacados 3 mm."
-            )
-    cruzamentos = [edges[i][0]*edges[(i+1)%4][1] -
-                   edges[i][1]*edges[(i+1)%4][0] for i in range(4)]
-    if any(abs(c) < 1.0 for c in cruzamentos) or not (
-        all(c > 0 for c in cruzamentos) or all(c < 0 for c in cruzamentos)
-    ):
-        return False, "Cantos degenerados, cruzados ou com orientacao inconsistente."
-    return True, ""
+    return (False, "Calibracao ABCD desativada no V44.") if pontos is not None else validar_janela_calibrada()
 
 
 def _interpolar_cantos(u, v, pontos=None):
-    """Coordenadas no G54: topo D->C; base A->B; passo real pelos cantos."""
-    a, b, c, d = (PONTO_A, PONTO_B, PONTO_C, PONTO_D) if pontos is None else pontos
-    return (
-        (1-u)*(1-v)*d[0] + u*(1-v)*c[0] + (1-u)*v*a[0] + u*v*b[0],
-        (1-u)*(1-v)*d[1] + u*(1-v)*c[1] + (1-u)*v*a[1] + u*v*b[1],
-    )
+    # Alias legado para a grade cartesiana; nao interpola cantos.
+    return indice_para_mm_fisico(u*99, v*99)
 
 
 def _inverter_cantos(x_mm, y_mm):
-    """Inversa numerica da mesma bilinear, inclusive para leve desalinhamento."""
-    if not math.isfinite(float(x_mm)) or not math.isfinite(float(y_mm)):
-        raise ValueError("Coordenadas fisicas nao finitas.")
-    a, b, c, d = [(float(p[0]), float(p[1])) for p in (PONTO_A, PONTO_B, PONTO_C, PONTO_D)]
-    ex = (c[0]-d[0], c[1]-d[1])
-    ey = (a[0]-d[0], a[1]-d[1])
-    cruz = (d[0]-c[0]-a[0]+b[0], d[1]-c[1]-a[1]+b[1])
-    det = ex[0]*ey[1]-ex[1]*ey[0]
-    if abs(det) < 1e-9:
-        raise ValueError("Calibracao degenerada: eixo XY nao invertivel.")
-    tx, ty = float(x_mm)-d[0], float(y_mm)-d[1]
-    u = (tx*ey[1]-ty*ey[0])/det
-    v = (ex[0]*ty-ex[1]*tx)/det
-    for _ in range(15):
-        rx = d[0]+ex[0]*u+ey[0]*v+cruz[0]*u*v-float(x_mm)
-        ry = d[1]+ex[1]*u+ey[1]*v+cruz[1]*u*v-float(y_mm)
-        ju = (ex[0]+cruz[0]*v, ex[1]+cruz[1]*v)
-        jv = (ey[0]+cruz[0]*u, ey[1]+cruz[1]*u)
-        determinant = ju[0]*jv[1]-ju[1]*jv[0]
-        if abs(determinant) < 1e-9:
-            raise ValueError("Calibracao bilinear nao invertivel.")
-        du = (rx*jv[1]-ry*jv[0])/determinant
-        dv = (ju[0]*ry-ju[1]*rx)/determinant
-        u -= du
-        v -= dv
-        if max(abs(du), abs(dv)) < 1e-12:
-            break
-    px, py = _interpolar_cantos(u, v)
-    if math.hypot(px-float(x_mm),py-float(y_mm)) > 0.001:
-        raise ValueError("Coordenada fisica incompativel com bilinear.")
-    return u, v
+    x0, y0 = origem_grade_cartesiana()
+    x, y = float(x_mm), float(y_mm)
+    if not all(math.isfinite(v) for v in (x,y)):
+        raise ValueError("XY nao finito")
+    return ((x-x0)/297.0, (y0-y)/297.0)
 
 
 def indice_para_mm_fisico(x_idx, y_idx):
-    """Um indice logico [0..99] vira sempre um centro fisico da malha."""
-    x_idx, y_idx = float(x_idx), float(y_idx)
-    if not (math.isfinite(x_idx) and math.isfinite(y_idx) and
-            0 <= x_idx <= TAMANHO_MATRIZ[1]-1 and
-            0 <= y_idx <= TAMANHO_MATRIZ[0]-1):
-        raise ValueError("Indice fora da matriz 100x100 (0..99).")
-    u = x_idx/(TAMANHO_MATRIZ[1]-1)
-    v = y_idx/(TAMANHO_MATRIZ[0]-1)
-    if ORIGEM_X_NA_DIREITA:
-        u = 1.0-u
-    return tuple(float(z) for z in _interpolar_cantos(u,v))
+    x, y = float(x_idx), float(y_idx)
+    if not (math.isfinite(x) and math.isfinite(y) and 0 <= x <= 99 and 0 <= y <= 99):
+        raise ValueError("Indice fora da matriz 100x100.")
+    x0, y0 = origem_grade_cartesiana()
+    return x0 + PASSO_NOMINAL_MALHA_MM*x, y0 - PASSO_NOMINAL_MALHA_MM*y
+
+
+def origem_grade_cartesiana():
+    # Ancoragem em um pino medido, com passo fixo e sem escala/interpolacao.
+    p = PASSO_NOMINAL_MALHA_MM
+    return (PINO_REF_X + math.ceil((-297.0-PINO_REF_X)/p)*p,
+            PINO_REF_Y + math.floor((297.0-PINO_REF_Y)/p)*p)
 
 
 def mm_fisico_para_indice(x_grbl, y_grbl):
@@ -433,13 +307,67 @@ def mm_fisico_para_indice(x_grbl, y_grbl):
 
 
 def ponto_na_janela_plotagem(x_mm, y_mm, tolerancia_mm=1e-6):
-    """Janela e uma mascara; nao muda nunca as coordenadas dos 100x100 centros."""
-    if not USAR_JANELA_PLOTAGEM:
-        return True
-    return (min(PLOT_X_MIN,PLOT_X_MAX)-tolerancia_mm <= x_mm <=
-            max(PLOT_X_MIN,PLOT_X_MAX)+tolerancia_mm and
-            min(PLOT_Y_MIN,PLOT_Y_MAX)-tolerancia_mm <= y_mm <=
-            max(PLOT_Y_MIN,PLOT_Y_MAX)+tolerancia_mm)
+    return (math.isfinite(x_mm) and math.isfinite(y_mm) and
+            PLOT_X_MIN-tolerancia_mm <= x_mm <= PLOT_X_MAX+tolerancia_mm and
+            PLOT_Y_MIN-tolerancia_mm <= y_mm <= PLOT_Y_MAX+tolerancia_mm)
+
+
+def obter_indices_janela_plotagem():
+    """Centros com margem interna para a incerteza de chegada XY.
+
+    Retangulo cartesiano: testar cada eixo separadamente, sem 10.000 conversoes.
+    A janela e o limite fisico; a margem nao desloca nem reescala os pinos.
+    """
+    x0, y0 = origem_grade_cartesiana()
+    p = PASSO_NOMINAL_MALHA_MM
+    m = MARGEM_PLOTAGEM_MM
+    cols = [c for c in range(TAMANHO_MATRIZ[1])
+            if PLOT_X_MIN + m - 1e-9 <= x0+p*c <= PLOT_X_MAX-m+1e-9]
+    rows = [r for r in range(TAMANHO_MATRIZ[0])
+            if PLOT_Y_MIN + m - 1e-9 <= y0-p*r <= PLOT_Y_MAX-m+1e-9]
+    if not cols or not rows:
+        return None
+    return cols[0], cols[-1], rows[0], rows[-1], len(cols)*len(rows)
+
+def aplicar_janela_na_matriz(matriz_bruta):
+    arr = np.asarray(matriz_bruta, dtype=np.uint8)
+    lim = obter_indices_janela_plotagem()
+    saida = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
+    if lim is None:
+        return saida
+    c0,c1,r0,r1,_ = lim
+    w,h = c1-c0+1,r1-r0+1
+    if MODO_JANELA_PLOTAGEM == "recortar":
+        saida[r0:r1+1,c0:c1+1] = arr[r0:r1+1,c0:c1+1]
+        return saida
+    # Imagem bruta tem canvas quadrado. Preservar proporcao e centralizar.
+    escala = min(w/arr.shape[1], h/arr.shape[0])
+    nw,nh = max(1,round(arr.shape[1]*escala)),max(1,round(arr.shape[0]*escala))
+    redim = np.asarray(Image.fromarray(arr).resize((nw,nh),Image.Resampling.NEAREST),dtype=np.uint8)
+    c,r = c0+(w-nw)//2,r0+(h-nh)//2
+    saida[r:r+nh,c:c+nw] = redim
+    return saida
+
+
+def salvar_janela_plotagem():
+    dados = {
+        "usar_janela_plotagem": bool(USAR_JANELA_PLOTAGEM),
+        "modo_janela_plotagem": MODO_JANELA_PLOTAGEM,
+        "plot_x_min": float(PLOT_X_MIN),
+        "plot_x_max": float(PLOT_X_MAX),
+        "plot_y_min": float(PLOT_Y_MIN),
+        "plot_y_max": float(PLOT_Y_MAX),
+    }
+    try:
+        with open(ARQUIVO_JANELA_PLOTAGEM, "w", encoding="utf-8") as f:
+            json.dump(dados, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def carregar_janela_plotagem():
+    # Sempre inicia na area explicitamente autorizada; nao herda janela antiga.
+    return False
 
 
 def desvio_centro_malha_mm(x_mm, y_mm):
@@ -456,8 +384,15 @@ def obter_estado_coordenadas():
     x_meio, y_meio = indice_para_mm_fisico(49.5, 49.5)
     curso_x = abs(0.5 * (PONTO_B[0] + PONTO_C[0]) - 0.5 * (PONTO_A[0] + PONTO_D[0]))
     curso_y = abs(0.5 * (PONTO_D[1] + PONTO_C[1]) - 0.5 * (PONTO_A[1] + PONTO_B[1]))
+    ind_j = obter_indices_janela_plotagem()
     return {
-        "usar_calibracao_4_pontos": USAR_CALIBRACAO_4_PONTOS,
+        "grade_top_left": list(indice_para_mm_fisico(0,0)),
+        "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
+        "pino_ref": [PINO_REF_X,PINO_REF_Y],
+        "pino_ref_confirmado": PINO_REF_CONFIRMADO,
+        "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
+        "tolerancia_xy_mm": TOL_POSICAO_XY_MM,
+        "usar_calibracao_4_pontos": False,
         "ponto_a": [round(float(PONTO_A[0]), 3), round(float(PONTO_A[1]), 3)],
         "ponto_b": [round(float(PONTO_B[0]), 3), round(float(PONTO_B[1]), 3)],
         "ponto_c": [round(float(PONTO_C[0]), 3), round(float(PONTO_C[1]), 3)],
@@ -486,10 +421,12 @@ def obter_estado_coordenadas():
         "curso_nominal_mm": CURSO_NOMINAL_DESLOCAMENTO_MM,
         "modelo": MODELO_CALIBRACAO,
         "usar_janela_plotagem": USAR_JANELA_PLOTAGEM,
+        "modo_janela_plotagem": MODO_JANELA_PLOTAGEM,
         "plot_x_min": PLOT_X_MIN,
         "plot_x_max": PLOT_X_MAX,
         "plot_y_min": PLOT_Y_MIN,
         "plot_y_max": PLOT_Y_MAX,
+        "janela_indices": list(ind_j) if ind_j else None,
         "avisos": validar_cantos(),
     }
 
@@ -776,7 +713,7 @@ def habilitar_z_fisico():
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
         if abortar_job_evento.is_set() or _job_abortar:
             return False, "Operacao abortada: Z fisico nao habilitado."
-        status = grbl.ler_status_grbl(timeout=0.7)
+        status = ler_status_com_retentativa(grbl)
         if not status.startswith("<Idle"):
             return False, f"GRBL precisa estar Idle para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
@@ -786,12 +723,21 @@ def habilitar_z_fisico():
             MODO_Z_FISICO_HABILITADO = False
             _desligar_e_liberar_reles_z()
             return False, "Nao foi possivel inicializar fisicamente os reles Z."
-        return True, "Modo fisico completo habilitado; Z1..Z8 podem ser acionados com intertravamentos."
+        return True, "Z armado em repouso; ciclo pode iniciar fora da area. Pulsos somente em pinos validados."
 
-
-def validar_conexao_fisica_z():
+def ler_status_com_retentativa(grbl, tentativas=3, timeout=0.7):
+    status = ""
+    for i in range(tentativas):
+        status = grbl.ler_status_grbl(timeout=timeout)
+        if status:
+            break
+        registrar_log(f"Sem resposta ao '?' (tentativa {i + 1}/{tentativas})", "aviso")
+        time.sleep(0.05)
+    return status
+    
+def validar_conexao_fisica_z(alvo_xy=None):
     modo = obter_modo_z_efetivo()
-    if modo == "simulacao":
+    if modo == "simulacao" and alvo_xy is None:
         return True, ""
     if modo == "inconsistente":
         return False, "Modo simulado e GRBL fisico inconsistentes; relés Z bloqueados."
@@ -802,11 +748,20 @@ def validar_conexao_fisica_z():
     grbl = globals()["_grbl_global"]
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
-    status = grbl.ler_status_grbl(timeout=0.7)
+    status = ler_status_com_retentativa(grbl)
     if not status.startswith("<Idle"):
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
+    if modo != "simulacao" and not PINO_REF_CONFIRMADO:
+        return False, "Confirme o centro de um pino na area Z primeiro."
+    if not (RE_WPOS.search(status) or RE_MPOS.search(status)):
+        return False, "Z bloqueado: status sem coordenadas."
+    x,y = grbl.wpos[:2]
+    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
+        return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
+    if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
+        return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
     if abortar_job_evento.is_set() or _job_abortar:
         return False, "Z bloqueado: operacao abortada."
     return True, ""
@@ -819,7 +774,7 @@ def aguardar_liberacao_z():
     return sistema_ativo.is_set() and not _job_abortar and not abortar_job_evento.is_set()
 
 
-def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None):
+def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None):
     info = {"pulsos": 0, "tempo_ms": 0, "pino_gpio": None, "erro": ""}
     try:
         sensor = int(nivel_z)
@@ -838,7 +793,7 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
 
     t_inicio = time.perf_counter()
     with trava_gpio_z:
-        permitido, motivo = validar_conexao_fisica_z()
+        permitido, motivo = validar_conexao_fisica_z(alvo_xy)
         if not permitido:
             info["erro"] = motivo
             return False, info
@@ -853,23 +808,24 @@ def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_ov
         ESTADO_ESTUDIO["z_atual"] = sensor
         try:
             return _acionar_pulsos_z_protegidos(
-                sensor, num_batidas, t_on, t_off, info, t_inicio, modo
+                sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy
             )
         finally:
             ESTADO_ESTUDIO["z_atual"] = 0
 
 
-def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inicio, modo):
+def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy=None):
     """Somente modo COMPLETO possui ramo que chama OutputDevice.on()."""
     pulsos_realizados = 0
     if modo == "simulacao":
         for i in range(num_batidas):
             if not aguardar_liberacao_z():
                 break
-            time.sleep(t_on)
+            if abortar_job_evento.wait(t_on):
+                break
             pulsos_realizados += 1
-            if i < num_batidas - 1:
-                time.sleep(t_off)
+            if i < num_batidas - 1 and abortar_job_evento.wait(t_off):
+                break
     elif modo == "completo":
         rele = reles_z[sensor - 1]
         try:
@@ -877,10 +833,23 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if not aguardar_liberacao_z():
                     break
                 # Reavaliar autorizacao imediatamente ANTES de cada pulso fisico.
-                pronto, motivo = validar_conexao_fisica_z()
+                pronto, motivo = validar_conexao_fisica_z(alvo_xy)
                 if not pronto:
                     info["erro"] = motivo
                     break
+                if abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set():
+                    break
+                if _job_pausado:
+                    # Nao perder pulsos: aguardar retomada e obter status novo.
+                    while _job_pausado:
+                        if not aguardar_liberacao_z():
+                            break
+                    if not aguardar_liberacao_z():
+                        break
+                    pronto, motivo = validar_conexao_fisica_z(alvo_xy)
+                    if not pronto or _job_pausado or abortar_job_evento.is_set() or _job_abortar:
+                        info["erro"] = motivo or "Z interrompido antes do pulso."
+                        break
                 rele.on()
                 try:
                     # Event.wait acorda imediatamente ao clicar Abortar, ao
@@ -1072,41 +1041,34 @@ def avaliar_status_para_mover(status):
 
 
 def fora_dos_limites(x_mm, y_mm):
-    """Area segura de trabalho limitada pelos cantos medidos de 297 mm.
-
-    A escala nominal de movimentacao 0..299 NAO acrescenta pontos fisicos nem
-    libera deslocamentos fora da area medida sem verificacao mecanica.
-    """
-    try:
-        u, v = _inverter_cantos(x_mm, y_mm)
-    except (ValueError, TypeError, ZeroDivisionError):
-        return True
-    margem = 0.0002  # ~0.06 mm para arredondamentos G-code de tres casas
-    return not (-margem <= u <= 1.0+margem and -margem <= v <= 1.0+margem)
+    return not (math.isfinite(x_mm) and math.isfinite(y_mm) and
+                XY_X_MIN-0.000001 <= x_mm <= XY_X_MAX+0.000001 and
+                XY_Y_MIN-0.000001 <= y_mm <= XY_Y_MAX+0.000001)
 
 
 def validar_cantos(tol_mm=3.0):
+    return [] if PINO_REF_CONFIRMADO else ["Grade provisoria: o ciclo pode iniciar no Home; confirme o alinhamento no primeiro ponto antes de pulsar Z."]
+
+
+# Recuo maximo apos tocar uma chave (a chave Y da bancada precisa de ~15 mm
+# para soltar; 20 mm deixa folga sem permitir afastamentos absurdos).
+RECUO_MAX_HOME_MM = 20.0
+# C/D ficam esta distancia ANTES do contato da chave 2 quando ela aciona
+# antes do Y nominal, para que o perimetro nao volte a pressiona-la.
+MARGEM_Y2_CONTATO_MM = 4.0
+
+
+class ErroGeometriaY2(RuntimeError):
+    """Chave 2 achada e liberada, mas a geometria nao comporta 297 mm.
+
+    A posicao continua confiavel (recuo confirmado pelo GRBL), entao o Home
+    nao e invalidado; apenas os cantos C/D nao sao gravados.
     """
-    Confere se os 4 cantos medidos formam um retangulo coerente.
-    Bordas opostas devem ter coordenadas parecidas: A/C (mesma coluna) com Y igual,
-    B/D com Y igual, A/B (mesma linha) com X igual, C/D com X igual.
-    Retorna lista de avisos (vazia = coerente).
-    """
-    avisos = []
-    ok, motivo = validar_calibracao_cantos()
-    if not ok:
-        avisos.append(motivo)
-    checks = [
-        ("Y de A e B (borda inferior)", PONTO_A[1], PONTO_B[1]),
-        ("Y de D e C (borda superior)", PONTO_D[1], PONTO_C[1]),
-        ("X de A e D (lateral A/D)", PONTO_A[0], PONTO_D[0]),
-        ("X de B e C (lateral B/C)", PONTO_B[0], PONTO_C[0]),
-    ]
-    for nome, v1, v2 in checks:
-        dif = abs(v1 - v2)
-        if dif > tol_mm:
-            avisos.append(f"{nome} diferem {dif:.1f} mm (>{tol_mm:.0f} mm): confira a medicao ou se a maquina esta fora de esquadro.")
-    return avisos
+
+    def __init__(self, mensagem, y_contato, y_alcancavel):
+        super().__init__(mensagem)
+        self.y_contato = float(y_contato)
+        self.y_alcancavel = float(y_alcancavel)
 
 
 class PortaSimulada:
@@ -1220,7 +1182,7 @@ class PortaSimulada:
                  else self.mpos[1] >= self.home_simulado_y_oposto)
             )
             pn_simulado = (
-                ("X" if self.mpos[0] <= self.home_simulado_x else "") +
+                ("X" if (self.mpos[0] <= self.home_simulado_x if getattr(self,"home_simulado_x_sentido",-1)<0 else self.mpos[0] >= self.home_simulado_x) else "") +
                 ("Y" if (y_chave_ativa or y_oposto_ativo) else "")
             )
             campo_pn = f"|Pn:{pn_simulado}" if pn_simulado else ""
@@ -1471,7 +1433,8 @@ class ControladorGRBL:
         self.lock = threading.Lock()
         self.estado = "IDLE"
         self.mpos = [0.0, 0.0, 0.0]
-        self.wpos = [0.0, 0.0, 0.0]
+        self.wpos = [0.0, 0.0, 0.0]  # coordenadas logicas Smart Matrix
+        self.wpos_grbl = [0.0, 0.0, 0.0]  # coordenadas nativas G54
         self.wco = [0.0, 0.0, 0.0]
         self.wcs_ativo = "G54"
         self.feed_override = 100
@@ -1505,7 +1468,9 @@ class ControladorGRBL:
         return portas
 
     def conectar(self, porta=None, baud=None):
-        global SIMULADO
+        global SIMULADO, PINO_REF_CONFIRMADO
+        PINO_REF_CONFIRMADO=False
+        self._assinatura_home_v44=None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")
@@ -1620,6 +1585,10 @@ class ControladorGRBL:
             limite = time.perf_counter() + timeout
             while sistema_ativo.is_set() and time.perf_counter() < limite:
                 linha = self._ler_linha_nolock(limite)
+                if linha.startswith("Grbl "):
+                    self.invalidar_home_xy("GRBL reiniciou durante consulta de status")
+                    self.estado = "RESET"
+                    return "<Alarm:Reset>"
                 if linha.startswith("<"):
                     self._parse_status(linha)
                     return linha
@@ -1632,6 +1601,8 @@ class ControladorGRBL:
                     return linha
         except Exception as e:
             if "readiness to read" in str(e) or "Input/output error" in str(e) or "Errno 5" in str(e):
+                self.invalidar_home_xy(f"Falha de comunicacao USB: {e}")
+                self.estado = "DESCONECTADO"
                 try:
                     self.ser.close()
                 except Exception:
@@ -1654,14 +1625,20 @@ class ControladorGRBL:
             self.wco = [float(m_wco.group(1)), float(m_wco.group(2)), float(m_wco.group(3))]
         m_mpos = RE_MPOS.search(linha)
         m_wpos = RE_WPOS.search(linha)
+        # MPos/WCO sao sempre nativos, inclusive durante o Home.
         if m_mpos:
-            self.mpos = [float(m_mpos.group(1)), float(m_mpos.group(2)), float(m_mpos.group(3))]
-            if not m_wpos:
-                self.wpos = [self.mpos[i] - self.wco[i] for i in range(3)]
+            self.mpos = [float(m_mpos.group(i)) for i in (1, 2, 3)]
         if m_wpos:
-            self.wpos = [float(m_wpos.group(1)), float(m_wpos.group(2)), float(m_wpos.group(3))]
-            if not m_mpos:
-                self.mpos = [self.wpos[i] + self.wco[i] for i in range(3)]
+            self.wpos_grbl = [float(m_wpos.group(i)) for i in (1, 2, 3)]
+            if m_mpos:
+                self.wco = [self.mpos[i] - self.wpos_grbl[i] for i in range(3)]
+            else:
+                self.mpos = [self.wpos_grbl[i] + self.wco[i] for i in range(3)]
+        elif m_mpos:
+            self.wpos_grbl = [self.mpos[i] - self.wco[i] for i in range(3)]
+        if m_mpos or m_wpos:
+            lx, ly = xy_logico_grbl(*self.wpos_grbl[:2])
+            self.wpos = [lx, ly, self.wpos_grbl[2]]
         m_fs = RE_FS_GRBL.search(linha)
         if m_fs:
             self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
@@ -1676,7 +1653,7 @@ class ControladorGRBL:
         if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
             registrar_log("Conexao GRBL ausente ou estados fisico/simulado inconsistentes.", "erro")
             return ""
-        status = self.ler_status_grbl()
+        status = ler_status_com_retentativa(self)
         pronto, motivo = avaliar_status_para_mover(status)
         if not pronto:
             registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
@@ -1686,7 +1663,7 @@ class ControladorGRBL:
             if not ok:
                 registrar_log(f"GRBL recusou {comando}: {msg}", "erro")
                 return ""
-        status = self.ler_status_grbl()
+        status = ler_status_com_retentativa(self)
         return status if avaliar_status_para_mover(status)[0] else ""
 
     def enviar_byte_tempo_real(self, byte_cmd, descricao=""):
@@ -1798,6 +1775,9 @@ class ControladorGRBL:
                     linha = self._ler_linha_nolock(limite)
                     if not linha:
                         continue
+                    if linha.startswith("Grbl "):
+                        self.invalidar_home_xy("GRBL reiniciou durante comando")
+                        return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
                         self._parse_status(linha)
                         continue
@@ -1852,32 +1832,17 @@ class ControladorGRBL:
         return ok, resp
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, dz=0.0, feed=None):
-        """
-        Executa Jog incremental no padrão oficial do UGS / GRBL 1.1 ($J=G91 G21 X... Y... Z... F...),
-        respeitando INVERTER_JOG_X / INVERTER_JOG_Y caso o operador queira inverter o sentido das setas.
-        """
-        if abs(dz) > 1e-6:
-            return False, "Eixo Z nao e cartesiano: use Z1..Z8 pelo GPIO."
-        if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
-            return False, "Conexao GRBL ausente ou inconsistente para jog."
-        estado = self.ler_status_grbl()
-        if not estado.startswith("<Idle"):
-            return False, f"Jog bloqueado; estado GRBL: {estado}"
-        vel = JOG_FEED_RATE if feed is None else float(feed)
-        dx_real = -dx if INVERTER_JOG_X else dx
-        dy_real = -dy if INVERTER_JOG_Y else dy
-        partes = ["$J=G91 G21"]
-        if abs(dx_real) > 1e-6:
-            partes.append(f"X{dx_real:.3f}")
-        if abs(dy_real) > 1e-6:
-            partes.append(f"Y{dy_real:.3f}")
-        if len(partes) == 1:
-            return True, "Sem deslocamento"
-        partes.append(f"F{vel:g}")
-        cmd_jog = " ".join(partes)
-        ok, resp = self.enviar_comando(cmd_jog, timeout=5.0, logar=True)
-        self.atualizar_status()
-        return ok, resp
+        if dz or not all(math.isfinite(v) for v in (dx,dy)):
+            return False,"Jog somente XY."
+        if not self.home_xy_referenciado:
+            return False,"Execute Home antes do jog."
+        status=ler_status_com_retentativa(self)
+        if not avaliar_status_para_mover(status)[0]: return False,"GRBL nao pronto."
+        bloquear_z_fisico("Jog manual XY")
+        x=self.wpos[0]+dx
+        y=self.wpos[1]+dy
+        ok,st,det=self.mover_xy_e_aguardar(x,y,feed=feed)
+        return ok,det or st
 
     def aguardar_grbl_idle(self, timeout=None):
         timeout = TIMEOUT_IDLE_GRBL if timeout is None else timeout
@@ -1901,84 +1866,75 @@ class ControladorGRBL:
             time.sleep(INTERVALO_POLL_IDLE_S)
         return False, "interrompido"
 
-    def mover_xy_e_aguardar(self, x_mm, y_mm, timeout=None, feed=None):
-        if not self.modo_simulacao and not self.home_xy_referenciado:
-            return False, "sem referencia XY", "Execute Home XY por chaves antes de movimentos absolutos."
-        if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
-            return False, "Desconectado", "Conexao GRBL fisica/simulada ausente ou inconsistente"
-        if fora_dos_limites(x_mm, y_mm):
-            return (
-                False, "alvo fora dos limites",
-                f"Alvo X={x_mm:.3f} Y={y_mm:.3f} fora dos quatro cantos calibrados. Movimento nao enviado.",
-            )
-        status_antes = self.ler_status_grbl(timeout=0.7)
-        pronto, motivo = avaliar_status_para_mover(status_antes)
-        if not pronto:
-            return False, "GRBL nao pronto", motivo
-        vel = FEED_RATE if feed is None else feed
+    def validar_sentido_home_plotagem(self):
+        # O recuo se afasta da chave: busca nativa negativa nos dois eixos
+        # para uma area nativa X+/Y+. Nao alterar a rotina de busca.
+        assinatura = getattr(self, "_assinatura_home_v44", None)
+        if assinatura is None or tuple(assinatura[:2]) != (-1, -1):
+            return False, "Sentido Home incompativel com a area: X logico negativo = X GRBL positivo; Y positivo. Confira os sentidos nativos e a bancada antes de mover."
+        return True, ""
+
+    def mover_xy_e_aguardar(self,x_mm,y_mm,timeout=None,feed=None):
+        if not self.home_xy_referenciado:
+            return False,"sem referencia XY","Execute Home pelas chaves."
+        sentido_ok, motivo_sentido = self.validar_sentido_home_plotagem()
+        if not sentido_ok:
+            return False,"sentido Home incompativel",motivo_sentido
+        if not self.ser or self.conexao_real==self.modo_simulacao or (SIMULADO and self.conexao_real):
+            return False,"Desconectado","Conexao GRBL inconsistente."
+        if abortar_job_evento.is_set() or _job_abortar:
+            return False,"abortado","Movimento bloqueado pelo abortamento."
+        x_mm,y_mm=float(x_mm),float(y_mm)
+        vel=float(FEED_RATE if feed is None else feed)
+        if fora_dos_limites(x_mm,y_mm) or not math.isfinite(vel) or vel<=0:
+            return False,"alvo/feed invalido",f"Alvo X{x_mm:.3f} Y{y_mm:.3f} fora do envelope ou feed invalido."
+        status=ler_status_com_retentativa(self)
+        pronto,motivo=avaliar_status_para_mover(status)
+        if not pronto or not (RE_WPOS.search(status) or RE_MPOS.search(status)):
+            return False,"GRBL nao pronto",motivo or "Sem coordenadas no status."
+        if fora_dos_limites(*self.wpos[:2]) and not (XY_X_MIN-.20<=self.wpos[0]<=XY_X_MAX+.20 and XY_Y_MIN-.20<=self.wpos[1]<=XY_Y_MAX+.20):
+            return False,"posicao atual fora dos limites","Refaca Home e confira as coordenadas antes de continuar."
+        dist=math.hypot(x_mm-self.wpos[0],y_mm-self.wpos[1])
         if timeout is None:
-            dist = math.hypot(x_mm - self.wpos[0], y_mm - self.wpos[1])
-            t_est = (dist / max(1.0, vel)) * 60.0
-            timeout = max(TIMEOUT_IDLE_GRBL, t_est * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
-
-        comando = f"G90 G1 X{x_mm:.3f} Y{y_mm:.3f} F{vel:g}"
-        respostas = 0
-        erro = ""
-        with self.lock:
-            try:
-                self.ser.write(f"{comando}\nG4 P0\n".encode())
-                limite = time.perf_counter() + timeout
-                while respostas < 2:
-                    if abortar_job_evento.is_set() or not sistema_ativo.is_set():
-                        return False, "interrompido", f"Interrompido durante: {comando}"
-                    if _job_pausado and _job_em_execucao:
-                        time.sleep(0.05)
-                        limite += 0.05
+            timeout=max(TIMEOUT_IDLE_GRBL,dist/vel*60*FATOR_TIMEOUT_MOV+MARGEM_TIMEOUT_MOV_S)
+        gx, gy = xy_logico_grbl(x_mm, y_mm)
+        comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:g}"
+        ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
+        if not ok:
+            self.parar_grbl()
+            return False,"movimento nao aceito",resp
+        limite=time.monotonic()+timeout
+        faltas=0
+        divergencias_idle=0
+        while sistema_ativo.is_set() and not abortar_job_evento.is_set():
+            if _job_pausado and _job_em_execucao:
+                time.sleep(.05);limite+=.05;continue
+            if time.monotonic()>limite:
+                self.parar_grbl();return False,"timeout",f"GRBL nao concluiu {comando}"
+            st=self.ler_status_grbl(timeout=.5)
+            if not st:
+                faltas+=1
+                if faltas>=3:
+                    self.parar_grbl();return False,"sem status",f"Sem 3 respostas durante movimento para X{x_mm:.3f} Y{y_mm:.3f}; parada solicitada, refaca Home."
+                registrar_log(f"Status XY ausente ({faltas}/3); aguardando sem reenviar movimento.", "aviso")
+                continue
+            faltas=0
+            if any(p in pinos_ativos(st) for p in "XY") or st.startswith(("<Alarm","ALARM","<Door","<Sleep","<Check")):
+                self.parar_grbl();return False,"movimento interrompido",st
+            if st.startswith("<Idle"):
+                erro_xy = math.hypot(self.wpos[0]-x_mm,self.wpos[1]-y_mm)
+                if not (RE_WPOS.search(st) or RE_MPOS.search(st)) or erro_xy>TOL_POSICAO_XY_MM:
+                    divergencias_idle += 1
+                    if divergencias_idle < 3:
+                        # Pode ser um relatorio antigo anterior ao movimento. Nao reenviar G1.
+                        time.sleep(INTERVALO_POLL_IDLE_S)
                         continue
-                    if time.perf_counter() > limite:
-                        if respostas == 0:
-                            return (
-                                False,
-                                "GRBL nao aceitou o movimento",
-                                f"TIMEOUT esperando 'ok' do GRBL para o comando: {comando}",
-                            )
-                        return (
-                            False,
-                            "GRBL nao ficou Idle",
-                            f"TIMEOUT ({timeout:.0f}s) esperando o fim do movimento: {comando}",
-                        )
-                    linha = self._ler_linha_nolock(limite)
-                    if not linha:
-                        continue
-                    if linha.startswith("<"):
-                        self._parse_status(linha)
-                        continue
-                    if linha == "ok":
-                        respostas += 1
-                    elif linha.startswith("error"):
-                        respostas += 1
-                        erro = erro or f"GRBL retornou '{explicar_erro_grbl(linha)}' para o comando: {comando}"
-                    elif linha.startswith("ALARM"):
-                        status_grbl = self._ler_status_nolock()
-                        return (
-                            False,
-                            f"GRBL em alarme ({linha})",
-                            f"GRBL em alarme: {explicar_alarme(linha)} | comando: {comando} | "
-                            f"status: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}",
-                        )
-            except Exception as e:
-                return False, "GRBL nao aceitou o movimento", f"Erro na comunicacao XY: {e}"
-
-        if erro:
-            return False, "GRBL nao aceitou o movimento", erro
-
-        if CONFIRMAR_IDLE:
-            ok_idle, st_idle = self.aguardar_grbl_idle(timeout)
-            if not ok_idle:
-                return False, st_idle, f"Falha ao confirmar Idle apos {comando}: {st_idle}"
-
-        self.wpos[0], self.wpos[1] = x_mm, y_mm
-        return True, "ok", ""
+                    detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({self.wpos[0]:.3f},{self.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
+                    self.parar_grbl();return False,"posicao divergente",detalhe
+                return True,"ok",""
+            divergencias_idle = 0
+            time.sleep(INTERVALO_POLL_IDLE_S)
+        return False,"interrompido","Movimento cancelado."
 
     def mover_xy_sincrono(self, x_mm, y_mm, feed=None, timeout=None):
         ok, status, detalhe = self.mover_xy_e_aguardar(x_mm, y_mm, timeout=timeout, feed=feed)
@@ -1993,10 +1949,10 @@ class ControladorGRBL:
         dist = math.hypot(alvo_x - pos_ref[0], alvo_y - pos_ref[1])
         timeout = max(TIMEOUT_IDLE_GRBL, dist / FEED_RATE * 60.0 * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
         t0 = time.perf_counter()
-        registrar_terminal("TX", f">>> Ir ao Ponto A (G90 G1 X{alvo_x:.3f} Y{alvo_y:.3f})", "cmd")
+        registrar_terminal("TX", f">>> Ir a origem (G90 G1 X{alvo_x:.3f} Y{alvo_y:.3f})", "cmd")
         ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y, timeout=timeout)
         if ok:
-            registrar_log(f"Cabecote no Ponto A ({alvo_x:.2f}, {alvo_y:.2f}) em {time.perf_counter() - t0:.2f}s.", "ok")
+            registrar_log(f"Cabecote na origem ({alvo_x:.2f}, {alvo_y:.2f}) em {time.perf_counter() - t0:.2f}s.", "ok")
             return True, ""
         registrar_log(detalhe, "erro")
         return False, status
@@ -2009,7 +1965,8 @@ class ControladorGRBL:
 
     def invalidar_home_xy(self, motivo="Referencia XY invalidada"):
         """Invalida referencia e permissão de Z sem adquirir lock GPIO sob lock serial."""
-        global MODO_Z_FISICO_HABILITADO
+        global MODO_Z_FISICO_HABILITADO, PINO_REF_CONFIRMADO
+        PINO_REF_CONFIRMADO = False
         self.home_xy_referenciado = False
         MODO_Z_FISICO_HABILITADO = False
         estado = getattr(self, "home_xy_estado", None)
@@ -2420,223 +2377,18 @@ class ControladorGRBL:
                 "info",
             )
 
-    def sondar_chave_y_oposta(self, curso=15.0, feed=120.0,
-                             recuo=4.0, passo=1.0, progresso=None,
-                             y_limite_busca=None, feed_aproximacao=200.0):
-        """Busca Y2 automaticamente desde A ou B, sem JOG manual.
-
-        Se ja estiver perto de C/D (modo legado), permite somente a busca
-        curta. Se estiver sobre A ou B, percorre Y pelo interior da malha em
-        busca monitorada por Pn:Y, com duas etapas. Nao usa G1 longo cego:
-        cada etapa enfileira jogs curtos; ao tocar a chave, cancela a fila
-        imediatamente e recua para o lado interno. Nenhuma origem G54 muda.
-        """
-        def fase(mensagem):
-            registrar_log("SONDA Y2: " + mensagem, "info")
-            if progresso is not None:
-                progresso(mensagem)
-
-        if not self.home_xy_referenciado:
-            raise RuntimeError(
-                "Sonda Y2 exige Home XY valido. Refaca Home se houve alarme/reset."
-            )
-        if not self.ser or self.conexao_real == self.modo_simulacao:
-            raise RuntimeError("Conexao GRBL ausente ou inconsistente.")
-        valores = (curso, feed, recuo, passo, feed_aproximacao)
-        if not all(math.isfinite(v) for v in valores):
-            raise ValueError("Parametros de sonda Y2 precisam ser finitos.")
-        if not 50.0 <= feed_aproximacao <= 1000.0:
-            raise ValueError("Sonda Y2: feed de aproximacao 50..1000 mm/min.")
-        if not (1.0 <= curso <= 20.0 and 50.0 <= feed <= 500.0 and
-                2.0 <= recuo <= 15.0 and 0.2 <= passo <= 2.0):
-            raise ValueError(
-                "Sonda Y2: busca final 1..20 mm, feed 50..500, "
-                "recuo 2..15 mm, trecho 0,2..2 mm."
-            )
-        bloquear_z_fisico("Sonda Y2 automatica: Z proibido")
-        estado = self._status_home_xy()
-        if not estado.startswith("<Idle") or "Y" in pinos_ativos(estado):
-            raise RuntimeError(
-                f"Sonda Y2 nao iniciou: estado={estado}; "
-                "exige Idle com Pn:Y livre. Se houve ALARM, "
-                "recupere o GRBL e refaca Home antes de repetir."
-            )
-        ok_cfg, msg_cfg, cfg = self.consultar_configuracoes_grbl()
-        if not ok_cfg or any(cfg.get(k) != "0" for k in ("$20", "$21", "$22")):
-            raise RuntimeError(
-                "Sonda Y2 exige $20=$21=$22=0 no modo Home por software; "
-                "nao altera EEPROM nem envia $X. " + msg_cfg
-            )
-
-        x_atual, y_atual = (float(v) for v in self.wpos[:2])
-        y_base = 0.5 * (float(PONTO_A[1]) + float(PONTO_B[1]))
-        y_previsto = 0.5 * (float(PONTO_C[1]) + float(PONTO_D[1]))
-        direcao = 1 if y_previsto > y_base else -1
-        extensao = direcao * (y_previsto - y_base)
-        distancia_prevista = direcao * (y_previsto - y_atual)
-        busca_estendida = y_limite_busca is not None
-        y_limite = float(y_limite_busca) if busca_estendida else y_previsto
-        if busca_estendida and not (
-                math.isfinite(y_limite) and
-                0.0 <= direcao * (y_limite - y_previsto) <= 60.0):
-            raise ValueError(
-                f"Limite da busca Y2 ({y_limite}) deve ficar entre o Y nominal "
-                f"de C/D ({y_previsto:.2f}) e 60 mm alem dele."
-            )
-        perto_de_a = abs(x_atual - float(PONTO_A[0])) <= 8.0
-        perto_de_b = abs(x_atual - float(PONTO_B[0])) <= 8.0
-        # A mesma chave Y da extremidade oposta pode ser medida pelo lado A
-        # ou B. Nao exige deslocamento manual para alinhar com B.
-        if not (perto_de_a or perto_de_b):
-            raise RuntimeError(
-                f"Sonda Y2 exige partida sobre A ou B: X atual={x_atual:.2f}; "
-                f"X de A={float(PONTO_A[0]):.2f}, "
-                f"X de B={float(PONTO_B[0]):.2f}. "
-                "Use Home para partir de B ou movimento absoluto seguro para A."
-            )
-        deslocado_da_base = direcao * (y_atual - y_base)
-        partida_base = -2.0 <= deslocado_da_base <= 20.0
-        partida_perto_fim = 0.0 <= distancia_prevista <= 35.0
-        if not (partida_base or partida_perto_fim):
-            raise RuntimeError(
-                f"Sonda Y2 exige partida em A/B (Y={y_base:.2f}) ou "
-                f"perto de C/D (Y={y_previsto:.2f}). "
-                f"Posicao atual X={x_atual:.2f}, Y={y_atual:.2f}; "
-                "nao inicia deslocamento longo de posicao intermediaria."
-            )
-        if not (250.0 <= extensao <= 300.0):
-            raise RuntimeError(
-                f"Extensao Y prevista {extensao:.2f} mm nao corresponde "
-                "a matriz de ~297 mm. Confira A/B/C/D antes da busca."
-            )
-
-        fase(
-            f"partida {'A/B' if partida_base else 'proxima de C/D'} "
-            f"X={x_atual:.2f}, Y={y_atual:.2f}; "
-            f"sentido Y{'+' if direcao > 0 else '-'}, "
-            f"Y previsto={y_previsto:.2f}."
-        )
-        try:
-            contatos = set()
-            # No inicio A/B, faz o percurso longo em modo de busca (nunca
-            # G1 cego). Termina 25 mm ANTES do Y nominal para reduzir
-            # velocidade e limitar a fila na proximidade do fim de curso.
-            if partida_base and distancia_prevista > 25.0:
-                distancia_lenta = 25.0
-                curso_aproximacao = distancia_prevista - distancia_lenta
-                fase(
-                    f"aproximacao monitorada Y2: ate {curso_aproximacao:.1f} mm, "
-                    f"F{feed_aproximacao:.0f}, trechos de 2 mm. Abortar permanece ativo."
-                )
-                contatos, _ = self._buscar_xy_em_fluxo_home(
-                    ("Y",), {"Y": direcao},
-                    {"Y": curso_aproximacao}, {"Y": 0.0},
-                    2.0, feed_aproximacao
-                )
-
-            if not contatos:
-                estado = self._status_home_xy()
-                if "Y" in pinos_ativos(estado):
-                    # So valida contato observado pela busca supervisionada.
-                    raise RuntimeError(
-                        "Pn:Y acionado entre etapas sem contato confirmado. "
-                        "Verifique a chave e refaca Home."
-                    )
-                # Sem y_limite_busca, nunca ultrapassa o Y estimado para C/D.
-                # Com ele (Home automatico), a busca lenta continua ate esse
-                # Y absoluto, pois a chave 2 pode ficar alem do ultimo pino.
-                restante = direcao * (y_limite - float(self.wpos[1]))
-                if not math.isfinite(restante) or restante < 0.0:
-                    raise RuntimeError(
-                        "Posicao Y ultrapassou o Y nominal de C/D sem "
-                        "confirmar a chave. Parando sem atualizar cantos."
-                    )
-                # De A/B, etapa final tem ate 25 mm; se ja iniciou
-                # perto de C/D, o limite continua 15 mm por padrao.
-                alcance = (restante if busca_estendida else
-                           min(restante, 25.0 if partida_base else curso))
-                if alcance < 0.2:
-                    raise RuntimeError(
-                        "Y ja esta no limite nominal C/D mas Pn:Y nao acionou. "
-                        "Calibracao cancelada: nao ultrapassar o limite previsto."
-                    )
-                fase(
-                    f"busca final Y2: ate {alcance:.1f} mm em F{feed:.0f}, "
-                    f"trecho {passo:.1f} mm."
-                )
-                contatos, _ = self._buscar_xy_em_fluxo_home(
-                    ("Y",), {"Y": direcao}, {"Y": alcance},
-                    {"Y": 0.0}, passo, feed
-                )
-            if "Y" not in contatos:
-                raise RuntimeError(
-                    f"Segunda chave Y nao encontrada ate Y={float(self.wpos[1]):.2f} "
-                    f"(limite da busca Y={y_limite:.2f}). "
-                    "Movimento encerrado sem alterar calibracao. "
-                    "Confirme Pn:Y, posicao da chave e sentido do motor."
-                )
-
-            y_contato = float(self.wpos[1])
-            fase(
-                f"contato Y2 em Y={y_contato:.2f}; "
-                f"recuo {recuo:.1f} mm para o interior."
-            )
-            self._recuar_chave_home(
-                "Y", direcao, feed, recuo,
-                f"Recuando {recuo:.1f} mm da segunda chave Y"
-            )
-            estado = self._status_home_xy()
-            if "Y" in pinos_ativos(estado) or not estado.startswith("<Idle"):
-                raise RuntimeError(
-                    "Chave Y2 nao liberou depois do recuo. "
-                    "Nao atualizar C/D."
-                )
-            y_util = float(self.wpos[1])
-            if -direcao * (y_util - y_contato) < 0.5:
-                raise RuntimeError(
-                    "Y nao recuou para o interior da malha; C/D nao atualizados."
-                )
-            # Chave alem do ultimo pino: a malha continua com 297 mm, entao
-            # C/D ficam no Y nominal; antes dele, usa o Y medido.
-            y_cd = y_previsto if direcao * (y_util - y_previsto) > 0 else y_util
-            candidatos = (
-                list(PONTO_A), list(PONTO_B),
-                [float(PONTO_C[0]), y_cd],
-                [float(PONTO_D[0]), y_cd],
-            )
-            ok_cantos, motivo = validar_calibracao_cantos(candidatos)
-            if not ok_cantos:
-                raise RuntimeError(
-                    "Y2 detectado e liberado, mas centros extremos "
-                    "nao comportam a malha 100x100 a 3 mm: " + motivo
-                )
-            fase(
-                f"Y2 validado: contato={y_contato:.2f}, "
-                f"apos recuo Y={y_util:.2f}, C/D em Y={y_cd:.2f}; Pn:Y livre."
-            )
-            return {
-                "y_contato": round(y_contato, 3),
-                "y_cd": round(y_cd, 3),
-                "ponto_c": candidatos[2],
-                "ponto_d": candidatos[3],
-                "recuo": recuo,
-            }
-        except Exception:
-            # Interrompe qualquer fila, nao faz $X e nunca ignora sensor ativo.
-            try:
-                self.enviar_byte_tempo_real(
-                    b"\x85", "Sonda Y2 interrompida: cancelar jog"
-                )
-            finally:
-                self.invalidar_home_xy(
-                    "Sonda Y2 nao concluida. Confira chaves e refaca Home."
-                )
-            raise
+    def sondar_chave_y_oposta(self,*args,**kwargs):
+        raise RuntimeError("Sonda Y2 desativada no V44.")
 
     def executar_home_xy_chaves(self, direcao_x, direcao_y, curso_x, curso_y,
                                coord_x=0.0, coord_y=0.0, passo=5.0, feed=500.0,
                                recuo=5.0, seguranca_confirmada=False, recuo_y=None):
         """Referencia X e Y por Pn: via USB; nunca executa $H nem move Z."""
+        global PINO_REF_CONFIRMADO
+        assinatura_home=(direcao_x,direcao_y,recuo,recuo_y if recuo_y is not None else recuo)
+        if getattr(self,"_assinatura_home_v44",None)!=assinatura_home:
+            PINO_REF_CONFIRMADO=False
+        self._assinatura_home_v44=assinatura_home
         bloquear_z_fisico("Home XY em andamento: Z fisico proibido")
         self.invalidar_home_xy("Iniciando nova referencia XY")
         self._home_duplo_registrado = False
@@ -2663,16 +2415,18 @@ class ControladorGRBL:
                 raise ValueError("Home requer passo 0.1..10 mm e feed 20..600 mm/min.")
             if not 1.0 <= curso_x <= 300.0 or not 1.0 <= curso_y <= 300.0:
                 raise ValueError("Cursos MAXIMOS de BUSCA devem estar em 1..300 mm; recuo apos contato permanece 5 mm.")
-            if not 2.0 <= recuo <= 15.0 or not 2.0 <= recuo_y <= 15.0:
+            if not 2.0 <= recuo <= RECUO_MAX_HOME_MM or not 2.0 <= recuo_y <= RECUO_MAX_HOME_MM:
                 raise ValueError(
-                    "Recuos X/Y devem estar entre 2 e 15 mm. "
+                    f"Recuos X/Y devem estar entre 2 e {RECUO_MAX_HOME_MM:.0f} mm. "
                     "Verifique fisicamente o espaco livre antes de aumentar."
                 )
             recuos = {"X": recuo, "Y": recuo_y}
-            if fora_dos_limites(coord_x, coord_y):
-                raise ValueError("Posicao declarada apos o recuo nao pertence aos limites A/B/C/D.")
+            if abs(coord_x)>1e-9 or abs(coord_y)>1e-9:
+                raise ValueError("V44 define apenas G54 X0 Y0 apos o recuo.")
 
             ok_cfg, msg_cfg, cfg = self.consultar_configuracoes_grbl()
+            if ok_cfg and float(cfg.get("$13","-1")) != 0:
+                raise RuntimeError("GRBL deve reportar em mm ($13=0); nenhum parametro alterado automaticamente.")
             if not ok_cfg or "$21" not in cfg or "$22" not in cfg:
                 raise RuntimeError(f"Nao foi possivel confirmar $21 e $22 do firmware: {msg_cfg}")
             if float(cfg["$22"]) != 0.0:
@@ -2791,142 +2545,18 @@ class ControladorGRBL:
         return ok
 
 
-def configurar_sistema_coordenadas(
-    origem_x_na_direita=None, sinal_eixo_x=None, sinal_eixo_y=None,
-    inverter_jog_x=None, inverter_jog_y=None, limite_x_mm=None,
-    limite_y_mm=None, x_inicio_fisico=None, y_inicio_fisico=None,
-    x_fim_fisico=None, y_fim_fisico=None,
-    ponto_a=None, ponto_b=None, ponto_c=None, ponto_d=None,
-    medicao_chave_y_oposta=False,
-):
-    """Calibracao atomica. Mudar sentido de jog nunca altera geometria A/B/C/D."""
-    global ORIGEM_X_NA_DIREITA, SINAL_EIXO_X, SINAL_EIXO_Y
-    global INVERTER_JOG_X, INVERTER_JOG_Y, LIMITE_X_MM, LIMITE_Y_MM
-    global PONTO_A, PONTO_B, PONTO_C, PONTO_D, BORDA_Y_OPOSTA_CALIBRADA
-    global X_INICIO_FISICO, Y_INICIO_FISICO, X_FIM_FISICO, Y_FIM_FISICO
-
-    candidatos = [
-        list(PONTO_A if ponto_a is None else ponto_a),
-        list(PONTO_B if ponto_b is None else ponto_b),
-        list(PONTO_C if ponto_c is None else ponto_c),
-        list(PONTO_D if ponto_d is None else ponto_d),
-    ]
-    ok, motivo = validar_calibracao_cantos(candidatos)
-    if not ok:
-        raise ValueError(f"Calibracao recusada: {motivo}")
-    candidatos = [[float(x), float(y)] for x,y in candidatos]
-    if limite_x_mm is not None and (not math.isfinite(float(limite_x_mm)) or float(limite_x_mm) < EXTENSAO_UTIL_MALHA_MM):
-        raise ValueError("Limite X precisa cobrir os 297 mm medidos.")
-    if limite_y_mm is not None and (not math.isfinite(float(limite_y_mm)) or float(limite_y_mm) < EXTENSAO_UTIL_MALHA_MM):
-        raise ValueError("Limite Y precisa cobrir os 297 mm medidos.")
-    if any(v is not None for v in (x_inicio_fisico,y_inicio_fisico,x_fim_fisico,y_fim_fisico)):
-        raise ValueError("Limites fisicos legados desativados: use somente os quatro cantos A/B/C/D.")
-    # A medicao da chave Y2 atualiza apenas C/D; A/B e G54 ficam no
-    # mesmo lugar. Uma referencia Home previamente validada permanece valida
-    # quando o proprio controlador confirmou Y2 e o recuo com Pn:Y livre.
-    origem_home_antes = tuple(ponto_home_xy())
-    pode_preservar_home = (
-        medicao_chave_y_oposta and
-        ponto_c is not None and ponto_d is not None and
-        ponto_a is None and ponto_b is None and
-        all(v is None for v in (
-            origem_x_na_direita, sinal_eixo_x, sinal_eixo_y,
-            inverter_jog_x, inverter_jog_y, limite_x_mm,
-            limite_y_mm, x_inicio_fisico, y_inicio_fisico,
-            x_fim_fisico, y_fim_fisico
-        )) and
-        abs(float(candidatos[2][0]) - float(PONTO_C[0])) < 1e-6 and
-        abs(float(candidatos[3][0]) - float(PONTO_D[0])) < 1e-6
-    )
-    # Os quatro cantos descrevem diretamente a posicao fisica no sistema G54.
-    PONTO_A, PONTO_B, PONTO_C, PONTO_D = candidatos
-    if medicao_chave_y_oposta:
-        BORDA_Y_OPOSTA_CALIBRADA = True
-    elif ponto_c is not None or ponto_d is not None or ponto_a is not None or ponto_b is not None:
-        # A alteracao manual dos cantos desfaz a confianca da medicao da outra chave.
-        BORDA_Y_OPOSTA_CALIBRADA = False
-    X_INICIO_FISICO, Y_INICIO_FISICO = PONTO_A
-    X_FIM_FISICO, Y_FIM_FISICO = PONTO_C
-    if origem_x_na_direita is not None:
-        ORIGEM_X_NA_DIREITA = bool(origem_x_na_direita)
-    if sinal_eixo_x is not None:
-        SINAL_EIXO_X = -1.0 if float(sinal_eixo_x) < 0 else 1.0
-    if sinal_eixo_y is not None:
-        SINAL_EIXO_Y = -1.0 if float(sinal_eixo_y) < 0 else 1.0
-    if inverter_jog_x is not None:
-        INVERTER_JOG_X = bool(inverter_jog_x)
-    if inverter_jog_y is not None:
-        INVERTER_JOG_Y = bool(inverter_jog_y)
-    if limite_x_mm is not None:
-        LIMITE_X_MM = float(limite_x_mm)
-    if limite_y_mm is not None:
-        LIMITE_Y_MM = float(limite_y_mm)
-
-    grbl = globals().get("_grbl_global")
-    if grbl is not None:
-        bloquear_z_fisico("Calibracao ou orientacao XY alterada")
-        if (pode_preservar_home and grbl.home_xy_referenciado and
-                all(abs(a - b) < 1e-6 for a, b in zip(
-                    origem_home_antes, ponto_home_xy()
-                ))):
-            registrar_log(
-                "Y2 calibrado: A/B e coordenada G54 do Home nao mudaram. "
-                "Home valido preservado; Z continua desabilitado.", "ok"
-            )
-        else:
-            grbl.invalidar_home_xy(
-                "Calibracao/orientacao modificada: execute Home XY novamente."
-            )
-    salvar_calibracao_matriz()
-    est = obter_estado_coordenadas()
-    registrar_log(
-        f"Malha 100x100, passo ~3 mm: cantos A={PONTO_A}, B={PONTO_B}, C={PONTO_C}, D={PONTO_D}",
-        "ok",
-    )
-    return est
+def configurar_sistema_coordenadas(**kwargs):
+    global INVERTER_JOG_X, INVERTER_JOG_Y
+    if any(v is not None for k,v in kwargs.items() if k not in ("inverter_jog_x","inverter_jog_y")):
+        raise ValueError("V44 usa Home (0,0), grade cartesiana e area Z; ABCD e espelhamentos desativados.")
+    if kwargs.get("inverter_jog_x") is not None: INVERTER_JOG_X=bool(kwargs["inverter_jog_x"])
+    if kwargs.get("inverter_jog_y") is not None: INVERTER_JOG_Y=bool(kwargs["inverter_jog_y"])
+    return obter_estado_coordenadas()
 
 
 
 def corrigir_identificacao_fisica_ab_cd():
-    """Troca A/B e C/D SEM mover a CNC ou alterar direcao dos motores.
-
-    Preserva o ponto fisico de Home (A antigo torna-se B novo), a posicao
-    cartesiana dos centros dos pinos (troca tambem ORIGEM_X_NA_DIREITA)
-    e a medicao da borda Y oposta quando ela ja foi confirmada.
-    """
-    global CANTOS_X_CORRIGIDOS_FISICAMENTE, CANTO_HOME_XY
-    if CANTOS_X_CORRIGIDOS_FISICAMENTE:
-        raise ValueError(
-            "A/B e C/D ja foram corrigidos nesta calibracao. "
-            "Nao executar a troca uma segunda vez."
-        )
-    orig_a, orig_b = list(PONTO_A), list(PONTO_B)
-    orig_c, orig_d = list(PONTO_C), list(PONTO_D)
-    nova_orientacao = not ORIGEM_X_NA_DIREITA
-    preservar_y = bool(BORDA_Y_OPOSTA_CALIBRADA)
-    ok, motivo = validar_calibracao_cantos(
-        [orig_b, orig_a, orig_d, orig_c]
-    )
-    if not ok:
-        raise ValueError("Nao e possivel inverter a identificacao: " + motivo)
-
-    # A antiga origem mecanica continua no mesmo local e passa a chamar-se B.
-    configurar_sistema_coordenadas(
-        ponto_a=orig_b, ponto_b=orig_a,
-        ponto_c=orig_d, ponto_d=orig_c,
-        origem_x_na_direita=nova_orientacao,
-        medicao_chave_y_oposta=preservar_y,
-    )
-    CANTO_HOME_XY = "B"
-    CANTOS_X_CORRIGIDOS_FISICAMENTE = True
-    salvar_calibracao_matriz()
-    registrar_log(
-        "Identificacao fisica corrigida: A/B e C/D trocados, "
-        "Home G54 preservado no mesmo lugar (agora B), "
-        "orientacao da imagem mantida. Nenhum motor foi movido; "
-        "refaca Home XY antes de utilizar percursos.", "aviso"
-    )
-    return obter_estado_coordenadas()
+    raise ValueError("Rotulos ABCD removidos no V44.")
 
 
 def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
@@ -2942,9 +2572,8 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
             "  [GRBL / UGS]  $$ (Config EEPROM) | $# (Offsets G54/G28/G30) | $G (Modais) | $I (Info) | $N (Startup)\n"
             "                $H (Homing) | $X (Destravar) | $C (Check Mode) | $SLP (Sleep) | RESET / CTRL+X\n"
             "                $3=0..7 (Inverter direcao dos motores X/Y na EEPROM do GRBL)\n"
-            "  [ORIGEM 0,0]  ORIGEM_DIREITA (Define ponto 0,0 na extremidade direita da matriz)\n"
-            "                ORIGEM_ESQUERDA (Define ponto 0,0 na extremidade esquerda da matriz)\n"
-            "                SINAL_X=-1 ou SINAL_X=1 (Define se para ir para a esquerda o GRBL usa X- ou X+)\n"
+            "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
+            "                ? e $# exibem dados NATIVOS GRBL; Home usa sentidos NATIVOS.\n"
             "                HOME_CAL (Desativado: use Home XY automatico)\n"
             "  [PINOS Z]     PINOS (Mostra sequencia GPIO [5, 6, 16, 27, 23, 17, 24, 25] e pulsos)\n"
             "                Z1 a Z8 (Dispara nivel Z) | TESTE_Z (Testa reles 1 a 8) | SEQ_Z (Sequencia 1..8)\n"
@@ -2957,36 +2586,8 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
             registrar_terminal("SYS", l, "info")
         return {"ok": True, "resposta": ajuda}
 
-    if up in ("ORIGEM_DIREITA", "ORIGEM=DIREITA"):
-        registrar_terminal("TX", f">>> {cmd}", "cmd")
-        cfg_c = configurar_sistema_coordenadas(origem_x_na_direita=True)
-        if ESTADO_ESTUDIO["matriz"]:
-            compilar_matriz_para_estudio(
-                np.array(ESTADO_ESTUDIO["matriz"], dtype=np.uint8),
-                ESTADO_ESTUDIO["resumo"].get("modo_operacao", "Matriz Atual"),
-            )
-        return {"ok": True, "resposta": "Origem (0,0) definida na EXTREMIDADE DIREITA da matriz.", "coordenadas": cfg_c, "atualizar_matriz": True}
-
-    if up in ("ORIGEM_ESQUERDA", "ORIGEM=ESQUERDA"):
-        registrar_terminal("TX", f">>> {cmd}", "cmd")
-        cfg_c = configurar_sistema_coordenadas(origem_x_na_direita=False)
-        if ESTADO_ESTUDIO["matriz"]:
-            compilar_matriz_para_estudio(
-                np.array(ESTADO_ESTUDIO["matriz"], dtype=np.uint8),
-                ESTADO_ESTUDIO["resumo"].get("modo_operacao", "Matriz Atual"),
-            )
-        return {"ok": True, "resposta": "Origem (0,0) definida na EXTREMIDADE ESQUERDA da matriz.", "coordenadas": cfg_c, "atualizar_matriz": True}
-
-    if up.startswith("SINAL_X="):
-        registrar_terminal("TX", f">>> {cmd}", "cmd")
-        val = float(cmd.split("=", 1)[1].strip())
-        cfg_c = configurar_sistema_coordenadas(sinal_eixo_x=val)
-        if ESTADO_ESTUDIO["matriz"]:
-            compilar_matriz_para_estudio(
-                np.array(ESTADO_ESTUDIO["matriz"], dtype=np.uint8),
-                ESTADO_ESTUDIO["resumo"].get("modo_operacao", "Matriz Atual"),
-            )
-        return {"ok": True, "resposta": f"Sinal do Eixo X ajustado para {cfg_c['sinal_eixo_x']}.", "coordenadas": cfg_c, "atualizar_matriz": True}
+    if up.startswith(("ORIGEM", "SINAL_X")):
+        return {"ok":False,"resposta":"Geometria fixa: X logico negativo = X GRBL positivo; Y direto. Use Home."}
 
     if up == "PINOS":
         registrar_terminal("TX", ">>> PINOS", "cmd")
@@ -3008,9 +2609,8 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         registrar_terminal("TX", f">>> {up} (GPIO {PINOS_GPIO_Z[nv-1]})", "cmd")
         if _job_em_execucao:
             return {"ok": False, "resposta": "Z manual bloqueado durante job."}
-        abortar_job_evento.clear()
         ok, info = acionar_eixo_z(nv)
-        msg = f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms"
+        msg = (f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms" if ok else info.get("erro","Z bloqueado"))
         registrar_terminal("RX", msg, "ok" if ok else "erro")
         return {"ok": ok, "resposta": msg}
 
@@ -3018,7 +2618,6 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         registrar_terminal("TX", f">>> {up}", "cmd")
         if _job_em_execucao:
             return {"ok": False, "resposta": "Teste Z bloqueado durante job."}
-        abortar_job_evento.clear()
         ok_teste = testar_reles_um_a_um()
         return {"ok": bool(ok_teste), "resposta": "Teste dos 8 reles concluido." if ok_teste else "Teste Z bloqueado/interrompido."}
 
@@ -3026,7 +2625,6 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         registrar_terminal("TX", ">>> SEQ_Z", "cmd")
         if _job_em_execucao:
             return {"ok": False, "resposta": "Sequencia Z bloqueada durante job."}
-        abortar_job_evento.clear()
         ok_seq = acionar_sequencia_cabecote(ate_nivel=NIVEIS_MAX)
         return {"ok": bool(ok_seq), "resposta": f"Sequencia {PINOS_GPIO_Z} concluida." if ok_seq else "Sequencia Z interrompida."}
 
@@ -3089,7 +2687,14 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         ctrl_grbl.enviar_byte_tempo_real(b"~", "Cycle Start (~) enviado via Terminal")
         return {"ok": True, "resposta": "Cycle Start (~)"}
 
-    timeout_cmd = 45.0 if up == "$H" else 8.0
+    m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
+    if m:
+        bloquear_z_fisico("Movimento manual pelo terminal")
+        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
+        return {"ok":ok,"resposta":det or st}
+    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
+        return {"ok":False,"resposta":"V44: terminal restrito a consultas, G21/G90/G54 e G1 X... Y... F... absolutos. Use Home para referenciar."}
+    timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
     ctrl_grbl.atualizar_status()
     return {"ok": ok, "resposta": resp}
@@ -3437,6 +3042,12 @@ def processar_imagem_para_matriz(
     else:
         matriz = calcular_niveis_por_distancia(mascara, niveis_max)
 
+    # O processamento legado usa canvas 100x100. Restaurar proporcao original
+    # com letterbox antes de encaixar na janela de pinos.
+    iw,ih=img_pil.size
+    w,h=max(1,round(100*iw/max(iw,ih))),max(1,round(100*ih/max(iw,ih)))
+    red=np.asarray(Image.fromarray(matriz.astype(np.uint8)).resize((w,h),Image.Resampling.NEAREST))
+    matriz=red
     tempo_ms = (time.perf_counter() - t0) * 1000.0
     registrar_log(f"Inferencia IA concluida ({tempo_ms:.1f} ms)")
     return matriz.astype(np.uint8), tempo_ms
@@ -3549,10 +3160,7 @@ def montar_pontos(matriz):
     """
     pontos = []
     alt, larg = matriz.shape
-    if ORIGEM_X_NA_DIREITA:
-        colunas_x = range(larg - 1, -1, -1)
-    else:
-        colunas_x = range(larg)
+    colunas_x = range(larg - 1, -1, -1)
 
     passo_col = 0
     for x in colunas_x:
@@ -3587,8 +3195,8 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Domo Gaussiano 3D"):
     linhas_gcode = [
         "G21 ; unidades em mm",
         "G90 ; posicionamento absoluto",
-        "G54 ; sistema de coordenadas",
-    ]
+        "G54 ; coordenadas LOGICAS Smart Matrix: X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
+    ] if pontos else []
 
     trajetoria_ui = []
     for x_i, y_i, nivel in pontos:
@@ -3627,7 +3235,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Domo Gaussiano 3D"):
         "linhas_gcode_total": len(linhas_gcode),
         "tempo_geracao_gcode_ms": round(dt_ms, 2),
     })
-    registrar_log(f"Compilacao G-Code ({dt_ms:.2f} ms | {len(pontos)} pinos | Origem={origem_desc})")
+    registrar_log(f"Compilacao G-Code ({dt_ms:.2f} ms | {len(pontos)} pinos | G54 X negativo / Y positivo)")
     return linhas_gcode, trajetoria_ui, dt_ms
 
 
@@ -3641,12 +3249,13 @@ _operacao_manual = False
 
 def reservar_operacao_manual():
     """Bloqueia jog/reset/calibracao/testes concorrentes com jobs."""
-    global _operacao_manual, _job_abortar
+    global _operacao_manual, _job_abortar, _job_pausado
     with _job_lock:
         if _job_em_execucao or _operacao_manual:
             return False
         _operacao_manual = True
         _job_abortar = False
+        _job_pausado = False
         abortar_job_evento.clear()
         return True
 
@@ -3670,6 +3279,7 @@ _job_progresso = {
     "gpio_atual": 0,
     "pulsos_atuais": 0,
     "inicio_ts": 0.0,
+    "aguardando_primeiro_pino": None,
 }
 
 
@@ -3701,26 +3311,7 @@ def executar_job_em_background(grbl, reset_ctrl, matriz):
 
 
 def validar_janela_calibrada():
-    """Confere geometria 100x100, passo nominal 3 mm e recorte espacial."""
-    ok, motivo = validar_calibracao_cantos()
-    if not ok:
-        return False, motivo
-    if not USAR_JANELA_PLOTAGEM:
-        return True, ""
-    janela = (float(PLOT_X_MIN), float(PLOT_X_MAX), float(PLOT_Y_MIN), float(PLOT_Y_MAX))
-    if not all(math.isfinite(v) for v in janela):
-        return False, "Janela de plotagem nao finita."
-    if abs(janela[1]-janela[0]) < 1e-6 or abs(janela[3]-janela[2]) < 1e-6:
-        return False, "Janela de plotagem deve ter largura e altura positivas."
-    # A janela e um recorte opcional: precisa intersectar algum centro da malha.
-    encontrou = any(
-        ponto_na_janela_plotagem(*indice_para_mm_fisico(i, j))
-        for i in range(TAMANHO_MATRIZ[1])
-        for j in range(TAMANHO_MATRIZ[0])
-    )
-    if not encontrou:
-        return False, "Janela nao contem nenhum centro da malha (passo de 3 mm)."
-    return True, ""
+    return (True, "") if obter_indices_janela_plotagem() else (False,"Area sem centros de pinos.")
 
 
 def analisar_gcode_hibrido(texto):
@@ -3884,7 +3475,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
                 continue
             col, lin = int(round(gx)), int(round(gy))
             centro_x, centro_y = indice_para_mm_fisico(col, lin)
-            if math.hypot(x - centro_x, y - centro_y) > 0.35:
+            if math.hypot(x - centro_x, y - centro_y) > TOL_CENTRO_PINO_MM:
                 # Nao mostrar pino fisicamente inexequivel como se fosse valido.
                 z_desalinhado += 1
                 continue
@@ -3926,7 +3517,7 @@ def validar_programa_antes_movimento(grbl, programa):
             wx = wx if bloco["x"] is None else bloco["x"]
             wy = wy if bloco["y"] is None else bloco["y"]
             if not math.isfinite(wx) or not math.isfinite(wy) or fora_dos_limites(wx, wy):
-                raise ValueError(f"Linha {bloco['linha']}: XY fora dos cantos calibrados ({wx}, {wy}).")
+                raise ValueError(f"Linha {bloco['linha']}: XY fora do envelope XY ({wx}, {wy}).")
             posicao = (wx, wy)
         elif bloco["tipo"] == "z":
             if "gpio" in bloco and bloco["gpio"] != PINOS_GPIO_Z[int(bloco["nivel"]) - 1]:
@@ -3939,7 +3530,7 @@ def validar_programa_antes_movimento(grbl, programa):
             x, y = posicao
             if not ponto_na_janela_plotagem(x, y):
                 raise ValueError(f"Linha {bloco['linha']}: Z fora da janela em ({x}, {y}).")
-            if desvio_centro_malha_mm(x, y) > 0.35:
+            if desvio_centro_malha_mm(x, y) > TOL_CENTRO_PINO_MM:
                 raise ValueError(
                     f"Linha {bloco['linha']}: Z em ({x:.3f}, {y:.3f}) fora dos centros "
                     "fisicos da matriz (100x100, passo ~3 mm)."
@@ -3951,7 +3542,7 @@ def validar_programa_antes_movimento(grbl, programa):
 def assinatura_geometria_execucao():
     """Assinatura da geometria, janela e GPIO usada durante um job."""
     return (
-        tuple(tuple(float(v) for v in p) for p in (PONTO_A, PONTO_B, PONTO_C, PONTO_D)),
+        (PINO_REF_X, PINO_REF_Y, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
         bool(ORIGEM_X_NA_DIREITA), bool(USAR_JANELA_PLOTAGEM),
         float(PLOT_X_MIN), float(PLOT_X_MAX), float(PLOT_Y_MIN), float(PLOT_Y_MAX),
         tuple(PINOS_GPIO_Z),
@@ -3973,6 +3564,7 @@ class ConfiguracaoExecucao:
     pausa_ms: float
     auto_reset_apos_plot: bool
     assinatura_geometria: tuple
+    espera_apos_z_ms: float = 0.0
 
     def __getitem__(self, chave):
         return getattr(self, chave)
@@ -3989,6 +3581,7 @@ class ConfiguracaoExecucao:
             "pausa_ms": self.pausa_ms,
             "auto_reset_apos_plot": self.auto_reset_apos_plot,
             "assinatura_geometria": self.assinatura_geometria,
+            "espera_apos_z_ms": self.espera_apos_z_ms,
         }
 
     @classmethod
@@ -4004,6 +3597,7 @@ class ConfiguracaoExecucao:
             pausa_ms=float(valores["pausa_ms"]),
             auto_reset_apos_plot=bool(valores["auto_reset_apos_plot"]),
             assinatura_geometria=assinatura,
+            espera_apos_z_ms=float(valores.get("espera_apos_z_ms", 0.0)),
         )
 
 
@@ -4017,12 +3611,84 @@ def capturar_snapshot_parametros_job():
         pausa_ms=float(z["pausa_z_ms"]),
         auto_reset_apos_plot=bool(AUTO_RESET_APOS_PLOT),
         assinatura_geometria=assinatura_geometria_execucao(),
+        espera_apos_z_ms=max(0.0, float(ESPERA_APOS_Z_S)) * 1000.0,
     )
 
 
 def validar_snapshot_geometria_job(snapshot):
     if assinatura_geometria_execucao() != snapshot["assinatura_geometria"]:
         raise RuntimeError("Geometria, janela ou pinos GPIO alterados apos preparar o trabalho. Execucao interrompida.")
+
+
+def aguardar_apos_z(segundos):
+    """Espera pos-Z antes do proximo XY. Pausa congela o relogio; abortar interrompe."""
+    if segundos <= 0:
+        return True
+    fim = time.monotonic() + segundos
+    while True:
+        if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+            return False
+        if _job_pausado:
+            abortar_job_evento.wait(0.05)
+            fim += 0.05
+            continue
+        restante = fim - time.monotonic()
+        if restante <= 0:
+            return True
+        abortar_job_evento.wait(min(0.05, restante))
+
+
+def aguardar_confirmacao_primeiro_pino(grbl, x, y):
+    """Permite transito desde Home sem liberar pulsos em grade nao confirmada."""
+    if obter_modo_z_efetivo() != "completo" or PINO_REF_CONFIRMADO:
+        return
+    alvo = [float(x), float(y)]
+    _job_progresso["aguardando_primeiro_pino"] = alvo
+    registrar_log(f"Primeiro ponto X{x:.3f} Y{y:.3f}: confirme alinhamento visual na interface. Z em repouso.", "aviso")
+    limite = time.monotonic() + TEMPO_CONFIRMACAO_PINO_S
+    proxima_leitura = 0.0
+    try:
+        while not PINO_REF_CONFIRMADO:
+            if _job_abortar or abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
+                raise RuntimeError("Confirmacao do primeiro pino cancelada.")
+            if not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
+                raise RuntimeError("Referencia Home ou modo Z invalido durante confirmacao.")
+            if time.monotonic() >= limite:
+                raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
+            if not _job_pausado and time.monotonic() >= proxima_leitura:
+                st = ler_status_com_retentativa(grbl)
+                if (not avaliar_status_para_mover(st)[0] or not (RE_WPOS.search(st) or RE_MPOS.search(st))
+                        or math.hypot(grbl.wpos[0]-x,grbl.wpos[1]-y)>TOL_POSICAO_XY_MM):
+                    raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
+                proxima_leitura = time.monotonic() + 0.5
+        if _job_abortar or abortar_job_evento.is_set():
+            raise RuntimeError("Job abortado antes do primeiro pulso.")
+    finally:
+        _job_progresso["aguardando_primeiro_pino"] = None
+
+
+def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
+    """Confirma a grade planejada sem alterar coordenadas ou recompilar o job."""
+    global PINO_REF_CONFIRMADO
+    alvo = _job_progresso.get("aguardando_primeiro_pino")
+    if confirmado is not True or not _job_em_execucao or alvo is None or alvo_esperado != alvo:
+        raise ValueError("Nao ha primeiro pino deste ciclo aguardando confirmacao.")
+    if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
+        raise RuntimeError("Ciclo interrompido ou Z nao armado.")
+    st = ler_status_com_retentativa(grbl)
+    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or not (RE_WPOS.search(st) or RE_MPOS.search(st)):
+        raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
+    x, y = grbl.wpos[:2]
+    if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
+        raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
+    with _job_lock:
+        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or not _job_em_execucao
+                or _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
+                or obter_modo_z_efetivo() != "completo"):
+            raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
+        PINO_REF_CONFIRMADO = True
+    registrar_log("Grade confirmada no primeiro ponto. Pulsos Z sujeitos aos intertravamentos normais.", "ok")
+    return True
 
 
 def executar_bloco_hibrido(grbl, bloco, contexto):
@@ -4040,15 +3706,17 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
     if tipo in ("sync", "marcador"):
         return
     if tipo == "xy":
-        x = grbl.wpos[0] if bloco["x"] is None else bloco["x"]
-        y = grbl.wpos[1] if bloco["y"] is None else bloco["y"]
+        anterior = contexto.get("posicao_xy", tuple(grbl.wpos[:2]))
+        x = anterior[0] if bloco["x"] is None else bloco["x"]
+        y = anterior[1] if bloco["y"] is None else bloco["y"]
         feed = cfg_job["feed_rate"] if bloco["feed"] is None else bloco["feed"]
         ok, estado, detalhe = grbl.mover_xy_e_aguardar(x, y, feed=feed)
         if not ok:
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
         contexto["posicao_xy"] = (x, y)
-        xi, yi = mm_fisico_para_indice(x, y)
-        _job_progresso.update({"x_mm": x, "y_mm": y, "x_idx": xi, "y_idx": yi})
+        real_x,real_y=grbl.wpos[:2]
+        xi, yi = mm_fisico_para_indice(real_x, real_y)
+        _job_progresso.update({"x_mm": real_x, "y_mm": real_y, "x_idx": xi, "y_idx": yi})
         return
     if tipo == "z":
         pos = contexto.get("posicao_xy")
@@ -4057,21 +3725,17 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
         x, y = pos
         if not ponto_na_janela_plotagem(x,y):
             raise RuntimeError(f"Z fora da janela em X={x:.3f}, Y={y:.3f}.")
-        if desvio_centro_malha_mm(x,y) > 0.35:
+        if desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM:
             raise RuntimeError("Z recusado fora do centro fisico de um pino (passo ~3 mm).")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido durante pausa.")
-        pronto, motivo = grbl.aguardar_grbl_idle()
-        if not pronto:
-            raise RuntimeError(f"GRBL nao esta Idle; Z bloqueado ({motivo}).")
-        if _job_abortar or abortar_job_evento.is_set():
-            raise RuntimeError("Z interrompido pelo operador.")
+        if cfg_job["pausa_ms"] > 0 and abortar_job_evento.wait(cfg_job["pausa_ms"] / 1000.0):
+            raise RuntimeError("Z interrompido durante pausa de assentamento.")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z bloqueado por pausa/abortamento.")
-        if cfg_job["pausa_ms"] > 0:
-            time.sleep(cfg_job["pausa_ms"] / 1000.0)
+        aguardar_confirmacao_primeiro_pino(grbl, x, y)
         if not aguardar_liberacao_z():
-            raise RuntimeError("Z bloqueado por pausa/abortamento.")
+            raise RuntimeError("Z interrompido antes do pulso.")
         arquivo_prevalece = bool(contexto.get("usar_parametros_arquivo", False))
         nivel = int(bloco["nivel"])
         pulsos = bloco.get("pulsos") if arquivo_prevalece else None
@@ -4082,12 +3746,16 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             pulsos_override=pulsos if pulsos is not None else cfg_job["pulsos_por_nivel"][nivel-1],
             on_ms_override=on_ms if on_ms is not None else cfg_job["on_ms"],
             off_ms_override=off_ms if off_ms is not None else cfg_job["off_ms"],
+            alvo_xy=(x,y),
         )
         if not ok:
             raise RuntimeError("Falha no mecanismo Z: " + str(info.get("erro", "erro desconhecido")))
         _job_progresso.update({"nivel_z": bloco["nivel"],
                                "gpio_atual": info["pino_gpio"],
                                "pulsos_atuais": info["pulsos"]})
+        # Z terminou: XY fica parado ate o cabecote subir/soltar o pino.
+        if not aguardar_apos_z(float(cfg_job.get("espera_apos_z_ms", 0.0)) / 1000.0):
+            raise RuntimeError("Job interrompido durante a espera pos-Z.")
         return
     raise RuntimeError(f"Tipo de instrucao invalido: {tipo}")
 
@@ -4121,6 +3789,10 @@ class MotorExecucaoGCode:
                     and not getattr(self.grbl, "modo_simulacao", False)
                     and not self.grbl.home_xy_referenciado):
                 registrar_log("Job bloqueado: primeiro execute Home XY por chaves.", "erro")
+                return False
+            sentido_ok, motivo = self.grbl.validar_sentido_home_plotagem()
+            if not sentido_ok:
+                registrar_log(motivo, "erro")
                 return False
             if (self.config_job["auto_reset_apos_plot"] and self.origem == "matriz"
                     and self.reset_ctrl is not None
@@ -4179,8 +3851,9 @@ class MotorExecucaoGCode:
                 "off_ms": config_job["off_ms"], "pausa_ms": config_job["pausa_ms"],
                 "pulsos_por_nivel": list(config_job["pulsos_por_nivel"]),
                 "auto_reset_apos_plot": config_job["auto_reset_apos_plot"],
+                "espera_apos_z_ms": config_job["espera_apos_z_ms"],
             },
-            "erro": "", "concluido": False,
+            "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
         })
         try:
             ok_cal, erro_cal = validar_janela_calibrada()
@@ -4189,6 +3862,8 @@ class MotorExecucaoGCode:
             validar_snapshot_geometria_job(config_job)
             if any(b.get("tipo") == "z" for b in programa) and obter_modo_z_efetivo() not in ("simulacao", "completo"):
                 raise RuntimeError("Modo Z alterado antes do job; reles Z bloqueados.")
+            if self.origem == "teste_xy":
+                bloquear_z_fisico("Teste de trajetoria somente XY")
             if not grbl.preparar_grbl():
                 raise RuntimeError("GRBL nao ficou pronto; nenhum comando executado.")
             validar_programa_antes_movimento(grbl, programa)
@@ -4222,9 +3897,12 @@ class MotorExecucaoGCode:
         except Exception as exc:
             _job_progresso["erro"] = str(exc)
             registrar_log(f"JOB {origem} INTERROMPIDO: {exc}", "erro")
+            if obter_modo_z_efetivo() == "completo":
+                bloquear_z_fisico("Ciclo interrompido: confira diagnostico antes de rearmar")
         finally:
-            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0})
+            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
             with _job_lock:
+                _job_pausado = False
                 _job_em_execucao = False
 
 
@@ -4455,17 +4133,17 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   <aside class="sidebar">
     <button class="nav-btn active" onclick="fecharModais()">⊞ Visao Geral</button>
     <button class="nav-btn" onclick="iniciarJob()">▶ Plotar Matriz</button>
-    <button class="nav-btn" onclick="homeAutomatico()">⌂ Home automático (A→B→C→D)</button>
+    <button class="nav-btn" onclick="homeAutomatico()">⌂ Buscar origem (Home XY)</button>
     <button class="nav-btn" onclick="abrirModal('modal-terminal')">⌨ Terminal UGS</button>
     <button class="nav-btn" onclick="abrirModal('modal-grbl')">⚙ Config GRBL ($$)</button>
     <button class="nav-btn" onclick="executarResetCompleto()">↻ Resetar Pinos</button>
     <button class="nav-btn" onclick="alternarVista()">❖ Alternar 2D / 3D</button>
-    <button class="nav-btn" onclick="exportarGCode()">⬇ Exportar G-Code</button>
+    <button class="nav-btn" onclick="exportarGCode()">⬇ Exportar G-Code logico</button>
 
     <div class="sidebar-footer">
       <strong>Malha física: 100 × 100 pontos</strong><br>
       Passo nominal 3 mm · extremos separados por 297 mm.<br>
-      Home XY por chaves · recuo de 5 mm · Smart Matrix EESC-USP
+      Home XY por chaves · recuo X5 / Y15 mm · Smart Matrix V44 EESC-USP
     </div>
   </aside>
 
@@ -4497,7 +4175,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <!-- VISOR DIGITAL UGS (WPos / MPos) -->
     <div class="card">
       <div class="card-title">
-        <span>Visor Digital UGS (WPos / MPos)</span>
+        <span>Visor XY logico / GRBL nativo</span>
         <span id="grbl-state-badge" style="color:#34d399;">● IDLE (G54)</span>
       </div>
       <div class="dro-grid">
@@ -4507,67 +4185,52 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div>Z <span id="dro-wz" style="color:#fbbf24;">Nivel 0</span></div>
         </div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
-          <div>MPos X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>MPos Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
           <div id="dro-pn" style="color:#fbbf24;">Pn: Nenhum | Col:99,Lin:0</div>
         </div>
       </div>
     </div>
 
-    <!-- CALIBRACAO BILINEAR DOS 4 CANTOS FISICOS (A, B, C, D MEDIDOS NA BANCADA) -->
     <div class="card" style="border-color:#10b981;">
+      <div class="card-title">Origem e posicionamento XY (G54 / mm)</div>
+      <div class="row"><span>Busca X (GRBL)</span><select id="home-dir-x-v44"><option value="-1">X− (anterior)</option><option value="1">X+</option></select><span>Busca Y (GRBL)</span><select id="home-dir-y-v44"><option value="-1">Y− (anterior)</option><option value="1">Y+</option></select></div>
+      <div style="font-size:10px;">Home usa sentidos nativos ja testados. X logico negativo = X GRBL positivo; Y direto. Sem ABCD.</div>
+      <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Ir XY (F100)</button></div>
+      <div class="row"><button class="btn btn-emerald" onclick="confirmarPino44()">Confirmar centro do pino atual</button></div>
+      <div id="v44-ref" style="font-size:10px;color:#fbbf24;">Grade provisoria; ciclo pode iniciar no Home.</div>
+      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
+      <div id="janela-matriz-info" style="font-size:10px;color:#34d399;"></div>
+      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
+      <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
+    </div>
+    <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
+    <div class="card" style="border-color:#38bdf8;">
       <div class="card-title">
-        <span style="color:#34d399;">⌖ 4 Cantos Medidos na Chapa (A, B, C, D)</span>
-        <button class="btn btn-sky" style="padding:2px 7px;font-size:10.5px;" onclick="calibrarCantoMatriz('ir_meio')">🎯 Ir ao Centro (50,50)</button>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span id="rotulo-canto-a" style="width:28px;color:#34d399;font-weight:bold;">A(↘)</span>
-        <input type="number" id="inp-xa" value="0.000" step="0.5" title="Ponto A (0,0) - X">
-        <input type="number" id="inp-ya" value="0.000" step="0.5" title="Ponto A (0,0) - Y">
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('ir_a')">Ir A</button>
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('gravar_a')">📍A</button>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span id="rotulo-canto-b" style="width:28px;color:#38bdf8;font-weight:bold;">B(↙)</span>
-        <input type="number" id="inp-xb" value="297.000" step="0.5" title="Ponto B (297,0) - X">
-        <input type="number" id="inp-yb" value="0.000" step="0.5" title="Ponto B (297,0) - Y">
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('ir_b')">Ir B</button>
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('gravar_b')">📍B</button>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span id="rotulo-canto-c" style="width:28px;color:#fbbf24;font-weight:bold;">C(↖)</span>
-        <input type="number" id="inp-xc" value="297.000" step="0.5" title="Ponto C (297,297) - X">
-        <input type="number" id="inp-yc" value="297.000" step="0.5" title="Ponto C (297,297) - Y">
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('ir_c')">Ir C</button>
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('gravar_c')">📍C</button>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span id="rotulo-canto-d" style="width:28px;color:#f43f5e;font-weight:bold;">D(↗)</span>
-        <input type="number" id="inp-xd" value="0.000" step="0.5" title="Ponto D (0,297) - X">
-        <input type="number" id="inp-yd" value="297.000" step="0.5" title="Ponto D (0,297) - Y">
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('ir_d')">Ir D</button>
-        <button class="btn" style="padding:3px 5px;font-size:9.5px;" onclick="calibrarCantoMatriz('gravar_d')">📍D</button>
-      </div>
-      <div id="janela-matriz-info" style="font-size:10px;color:#34d399;background:rgba(16,185,129,0.12);border:1px solid #10b981;border-radius:5px;padding:4px 6px;margin-top:4px;font-family:monospace;">
-        Matriz 100 × 100 · passo 3 mm · extensão útil 297 × 297 mm · 299 mm é faixa nominal do movimento.
-      </div>
-      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;background:rgba(245,158,11,0.12);border:1px solid #f59e0b;border-radius:5px;padding:5px;margin-top:4px;"></div>
-      <div class="row" style="justify-content:space-between;font-size:10.5px;margin-top:4px;">
-        <span id="lbl-meio-fisico" style="color:#38bdf8;font-family:monospace;">Centro(50,50): X=148.50, Y=148.50</span>
-        <button class="btn btn-emerald" style="padding:3px 8px;font-size:10.5px;" onclick="aplicarConfigCoordenadas()">✓ Salvar A,B,C,D</button>
-      </div>
-      <div style="font-size:10px;color:var(--muted);margin:5px 0;">
-        Os cantos A/B/C/D são os centros extremos no G54. A=(0,0) fica embaixo à direita. C e D são medidos pela chave 2 no botão ⌂ Home. Não use G92.
-      </div>
-      <div class="row" style="justify-content:space-between;font-size:10px;">
-        <button class="btn btn-sky" style="padding:2px 6px;font-size:9.5px;" onclick="resetarQuadrado297()">↺ Padrao 297x297 (A..D)</button>
-        <label style="display:flex;align-items:center;gap:3px;cursor:pointer;">
-          <input type="checkbox" id="cfg-inv-jog-x" onchange="aplicarConfigCoordenadas()"> Inv. Jog X
+        <span style="color:#38bdf8;">📐 Área com Pinos</span>
+        <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;">
+          <input type="checkbox" id="chk-usar-janela" checked disabled> Área obrigatória
         </label>
       </div>
-      <div class="row" style="gap:5px;margin-top:7px;flex-wrap:wrap;">
-        <span id="estado-borda-y-oposta" style="font-size:10.5px;color:#fbbf24;">Borda C/D ainda não medida pela chave 2. Use ⌂ Home.</span>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>X mín/máx</span>
+        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
       </div>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>Y mín/máx</span>
+        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
+      </div>
+      <div class="row">
+        <select id="sel-modo-janela">
+          <option value="encaixar">Encaixar imagem inteira na área</option>
+          
+        </select>
+        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
+      </div>
+      <div id="lbl-status-janela" style="font-size:10px;color:#95a6d1;">Área total ativa (100 × 100 pinos).</div>
     </div>
 
     <!-- EXECUCAO & COMANDOS USUAIS DO UGS -->
@@ -4576,8 +4239,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <span>Execucao & Comandos Usuais do UGS</span>
         <select id="sel-wcs" style="width:95px;padding:2px 4px;font-size:10.5px;" onchange="mudarWCS(this.value)">
           <option value="G54">WCS: G54</option>
-          <option value="G55">WCS: G55</option>
-          <option value="G56">WCS: G56</option>
+
         </select>
       </div>
       <div class="grid-4">
@@ -4587,14 +4249,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-rose" onclick="acaoUGS('abort')">■ Abortar</button>
       </div>
       <div class="grid-3">
-        <button class="btn btn-purple" onclick="homeAutomatico()" title="Chaves X/Y no canto A, depois A→B, chave 2 em C, C→D→A">⌂ Home</button>
+        <button class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home</button>
         <button class="btn btn-amber" onclick="acaoUGS('unlock')">🔓 Kill Alarm ($X)</button>
         <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">⚡ Soft Reset</button>
       </div>
       <div class="grid-4" style="margin-bottom:0;">
-        <button class="btn" onclick="acaoUGS('ir_g28')">⏎ Ir G28</button>
-        <button class="btn" onclick="acaoUGS('salvar_g28')">⌖ Set G28.1</button>
-        <button class="btn" onclick="acaoUGS('check_mode')">✓ Check ($C)</button>
+
+
+
         <button class="btn" onclick="acaoUGS('ir_zero_trabalho')">◎ Ir Origem A</button>
       </div>
     </div>
@@ -4629,8 +4291,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
             <button class="btn" onclick="acaoUGS('zerar_x')">Zerar X0</button>
             <button class="btn" onclick="acaoUGS('zerar_y')">Zerar Y0</button>
-            <button class="btn" onclick="acaoUGS('ir_g30')">Ir G30</button>
-            <button class="btn" onclick="acaoUGS('salvar_g30')">Set G30.1</button>
+
+
           </div>
         </div>
       </div>
@@ -4727,8 +4389,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           ⬆ Carregar Imagem IA (ONNX)
           <input type="file" id="inp-file-img" accept="image/*" style="display:none;" onchange="enviarImagemIA(this)">
         </label>
-        <label class="btn btn-sky" style="cursor:pointer;" title="XY vai ao GRBL; Z aos GPIOs">
-          ⬆ Importar G-code X/Y + Z
+        <label class="btn btn-sky" style="cursor:pointer;" title="Importe XY logico (X negativo, Y positivo); conversao ao GRBL automatica; Z aos GPIOs">
+          ⬆ Importar G-code logico XY + Z
           <input type="file" id="inp-file-gcode" accept=".gcode,.nc,.tap,.txt" style="display:none;" onchange="importarGcodeHibrido(this)">
         </label>
         <label style="display:flex;gap:5px;align-items:center;font-size:10px;" title="Desmarcado usa a configuracao Z atual; marcado usa ON/OFF/PULSOS do arquivo.">
@@ -4813,8 +4475,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div class="row">
         <button class="btn btn-sky" onclick="consultarSettingsGrbl()">↻ Ler Parametros Atuais ($$)</button>
         <button class="btn btn-amber" onclick="enviarRawGrbl('$21=0')">Desativar Hard Limits ($21=0)</button>
-        <button class="btn btn-emerald" onclick="inverterMotorXGrbl()">⇄ Inverter Eixo X ($3)</button>
-        <button class="btn btn-amber" onclick="inverterMotorYGrbl()">⇄ Inverter Eixo Y ($3)</button>
+
+
       </div>
       <div class="code-box" id="box-grbl-settings" style="height:260px;">Clique em "Ler Parametros Atuais ($$)" para listar a EEPROM do GRBL.</div>
     </div>
@@ -4860,18 +4522,38 @@ function lerNumeroInput(id, padrao) {
 
 async function aplicarConfigCoordenadas() {
   const invJogX = document.getElementById('cfg-inv-jog-x').checked;
+  const invJogY = document.getElementById('cfg-inv-jog-y').checked;
+  const origemDir = document.getElementById('cfg-origem-direita').checked;
   const pa = [lerNumeroInput('inp-xa', 0.0), lerNumeroInput('inp-ya', 0.0)];
   const pb = [lerNumeroInput('inp-xb', 297.0), lerNumeroInput('inp-yb', 0.0)];
   const pc = [lerNumeroInput('inp-xc', 297.0), lerNumeroInput('inp-yc', 297.0)];
   const pd = [lerNumeroInput('inp-xd', 0.0), lerNumeroInput('inp-yd', 297.0)];
   const r = await apiPost('config_coordenadas', {
+    origem_x_na_direita: origemDir,
     inverter_jog_x: invJogX,
+    inverter_jog_y: invJogY,
     ponto_a: pa,
     ponto_b: pb,
     ponto_c: pc,
     ponto_d: pd
   });
   if (!r.ok) { alert(r.erro || 'Calibracao recusada. Confira a distancia entre centros extremos.'); return; }
+  if (r.coord) configCoord = r.coord;
+  await carregarEstadoInicial();
+}
+
+async function aplicarJanelaPlotagem() {
+  const usar = document.getElementById('chk-usar-janela').checked;
+  const modo = document.getElementById('sel-modo-janela').value || 'encaixar';
+  const r = await apiPost('config_janela_plotagem', {
+    usar_janela_plotagem: usar,
+    modo_janela_plotagem: modo,
+    plot_x_min: lerNumeroInput('inp-plot-xmin', 246),
+    plot_x_max: lerNumeroInput('inp-plot-xmax', 270),
+    plot_y_min: lerNumeroInput('inp-plot-ymin', 29),
+    plot_y_max: lerNumeroInput('inp-plot-ymax', 50)
+  });
+  if (!r.ok) { alert(r.erro || 'Erro ao aplicar area de plotagem.'); return; }
   if (r.coord) configCoord = r.coord;
   await carregarEstadoInicial();
 }
@@ -4965,21 +4647,33 @@ async function acaoUGS(tipo) {
 }
 
 async function homeAutomatico() {
-  if (!confirm(
-    'HOME AUTOMÁTICO\n' +
-    '1) Busca as chaves X- e Y- (recuo X 5 mm, Y 15 mm) e define A = (0,0)\n' +
-    '2) Vai de A até B\n' +
-    '3) De B sobe em Y+ até a chave 2 (borda C/D) e recua 15 mm\n' +
-    '4) Vai até D e volta para A\n\n' +
-    'Z fica desligado. O botão Abortar continua disponível.\n' +
-    'Confirmo que existe parada de emergência física independente e área livre.'
-  )) return;
-  const resp = await apiPost('home_automatico', { seguranca_confirmada: true });
-  document.getElementById('info-progresso').textContent =
-    resp.ok ? (resp.mensagem || 'Home automático iniciado.')
-            : ('Home não iniciado: ' + (resp.erro || 'erro desconhecido'));
-  if (!resp.ok) alert(resp.erro || 'Home automático não iniciado.');
+  const dx=Number(document.getElementById('home-dir-x-v44').value),dy=Number(document.getElementById('home-dir-y-v44').value);
+  if (!confirm(`Buscar apenas origem pelas chaves? X${dx>0?'+':'-'} Y${dy>0?'+':'-'}; recuos X5/Y15 mm. Confirme sentidos ja testados, percurso livre e parada eletrica independente. Z fica desligado.`)) return;
+  const resp=await apiPost('home_automatico',{seguranca_confirmada:true,direcao_x:dx,direcao_y:dy});
+  if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
   atualizarStatus();
+}
+async function irXY44(){
+  const x=Number.parseFloat(document.getElementById('v44-x').value),y=Number.parseFloat(document.getElementById('v44-y').value);
+  if(!Number.isFinite(x)||!Number.isFinite(y)){alert('Informe X e Y.');return;}
+  if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
+  const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
+}
+async function confirmarPino44(){
+  if(!confirm('O cabecote esta visualmente sobre o centro de um pino dentro da area Z? Confirme apenas apos medir e verificar fisicamente.'))return;
+  const r=await apiPost('confirmar_pino_ref',{confirmado:true});if(!r.ok)alert(r.erro); await carregarEstadoInicial();
+}
+let primeiroPinoPendente44 = null;
+async function confirmarPrimeiroPino44(){
+  const alvo = primeiroPinoPendente44;
+  if(!alvo) return;
+  if(!confirm(`O cabecote esta fisicamente alinhado ao centro do pino X${alvo[0]} Y${alvo[1]}? Ao confirmar, os pulsos Z poderao iniciar imediatamente. Se nao estiver alinhado, aborte e calibre a grade.`)) return;
+  const r=await apiPost('confirmar_primeiro_pino_job',{confirmado:true,alvo});
+  if(!r.ok)alert(r.erro); await atualizarStatus();
+}
+async function testarXY44(){
+  if(!confirm('Percorrer a imagem sem pulsos Z, a F100? Confirme caminho livre e parada fisica.'))return;
+  const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
 }
 
 async function mudarWCS(wcs) {
@@ -5151,11 +4845,11 @@ async function exportarGCode() {
   // Recupera TODAS as linhas; a caixa na interface exibe somente uma previa.
   const resposta = await fetch('/api/matrix');
   const dados = await resposta.json();
-  const texto = (dados.gcode || []).join('\n') + '\n';
+  const texto = '; SMART MATRIX: XY LOGICO; X GRBL = -X LOGICO. NAO ENVIAR DIRETAMENTE AO GRBL.\n' + (dados.gcode || []).join('\n') + '\n';
   const url = URL.createObjectURL(new Blob([texto], {type:'text/plain;charset=utf-8'}));
   const a = document.createElement('a');
   a.href = url;
-  a.download = dados.gcode_importado ? 'smart_matrix_importado.gcode' : 'smart_matrix_v42.gcode';
+  a.download = dados.gcode_importado ? 'smart_matrix_importado_logico.gcode' : 'smart_matrix_v46_logico.gcode';
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -5206,12 +4900,20 @@ function desenharMatriz() {
     ctx.strokeStyle = '#334155';
     ctx.strokeRect(pad, pad, W - pad * 2, H - pad * 2);
 
+    if (configCoord.usar_janela_plotagem && Array.isArray(configCoord.janela_indices)) {
+      const [c0, c1, r0, r1] = configCoord.janela_indices;
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(pad + c0 * cellW, pad + r0 * cellH, (c1 - c0 + 1) * cellW, (r1 - r0 + 1) * cellH);
+      ctx.restore();
+    }
+
     ctx.font = 'bold 11px monospace';
     if (configCoord.usar_janela_plotagem) {
-      const xMin = configCoord.plot_x_min ?? 246;
-      const xMax = configCoord.plot_x_max ?? 270;
-      const yTopo = configCoord.plot_y_min ?? -50;
-      const yBase = configCoord.plot_y_max ?? -29;
+      const [xMin,yTopo] = configCoord.grade_top_left || [-297,297];
+      const [xMax,yBase] = configCoord.grade_bottom_right || [0,0];
       ctx.fillStyle = '#f43f5e';
       ctx.fillText(`(${xMin}, ${yTopo})`, pad + 2, 18);
       ctx.fillStyle = '#fbbf24';
@@ -5283,26 +4985,30 @@ async function carregarEstadoInicial() {
   }
   if (d.coord) {
     configCoord = d.coord;
-    document.getElementById('cfg-inv-jog-x').checked = !!d.coord.inverter_jog_x;
-    if (d.coord.ponto_a) {
-      document.getElementById('inp-xa').value = d.coord.ponto_a[0];
-      document.getElementById('inp-ya').value = d.coord.ponto_a[1];
-      document.getElementById('inp-xb').value = d.coord.ponto_b[0];
-      document.getElementById('inp-yb').value = d.coord.ponto_b[1];
-      document.getElementById('inp-xc').value = d.coord.ponto_c[0];
-      document.getElementById('inp-yc').value = d.coord.ponto_c[1];
-      document.getElementById('inp-xd').value = d.coord.ponto_d[0];
-      document.getElementById('inp-yd').value = d.coord.ponto_d[1];
+    document.getElementById('v44-ref').textContent = (d.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + d.coord.pino_ref.join(', ') + (d.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
+    document.getElementById('chk-usar-janela').checked = !!d.coord.usar_janela_plotagem;
+    if (d.coord.modo_janela_plotagem) document.getElementById('sel-modo-janela').value = d.coord.modo_janela_plotagem;
+    if (d.coord.plot_x_min !== undefined) document.getElementById('inp-plot-xmin').value = d.coord.plot_x_min;
+    if (d.coord.plot_x_max !== undefined) document.getElementById('inp-plot-xmax').value = d.coord.plot_x_max;
+    if (d.coord.plot_y_min !== undefined) document.getElementById('inp-plot-ymin').value = d.coord.plot_y_min;
+    if (d.coord.plot_y_max !== undefined) document.getElementById('inp-plot-ymax').value = d.coord.plot_y_max;
+    const ji = d.coord.janela_indices;
+    const lblJ = document.getElementById('lbl-status-janela');
+    if (d.coord.usar_janela_plotagem) {
+      if (ji) {
+        const nc = ji[1] - ji[0] + 1, nr = ji[3] - ji[2] + 1;
+        lblJ.style.color = '#34d399';
+        lblJ.textContent = `Área ativa (${d.coord.modo_janela_plotagem}): ${nc}×${nr} = ${ji[4]} pinos na janela.`;
+      } else {
+        lblJ.style.color = '#fbbf24';
+        lblJ.textContent = '⚠ 0 pinos nessa janela! Confira se X e Y estão dentro dos limites Z.';
+      }
+    } else {
+      lblJ.style.color = '#95a6d1';
+      lblJ.textContent = 'Área total ativa (100 × 100 pinos).';
     }
-    const corrigidos = !!d.coord.cantos_x_corrigidos_fisicamente;
-    const aDireita = !!d.coord.origem_x_na_direita !== corrigidos;
-    document.getElementById('rotulo-canto-a').textContent = aDireita ? 'A(↘)' : 'A(↙)';
-    document.getElementById('rotulo-canto-b').textContent = aDireita ? 'B(↙)' : 'B(↘)';
-    document.getElementById('rotulo-canto-c').textContent = aDireita ? 'C(↖)' : 'C(↗)';
-    document.getElementById('rotulo-canto-d').textContent = aDireita ? 'D(↗)' : 'D(↖)';
-    document.getElementById('lbl-meio-fisico').textContent = `Centro (49,5;49,5): X=${d.coord.x_meio_fisico}, Y=${d.coord.y_meio_fisico}`;
     document.getElementById('janela-matriz-info').textContent = d.coord.usar_janela_plotagem
-      ? `Recorte: X[${d.coord.plot_x_min},${d.coord.plot_x_max}], Y[${d.coord.plot_y_min},${d.coord.plot_y_max}] · passo físico não muda`
+      ? `Área (${d.coord.modo_janela_plotagem}): X[${d.coord.plot_x_min},${d.coord.plot_x_max}], Y[${d.coord.plot_y_min},${d.coord.plot_y_max}] · passo físico não muda`
       : 'Malha completa 100 × 100 · passo 3 mm · 297 mm entre centros extremos · faixa nominal 299 mm';
     const estadoBorda = document.getElementById('estado-borda-y-oposta');
     if (estadoBorda) {
@@ -5314,7 +5020,7 @@ async function carregarEstadoInicial() {
     const av = document.getElementById('lbl-avisos');
     av.style.display = (d.coord.avisos && d.coord.avisos.length) ? 'block' : 'none';
     av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
-    document.getElementById('badge-origem').textContent = `⌖ Centro(50,50): X=${d.coord.x_meio_fisico}, Y=${d.coord.y_meio_fisico}`;
+    document.getElementById('badge-origem').textContent = `⌖ Home G54 (0,0) · passo 3 mm`;
   }
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
@@ -5345,18 +5051,25 @@ async function carregarEstadoInicial() {
   desenharMatriz();
 }
 
+let statusEmCurso45 = false;
 async function atualizarStatus() {
+  if (statusEmCurso45) return;
+  statusEmCurso45 = true;
   try {
     const res = await fetch('/api/status');
     const st = await res.json();
+    if(st.coord) document.getElementById('v44-ref').textContent = (st.coord.pino_ref_confirmado?'Pino confirmado: ':'Referencia provisoria: ') + st.coord.pino_ref.join(', ') + (st.coord.pino_ref_confirmado?'':' — confirmar no primeiro ponto antes do pulso Z');
     document.getElementById('dro-wx').textContent = `${st.wpos[0].toFixed(2)} mm`;
     document.getElementById('dro-wy').textContent = `${st.wpos[1].toFixed(2)} mm`;
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
     document.getElementById('dro-mx').textContent = `${st.mpos[0].toFixed(2)} mm`;
+    document.getElementById('dro-gx').textContent = `${st.wpos_grbl[0].toFixed(2)} mm`;
     document.getElementById('dro-my').textContent = `${st.mpos[1].toFixed(2)} mm`;
     document.getElementById('grbl-state-badge').textContent = `● ${st.estado_grbl} (${st.wcs})`;
     document.getElementById('status-porta-pill').textContent = `● ${st.porta_grbl}`;
     document.getElementById('badge-status-porta').textContent = `Porta: ${st.porta_grbl}`;
+    primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
+    document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -5402,11 +5115,13 @@ async function atualizarStatus() {
         (st.home_xy && st.home_xy.ativo ? ' · ' + st.home_xy.fase : '');
     } else if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
+    } else if (primeiroPinoPendente44) {
+      document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botao na secao Origem e posicionamento XY.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
       document.getElementById('info-progresso').textContent =
-        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : 'Pronto');
+        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY confirmado · G54' : 'Execute Home XY'));
     }
     if (st.logs) {
       const lb = document.getElementById('box-logs');
@@ -5417,7 +5132,7 @@ async function atualizarStatus() {
   } catch (e) {
     console.error('Falha ao atualizar telemetria Smart Matrix:', e);
     document.getElementById('info-progresso').textContent = 'Telemetria indisponivel';
-  }
+  } finally { statusEmCurso45 = false; }
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
@@ -5440,6 +5155,8 @@ _reset_global = None
 # Adaptadores legados para a API, telemetria e testes: centralizar MUTACOES
 # em RepositorioProjetoStudio, sem mudar o formato HTTP nem o HTML atual.
 _matriz_atual = None
+_matriz_bruta = None
+_modo_operacao_atual = "Aguardando imagem"
 _gcode_atual = []
 _trajetoria_atual = []
 estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False}
@@ -5502,14 +5219,20 @@ class RepositorioProjetoStudio:
             return self.resumo()
 
     def publicar_matriz(self, nova_matriz, modo_operacao, selecionar_matriz):
-        global _matriz_atual, _gcode_atual, _trajetoria_atual
+        global _matriz_atual, _matriz_bruta, _modo_operacao_atual
+        global _gcode_atual, _trajetoria_atual
         nova = np.array(nova_matriz, dtype=np.uint8, copy=True)
-        if nova.shape != TAMANHO_MATRIZ:
-            raise ValueError(f"Matriz deve ter dimensoes {TAMANHO_MATRIZ}.")
+        if nova.ndim != 2 or any(not 1 <= d <= 100 for d in nova.shape):
+            raise ValueError("Imagem processada deve ter ate 100x100 pixels, sem deformar proporcao.")
         with self.lock:
+            _matriz_bruta = nova
+            _modo_operacao_atual = modo_operacao or _modo_operacao_atual
+            matriz_efetiva = aplicar_janela_na_matriz(nova)
             # O resultado e publicado somente se toda a compilacao concluir.
-            linhas, trajetoria, _ = compilar_matriz_para_estudio(nova, modo_operacao)
-            _matriz_atual = nova
+            linhas, trajetoria, _ = compilar_matriz_para_estudio(
+                matriz_efetiva, _modo_operacao_atual
+            )
+            _matriz_atual = matriz_efetiva
             _gcode_atual = list(linhas)
             _trajetoria_atual = list(trajetoria)
             if selecionar_matriz:
@@ -5613,9 +5336,30 @@ def remover_gcode_importado():
     return _repositorio_projeto.remover_importacao()
 
 
-def atualizar_matriz_global(nova_matriz, modo_operacao="Domo Gaussiano 3D", descartar_importacao=False):
+def atualizar_matriz_global(nova_matriz, modo_operacao=None, descartar_importacao=False):
     """descartar_importacao e um alias historico de selecionar_matriz."""
+    # Recompilar a matriz publicada (ex.: apos mudar calibracao/janela) deve partir
+    # da imagem BRUTA; reaplicar 'encaixar' sobre a ja encaixada a encolheria de novo.
+    if _matriz_atual is not None and nova_matriz is _matriz_atual and _matriz_bruta is not None:
+        nova_matriz = _matriz_bruta
     return _repositorio_projeto.publicar_matriz(nova_matriz, modo_operacao, descartar_importacao)
+
+
+def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
+    global PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX,MODO_JANELA_PLOTAGEM
+    if usar is not True or modo != "encaixar":
+        raise ValueError("Area Z obrigatoria, modo encaixar.")
+    x0,x1,y0,y1=map(float,(x_min,x_max,y_min,y_max))
+    a,b,c,d=AREA_Z_MAXIMA
+    if not (a<=x0<x1<=b and c<=y0<y1<=d):
+        raise ValueError("Area deve estar dentro dos limites Z informados.")
+    anterior=(PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX)
+    PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX=x0,x1,y0,y1
+    if obter_indices_janela_plotagem() is None:
+        PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX=anterior
+        raise ValueError("Area sem centros de pinos.")
+    if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)
+    return obter_estado_coordenadas()
 
 
 def carregar_gcode_importado(conteudo, nome, usar_parametros_arquivo=False):
@@ -5668,122 +5412,7 @@ _estado_sonda_y2 = {
 
 
 def iniciar_sonda_y2_automatica(grbl, testar_perimetro=False):
-    """Reserva a CNC, mede Y2 desde A/B e opcionalmente percorre A-B-C-D-A.
-
-    O primeiro deslocamento Y e sempre um Jog supervisionado pelas chaves.
-    Quando Y2 ja esta calibrada, o perimetro usa a geometria validada sem
-    sondar novamente. Abort da interface continua independente da reserva.
-    """
-    global _operacao_manual
-    with _job_lock:
-        if _job_em_execucao or _operacao_manual:
-            return False, "Maquina ocupada com outro movimento."
-        if not grbl.home_xy_referenciado:
-            return False, "Execute Home XY com as duas chaves antes de calibrar Y2."
-        if not testar_perimetro and BORDA_Y_OPOSTA_CALIBRADA:
-            return False, (
-                "A segunda chave Y ja esta calibrada nesta geometria. "
-                "Use Perimetro para conferir ou altere conscientemente a calibracao."
-            )
-        _operacao_manual = True
-        abortar_job_evento.clear()
-        _estado_sonda_y2.update({
-            "ativo": True, "concluido": False, "erro": "",
-            "fase": "Reservado: verificando Home e chaves",
-            "medicao": None, "perimetro": bool(testar_perimetro),
-        })
-
-    def _fase(texto):
-        _estado_sonda_y2["fase"] = texto
-
-    def _worker():
-        global _operacao_manual
-        try:
-            bloquear_z_fisico("Sonda Y2/perimetro automatico: somente XY")
-            if not BORDA_Y_OPOSTA_CALIBRADA:
-                medicao = grbl.sondar_chave_y_oposta(
-                    curso=15.0, feed=120.0, recuo=4.0,
-                    passo=1.0, progresso=_fase,
-                )
-                # A/B e G54 preservados, pois a sonda muda apenas Y de C/D.
-                configurar_sistema_coordenadas(
-                    ponto_c=medicao["ponto_c"],
-                    ponto_d=medicao["ponto_d"],
-                    medicao_chave_y_oposta=True,
-                )
-                _estado_sonda_y2["medicao"] = medicao
-                if _matriz_atual is not None:
-                    atualizar_matriz_global(_matriz_atual)
-                registrar_log(
-                    "Y2 calibrado desde A/B automaticamente; "
-                    f"novo Y de C/D: {medicao['y_cd']:.3f} mm.", "ok"
-                )
-            if testar_perimetro:
-                if not grbl.home_xy_referenciado:
-                    raise RuntimeError(
-                        "Home foi perdido durante a calibracao. "
-                        "Perimetro nao iniciado."
-                    )
-                rota = [
-                    ("A", list(PONTO_A)), ("B", list(PONTO_B)),
-                    ("C", list(PONTO_C)), ("D", list(PONTO_D)),
-                    ("A", list(PONTO_A)),
-                ]
-                for nome, pt in rota:
-                    _fase(
-                        f"Perimetro -> {nome} "
-                        f"X={pt[0]:.2f}, Y={pt[1]:.2f}"
-                    )
-                    if abortar_job_evento.is_set():
-                        raise RuntimeError("Perimetro abortado pelo operador.")
-                    # Perimetro somente apos Y2 validado, feed moderado.
-                    ok_p, info_p = grbl.mover_xy_sincrono(
-                        pt[0], pt[1], feed=min(FEED_RATE, 250.0)
-                    )
-                    if not ok_p:
-                        raise RuntimeError(
-                            f"Perimetro interrompido em {nome}: {info_p}. "
-                            "Confira estado GRBL e Pn antes de repetir."
-                        )
-            _estado_sonda_y2.update({
-                "ativo": False, "concluido": True, "erro": "",
-                "fase": (
-                    "Y2 calibrado e perimetro A-B-C-D-A concluido"
-                    if testar_perimetro else
-                    "Y2 encontrado, recuado e C/D atualizados"
-                ),
-            })
-            registrar_log(_estado_sonda_y2["fase"], "ok")
-        except Exception as exc:
-            motivo = str(exc) or type(exc).__name__
-            _estado_sonda_y2.update({
-                "ativo": False, "concluido": False,
-                "erro": motivo,
-                "fase": "Sonda Y2/perimetro interrompido",
-            })
-            registrar_log(
-                "SONDA Y2/PERIMETRO NAO CONCLUIDO: " + motivo, "erro"
-            )
-        finally:
-            with _job_lock:
-                _operacao_manual = False
-
-    try:
-        threading.Thread(
-            target=_worker, daemon=True, name="sonda-y2-e-perimetro"
-        ).start()
-    except Exception as exc:
-        with _job_lock:
-            _operacao_manual = False
-        _estado_sonda_y2.update({
-            "ativo": False, "concluido": False, "erro": str(exc),
-            "fase": "Falha ao iniciar thread",
-        })
-        return False, f"Nao foi possivel iniciar sonda Y2: {exc}"
-    return True, (
-        "Sonda Y2 automatica iniciada desde A/B; acompanhe "
-        "a telemetria. Abortar permanece disponivel."
-    )
+    return False,"Sonda Y2 e perimetro desativados. Use Home XY."
 
 
 # -----------------------------------------------------------------------------
@@ -5805,194 +5434,28 @@ HOME_AUTO_TESTE_PNY_MM = 10.0   # Pn:Y no inicio: anda Y+ isso para saber qual c
 
 
 def validar_layout_home_automatico():
-    """O Home automatico busca X- e Y-; so faz sentido com A no menor X/Y."""
-    if CANTO_HOME_XY != "A" or CANTOS_X_CORRIGIDOS_FISICAMENTE:
-        return (
-            "Home automatico exige Home no canto A. Os rotulos A/B foram "
-            "trocados nesta calibracao; clique em 'Padrao 297x297'."
-        )
-    a, b, c, d = PONTO_A, PONTO_B, PONTO_C, PONTO_D
-    if not (b[0] - a[0] > 250.0 and c[0] - d[0] > 250.0 and
-            d[1] - a[1] > 250.0 and c[1] - b[1] > 250.0):
-        return (
-            "Home automatico espera X+ de A para B e Y+ de A para D "
-            f"(A={a}, B={b}, C={c}, D={d}). Clique em 'Padrao 297x297'."
-        )
     return ""
 
 
-def iniciar_home_automatico(grbl):
-    """Reserva a CNC e executa Home + chave 2 + perimetro numa unica thread."""
-    global _operacao_manual, _job_abortar, _job_pausado
-    erro_layout = validar_layout_home_automatico()
-    if erro_layout:
-        return False, erro_layout
-    if not grbl.ser or (not grbl.modo_simulacao and not grbl.conexao_real):
-        return False, "Conecte o GRBL (fisico ou SIMULADO) antes do Home."
-    with _job_lock:
-        if _job_em_execucao or _operacao_manual:
-            return False, "Maquina ocupada com outro movimento."
-        _operacao_manual = True
-        _job_abortar = False
-        _job_pausado = False
-        abortar_job_evento.clear()
-        _estado_sonda_y2.update({
-            "ativo": True, "concluido": False, "erro": "",
-            "fase": "Home 1/4: preparando", "medicao": None,
-            "perimetro": True,
-        })
-
-    def _fase(texto):
-        _estado_sonda_y2["fase"] = texto
-        registrar_log("HOME AUTOMATICO: " + texto, "info")
-
-    def _abortado():
-        return _job_abortar or abortar_job_evento.is_set()
-
-    def _mover(nome, ponto):
-        if _abortado():
-            raise RuntimeError("Home automatico abortado pelo operador.")
-        # Timeout calculado como se fosse F250: se o GRBL limitar a
-        # velocidade ($110/$111 menores que o feed pedido), nao estoura.
-        dist = math.hypot(ponto[0] - grbl.wpos[0], ponto[1] - grbl.wpos[1])
-        timeout = max(TIMEOUT_IDLE_GRBL,
-                      dist / 250.0 * 60.0 * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
-        ok, info = grbl.mover_xy_sincrono(
-            ponto[0], ponto[1], feed=HOME_AUTO_FEED_PERIMETRO, timeout=timeout
-        )
-        if not ok:
-            raise RuntimeError(f"Movimento ate {nome} falhou: {info}.")
-
-    def _worker():
-        global _operacao_manual
-        try:
-            bloquear_z_fisico("Home automatico: somente XY")
-            # A busca da chave 2 nunca passa do Y nominal de C/D. Uma medicao
-            # anterior (C/D recuados) encurtaria a busca; volta ao nominal.
-            y_nominal = float(PONTO_A[1]) + EXTENSAO_UTIL_MALHA_MM
-            if any(abs(float(p[1]) - y_nominal) > 1e-6 for p in (PONTO_C, PONTO_D)):
-                configurar_sistema_coordenadas(
-                    ponto_c=[float(PONTO_C[0]), y_nominal],
-                    ponto_d=[float(PONTO_D[0]), y_nominal],
-                )
-            if isinstance(grbl.ser, PortaSimulada):
-                grbl.ser.configurar_chaves_bancada(
-                    recuo=HOME_AUTO_RECUO_Y_MM, extensao_y=EXTENSAO_UTIL_MALHA_MM
-                )
-
-            # As duas chaves Y usam a mesma entrada Pn:Y. Se ja estiver
-            # acionada, anda Y+10 mm: se soltar era a chave 1 (lado A);
-            # se continuar acionada e a chave 2 (lado C/D), entao volta em Y-
-            # os 10 mm mais o recuo de Y para solta-la antes do Home.
-            estado_inicial = grbl._status_home_xy()
-            if "Y" in pinos_ativos(estado_inicial):
-                _fase(
-                    "Home 1/4: Pn:Y acionado no inicio; "
-                    f"Y+{HOME_AUTO_TESTE_PNY_MM:.0f} mm para identificar a chave"
-                )
-                grbl._jog_passo_home_xy(
-                    "Y", HOME_AUTO_TESTE_PNY_MM, HOME_AUTO_FEED,
-                    passo_max=HOME_AUTO_TESTE_PNY_MM, detectar_contato=False,
-                )
-                liberada, _, _ = grbl._confirmar_chave_liberada_home("Y")
-                if liberada:
-                    registrar_log(
-                        "HOME AUTOMATICO: Pn:Y soltou com Y+: era a chave Y1 (lado A).",
-                        "info",
-                    )
-                else:
-                    volta = HOME_AUTO_TESTE_PNY_MM + HOME_AUTO_RECUO_Y_MM
-                    _fase(
-                        "Home 1/4: Pn:Y continua acionado: chave Y2 (lado C/D); "
-                        f"Y-{volta:.0f} mm para solta-la"
-                    )
-                    grbl._jog_passo_home_xy(
-                        "Y", -volta, HOME_AUTO_FEED,
-                        passo_max=volta, detectar_contato=False,
-                    )
-                    liberada, estado_y, _ = grbl._confirmar_chave_liberada_home("Y")
-                    if not liberada:
-                        raise RuntimeError(
-                            "Pn:Y continua acionado depois de Y+10 mm e de "
-                            f"Y-{volta:.0f} mm. Verifique as chaves Y. "
-                            f"Ultimo status: {estado_y}"
-                        )
-                    registrar_log(
-                        "HOME AUTOMATICO: chave Y2 liberada; seguindo para o Home.",
-                        "info",
-                    )
-                if _abortado():
-                    raise RuntimeError("Home automatico abortado pelo operador.")
-
-            _fase("Home 1/4: buscando chaves X- e Y- (canto A)")
-            ok, msg = grbl.executar_home_xy_chaves(
-                direcao_x=-1, direcao_y=-1,
-                curso_x=HOME_AUTO_CURSO_MAX_MM, curso_y=HOME_AUTO_CURSO_MAX_MM,
-                coord_x=float(PONTO_A[0]), coord_y=float(PONTO_A[1]),
-                passo=HOME_AUTO_TRECHO_MM, feed=HOME_AUTO_FEED,
-                recuo=HOME_AUTO_RECUO_X_MM, recuo_y=HOME_AUTO_RECUO_Y_MM,
-                seguranca_confirmada=True,
-            )
-            if not ok:
-                raise RuntimeError("Home nas chaves X/Y falhou: " + msg)
-
-            _fase(f"Home 2/4: A -> B (X={PONTO_B[0]:.1f}, Y={PONTO_B[1]:.1f})")
-            _mover("B", list(PONTO_B))
-
-            _fase("Home 3/4: B -> C procurando a chave 2 de Y")
-            medicao = grbl.sondar_chave_y_oposta(
-                curso=15.0, feed=HOME_AUTO_FEED_CHAVE2_BUSCA,
-                recuo=HOME_AUTO_RECUO_CHAVE2_MM, passo=1.0,
-                feed_aproximacao=HOME_AUTO_FEED_CHAVE2_APROX,
-                progresso=lambda t: _fase("Home 3/4: " + t),
-                y_limite_busca=float(PONTO_A[1]) + HOME_AUTO_Y_LIMITE_CHAVE2_MM,
-            )
-            configurar_sistema_coordenadas(
-                ponto_c=medicao["ponto_c"], ponto_d=medicao["ponto_d"],
-                medicao_chave_y_oposta=True,
-            )
-            _estado_sonda_y2["medicao"] = medicao
-            if _matriz_atual is not None:
-                atualizar_matriz_global(_matriz_atual)
-            if not grbl.home_xy_referenciado:
-                raise RuntimeError("Home perdido depois da chave 2.")
-
-            _fase(f"Home 4/4: C -> D (Y={medicao['y_cd']:.2f}) -> A")
-            _mover("D", list(PONTO_D))
-            _mover("A", list(PONTO_A))
-            _estado_sonda_y2.update({
-                "ativo": False, "concluido": True, "erro": "",
-                "fase": (
-                    "Home concluido: A=(0,0), chave 2 em "
-                    f"Y={medicao['y_contato']:.2f}, C/D em Y={medicao['y_cd']:.2f}; "
-                    "perimetro A-B-C-D-A percorrido."
-                ),
-            })
-            registrar_log(_estado_sonda_y2["fase"], "ok")
-        except Exception as exc:
-            motivo = str(exc) or type(exc).__name__
-            _estado_sonda_y2.update({
-                "ativo": False, "concluido": False, "erro": motivo,
-                "fase": "Home automatico interrompido",
-            })
-            registrar_log("HOME AUTOMATICO NAO CONCLUIDO: " + motivo, "erro")
-        finally:
-            with _job_lock:
-                _operacao_manual = False
-
-    try:
-        threading.Thread(
-            target=_worker, daemon=True, name="home-automatico"
-        ).start()
-    except Exception as exc:
-        with _job_lock:
-            _operacao_manual = False
-        _estado_sonda_y2.update({
-            "ativo": False, "concluido": False, "erro": str(exc),
-            "fase": "Falha ao iniciar thread",
-        })
-        return False, f"Nao foi possivel iniciar o Home automatico: {exc}"
-    return True, "Home automatico iniciado: A -> B -> chave 2 (C) -> D -> A."
+def iniciar_home_automatico(grbl, direcao_x=-1, direcao_y=-1):
+    # Mesma rotina, velocidade, segmentos, recuos e verificacoes do V43.
+    # Sem sonda Y2, perimetro ou deslocamento extra apos gravar G54.
+    if direcao_x not in (-1,1) or direcao_y not in (-1,1):
+        return False,"Selecione os sentidos de busca das chaves ja testados."
+    if not grbl.ser:
+        return False,"Conecte o GRBL."
+    if isinstance(grbl.ser, PortaSimulada):
+        for numero in (20,21,22):
+            grbl.ser.settings[numero]=("0",grbl.ser.settings[numero][1])
+        grbl.ser.home_simulado_x_sentido=direcao_x
+        grbl.ser.home_simulado_x=grbl.ser.mpos[0]+3*direcao_x
+        grbl.ser.home_simulado_y_sentido=direcao_y
+        grbl.ser.home_simulado_y=grbl.ser.mpos[1]+3*direcao_y
+        grbl.ser.home_simulado_y_oposto=None
+    return iniciar_home_xy_em_background(grbl, direcao_x=direcao_x, direcao_y=direcao_y,
+        curso_x=HOME_AUTO_CURSO_MAX_MM,curso_y=HOME_AUTO_CURSO_MAX_MM,
+        coord_x=0.0,coord_y=0.0,passo=HOME_AUTO_TRECHO_MM,feed=HOME_AUTO_FEED,
+        recuo=HOME_AUTO_RECUO_X_MM,recuo_y=HOME_AUTO_RECUO_Y_MM,seguranca_confirmada=True)
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
@@ -6045,13 +5508,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/status":
-            _grbl_global.atualizar_status()
+            # Durante operacao, o executor/Home e dono das consultas seriais.
+            # A interface le a ultima telemetria sem criar fila de comandos ?.
+            if not (_job_em_execucao or _operacao_manual):
+                _grbl_global.atualizar_status()
             self._enviar_json({
                 "porta_grbl": _grbl_global.porta_atual,
                 "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
                 "modo_z": obter_estado_modo_z(),
                 "estado_grbl": _grbl_global.estado,
                 "wpos": _grbl_global.wpos,
+                "wpos_grbl": _grbl_global.wpos_grbl,
                 "mpos": _grbl_global.mpos,
                 "pinos_ativos": _grbl_global.pinos_pn,
                 "wcs": _grbl_global.wcs_ativo,
@@ -6083,7 +5550,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         acao = dados.get("action", "")
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
+        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
             acao == "calibrar_caixa_fisica" and dados.get("etapa") == "testar_perimetro"
         ) or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort")
@@ -6162,150 +5629,39 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True, "fontes_job": estado})
             return
 
-        if acao == "corrigir_rotulos_fisicos_ab":
-            if dados.get("confirmado") is not True:
-                self._enviar_json({
-                    "ok": False,
-                    "erro": "Confirme a troca A/B e C/D e a necessidade de refazer Home."
-                }, 400)
-                return
-            estado = corrigir_identificacao_fisica_ab_cd()
-            if _matriz_atual is not None:
-                atualizar_matriz_global(_matriz_atual)
-            self._enviar_json({
-                "ok": True, "coord": estado,
-                "mensagem": (
-                    "A/B e C/D trocados apenas na calibracao. "
-                    "Home permanece na mesma extremidade fisica, agora canto B. "
-                    "Refaca Home XY antes do perimetro ou plotagem."
-                )
-            })
+        if acao in ("corrigir_rotulos_fisicos_ab","config_coordenadas","calibrar_y_oposto","calibrar_caixa_fisica","inverter_motor_x_grbl","inverter_motor_y_grbl"):
+            raise ValueError("Configuracao antiga desativada no V44. Use Home e a referencia de um pino.")
+        if acao == "ir_xy_mm":
+            x,y=float(dados["x"]),float(dados["y"])
+            bloquear_z_fisico("Movimento manual XY")
+            ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
+            self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
-
-        if acao == "config_coordenadas":
-            estado = configurar_sistema_coordenadas(
-                origem_x_na_direita=dados.get("origem_x_na_direita"),
-                sinal_eixo_x=dados.get("sinal_eixo_x"),
-                sinal_eixo_y=dados.get("sinal_eixo_y"),
-                inverter_jog_x=dados.get("inverter_jog_x"),
-                inverter_jog_y=dados.get("inverter_jog_y"),
-                ponto_a=dados.get("ponto_a"),
-                ponto_b=dados.get("ponto_b"),
-                ponto_c=dados.get("ponto_c"),
-                ponto_d=dados.get("ponto_d"),
+        if acao == "confirmar_primeiro_pino_job":
+            confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
+            self._enviar_json({"ok": True})
+            return
+        if acao == "confirmar_pino_ref":
+            global PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO
+            if dados.get("confirmado") is not True or not _grbl_global.home_xy_referenciado:
+                raise ValueError("Home valido e confirmacao visual do centro exigidos.")
+            bloquear_z_fisico("Referencia de pino alterada")
+            st=ler_status_com_retentativa(_grbl_global)
+            if not avaliar_status_para_mover(st)[0] or not (RE_WPOS.search(st) or RE_MPOS.search(st)):
+                raise ValueError("GRBL nao confirmou posicao Idle.")
+            x,y=_grbl_global.wpos[:2]
+            if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
+            PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
+            if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)
+            self._enviar_json({"ok":True,"coord":obter_estado_coordenadas()})
+            return
+        if acao == "config_janela_plotagem":
+            estado = configurar_janela_plotagem(
+                dados.get("usar_janela_plotagem"), dados.get("modo_janela_plotagem", "encaixar"),
+                dados.get("plot_x_min"), dados.get("plot_x_max"),
+                dados.get("plot_y_min"), dados.get("plot_y_max"),
             )
-            if _matriz_atual is not None:
-                atualizar_matriz_global(_matriz_atual)
             self._enviar_json({"ok": True, "coord": estado})
-            return
-
-        if acao == "calibrar_y_oposto":
-            if dados.get("confirmado") is not True:
-                self._enviar_json({
-                    "ok": False,
-                    "erro": "Confirme a parada eletrica independente antes da sonda Y2."
-                }, 400)
-                return
-            ok_sonda, msg_sonda = iniciar_sonda_y2_automatica(
-                _grbl_global, testar_perimetro=False
-            )
-            self._enviar_json({
-                "ok": ok_sonda, "mensagem": msg_sonda,
-                "erro": None if ok_sonda else msg_sonda
-            }, 200 if ok_sonda else 409)
-            return
-
-        if acao == "calibrar_caixa_fisica":
-            etapa = dados.get("etapa", "")
-            _grbl_global.atualizar_status()
-            wx, wy = float(_grbl_global.wpos[0]), float(_grbl_global.wpos[1])
-            if etapa.startswith("gravar_"):
-                canto = etapa.split("_")[1]
-                kw = {f"ponto_{canto}": [wx, wy]}
-                estado = configurar_sistema_coordenadas(**kw)
-                if _matriz_atual is not None:
-                    atualizar_matriz_global(_matriz_atual)
-                self._enviar_json({"ok": True, "coord": estado})
-                return
-            if etapa in ("ir_a", "ir_b", "ir_c", "ir_d"):
-                mapa_pt = {"ir_a": PONTO_A, "ir_b": PONTO_B, "ir_c": PONTO_C, "ir_d": PONTO_D}[etapa]
-                registrar_log(f"Movendo cabecote para Canto {etapa[-1].upper()} -> X={mapa_pt[0]:.3f}, Y={mapa_pt[1]:.3f}")
-                ok, _ = _grbl_global.mover_xy_sincrono(mapa_pt[0], mapa_pt[1], feed=FEED_RATE)
-                self._enviar_json({"ok": ok, "coord": obter_estado_coordenadas()})
-                return
-            if etapa in ("sync_a", "sync_b", "sync_c", "sync_d", "sync_meio"):
-                self._enviar_json({
-                    "ok": False,
-                    "erro": "Zeramento G92 manual removido; a origem G54 e definida apenas pelo Home XY nas chaves."
-                }, 409)
-                return
-            if etapa == "ir_meio":
-                xm, ym = indice_para_mm_fisico(49.5, 49.5)
-                registrar_log(f"Movendo cabecote para o CENTRO FISICO REAL da matriz (50,50) -> X={xm:.3f}, Y={ym:.3f}")
-                ok, _ = _grbl_global.mover_xy_sincrono(xm, ym, feed=FEED_RATE)
-                self._enviar_json({"ok": ok, "coord": obter_estado_coordenadas()})
-                return
-            if etapa == "testar_perimetro":
-                ok_rota, msg_rota = iniciar_sonda_y2_automatica(
-                    _grbl_global, testar_perimetro=True
-                )
-                self._enviar_json({
-                    "ok": ok_rota, "mensagem": msg_rota,
-                    "erro": None if ok_rota else msg_rota,
-                }, 200 if ok_rota else 409)
-                return
-
-        if acao == "inverter_motor_x_grbl":
-            _, _, cfg_eep = _grbl_global.consultar_configuracoes_grbl()
-            mascara_atual = 0
-            if "$3" in cfg_eep:
-                try:
-                    mascara_atual = int(float(cfg_eep["$3"]))
-                except Exception:
-                    mascara_atual = 0
-            nova_mascara = mascara_atual ^ 1  # Inverte bit 0 (Eixo X)
-            ok = _grbl_global.gravar_parametro_grbl("$3", nova_mascara)
-            self._enviar_json({"ok": ok, "mascara": nova_mascara})
-            return
-
-        if acao == "inverter_motor_y_grbl":
-            # $3 bit 1 = Y. Aplicar somente apos confirmacao fisica explicita,
-            # preservando a inversao existente dos demais eixos.
-            if dados.get("confirmado") is not True:
-                self._enviar_json({"ok": False, "erro": "Confirme a inversao fisica de Y."}, 400)
-                return
-            status = _grbl_global.ler_status_grbl()
-            if not status.startswith("<Idle"):
-                self._enviar_json({
-                    "ok": False, "erro": f"GRBL precisa estar Idle para alterar $3: {status}"
-                }, 409)
-                return
-            ok_cfg, resposta_cfg, cfg_eep = _grbl_global.consultar_configuracoes_grbl()
-            if not ok_cfg or "$3" not in cfg_eep:
-                self._enviar_json({
-                    "ok": False,
-                    "erro": f"Falha ao ler valor atual de $3. EEPROM nao alterada: {resposta_cfg}"
-                }, 409)
-                return
-            try:
-                mascara_atual = int(float(cfg_eep["$3"]))
-                if not 0 <= mascara_atual <= 255:
-                    raise ValueError("Mascara fora do intervalo.")
-            except (TypeError, ValueError):
-                self._enviar_json({"ok": False, "erro": "Valor $3 invalido."}, 409)
-                return
-            nova_mascara = mascara_atual ^ 2
-            ok = _grbl_global.gravar_parametro_grbl("$3", nova_mascara)
-            if ok:
-                _grbl_global.invalidar_home_xy("Sentido do motor Y alterado na EEPROM: refaca Home XY.")
-                registrar_log(
-                    f"Motor Y invertido pelo operador: $3 {mascara_atual} -> {nova_mascara}. "
-                    "Confira com jog curto antes de novo Home.", "aviso"
-                )
-            self._enviar_json({
-                "ok": bool(ok), "mascara": nova_mascara if ok else mascara_atual,
-                "erro": None if ok else "GRBL recusou atualizar $3."
-            }, 200 if ok else 409)
             return
 
         if acao == "conectar_portas":
@@ -6340,15 +5696,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             dx = float(dados.get("dx", 0.0))
             dy = float(dados.get("dy", 0.0))
             feed = float(dados.get("feed", FEED_RATE))
-            ok, _ = _grbl_global.executar_jog_ugs(dx=dx, dy=dy, feed=feed)
-            self._enviar_json({"ok": ok})
+            ok, detalhe = _grbl_global.executar_jog_ugs(dx=dx, dy=dy, feed=feed)
+            self._enviar_json({"ok": ok, "erro": None if ok else detalhe}, 200 if ok else 409)
             return
 
         if acao == "home_automatico":
             if dados.get("seguranca_confirmada") is not True:
                 self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
                 return
-            ok, mensagem = iniciar_home_automatico(_grbl_global)
+            ok, mensagem = iniciar_home_automatico(_grbl_global, int(dados.get("direcao_x",-1)), int(dados.get("direcao_y",-1)))
             self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
                               200 if ok else 409)
             return
@@ -6388,12 +5744,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "ugs_cmd":
             cmd = dados.get("cmd", "")
+            if cmd in ("ir_g28","ir_g30","salvar_g28","salvar_g30","check_mode") or (cmd=="wcs" and dados.get("wcs")!="G54"):
+                raise ValueError("V44 usa exclusivamente G54 e Home pelas chaves.")
             if cmd == "hold":
                 _job_pausado = True
-                _grbl_global.enviar_byte_tempo_real(b"!", "Feed Hold (!)")
+                if not _grbl_global.enviar_byte_tempo_real(b"!", "Feed Hold (!)"):
+                    raise RuntimeError("Falha de envio da pausa; use parada fisica se necessario.")
             elif cmd == "resume":
+                if not _grbl_global.enviar_byte_tempo_real(b"~", "Cycle Start (~)"):
+                    raise RuntimeError("GRBL nao recebeu retomada; mantenha pausa e confira USB.")
                 _job_pausado = False
-                _grbl_global.enviar_byte_tempo_real(b"~", "Cycle Start (~)")
             elif cmd == "abort":
                 # Prioridade absoluta: liberar a espera do job e enviar bytes
                 # realtime sem adquirir o lock serial da thread em movimento.
@@ -6425,7 +5785,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 }, 409)
                 return
             elif cmd == "ir_zero_trabalho":
-                _grbl_global.voltar_origem()
+                bloquear_z_fisico("Retorno manual a origem")
+                ok, detalhe = _grbl_global.voltar_origem()
+                if not ok:
+                    raise RuntimeError(f"Retorno a origem falhou: {detalhe}")
             elif cmd == "ir_g28":
                 _grbl_global.ir_para_g28()
             elif cmd == "salvar_g28":
@@ -6454,9 +5817,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
             nv = int(dados.get("nivel", 1))
-            abortar_job_evento.clear()
             ok, info = acionar_eixo_z(nv)
-            self._enviar_json({"ok": ok, "info": info})
+            self._enviar_json({"ok": ok, "info": info, "erro": None if ok else info.get("erro")}, 200 if ok else 409)
             return
 
         if acao == "config_cabecote":
@@ -6476,12 +5838,25 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": False, "erro": str(exc)}, 400)
                 return
             if _matriz_atual is not None:
-                atualizar_matriz_global(_matriz_atual)
+                atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({"ok": True})
             return
 
+        if acao == "testar_trajetoria_xy":
+            if not _grbl_global.home_xy_referenciado:
+                raise ValueError("Execute Home antes do teste XY.")
+            with _estado_projeto_lock:
+                if _matriz_atual is None or not np.any(_matriz_atual): raise ValueError("Importe imagem primeiro.")
+                linhas,_,_=compilar_matriz_para_estudio(_matriz_atual)
+                prog=[b for b in analisar_gcode_hibrido("\n".join(linhas)) if b["tipo"]!="z"]
+                # Feed baixo fixo para primeiro teste. Nenhum GPIO/Arduino reset.
+                for b in prog:
+                    if b["tipo"]=="xy": b["feed"]=100.0
+                ok=executar_job_gcode_em_background(_grbl_global,prog,reset_ctrl=None,origem="teste_xy",nome_programa="Teste XY sem Z")
+            self._enviar_json({"ok":ok,"erro":None if ok else "Teste XY nao iniciado; confira log."},200 if ok else 409)
+            return
         if acao == "iniciar_job":
-            if not _grbl_global.modo_simulacao and not _grbl_global.home_xy_referenciado:
+            if not _grbl_global.home_xy_referenciado:
                 self._enviar_json({"ok": False, "erro": "Home XY por chaves nao confirmado nesta conexao. Execute Home XY antes da plotagem."}, 409)
                 return
             ok, mensagem = iniciar_job_selecionado(
@@ -6505,7 +5880,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
                 if ok_reset:
                     _imagem_origem = None
-                    atualizar_matriz_global(_matriz_atual)
+                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8))
                 else:
                     self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
                     return
@@ -6543,7 +5918,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if _imagem_origem is not None:
                 nova, _ = processar_imagem_para_matriz(_imagem_origem, modo_profundidade=modo)
             elif _matriz_atual is not None:
-                mascara = (_matriz_atual > 0).astype(np.uint8)
+                mascara = ((_matriz_bruta if _matriz_bruta is not None else _matriz_atual) > 0).astype(np.uint8)
                 nova = mascara * NIVEIS_MAX if modo == "binario" else calcular_niveis_por_distancia(mascara, NIVEIS_MAX)
             else:
                 self._enviar_json({"ok": False, "erro": "Nao ha matriz para reprocessar."}, 409)
@@ -6577,7 +5952,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             cmd = dados.get("cmd", "")
             res = executar_comando_terminal_integrado(cmd, _grbl_global, _reset_global)
             if _matriz_atual is not None and res.get("atualizar_matriz"):
-                atualizar_matriz_global(_matriz_atual)
+                atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({
                 "ok": res.get("ok", True),
                 "resp": res.get("resposta", ""),
@@ -6597,7 +5972,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 def main():
     global _grbl_global, _reset_global, SIMULADO, ORIGEM_X_NA_DIREITA, SINAL_EIXO_X
 
-    parser = argparse.ArgumentParser(description="Smart Matrix Studio v2.0 (G-code XY + Z GPIO)")
+    parser = argparse.ArgumentParser(description="Smart Matrix Studio V44 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
     parser.add_argument("--porta", type=str, default=PORTA_GRBL, help="Porta serial do GRBL")
     parser.add_argument("--origem-esquerda", action="store_true", help="Define (0,0) na extremidade esquerda em vez da direita")
@@ -6607,14 +5982,17 @@ def main():
 
     if args.simulado:
         SIMULADO = True
-    if args.origem_esquerda:
-        ORIGEM_X_NA_DIREITA = False
-    if args.sinal_x < 0:
-        SINAL_EIXO_X = -1.0
+    # Conversao X fixa na fronteira GRBL; opcoes antigas nao alteram a geometria.
 
     if carregar_calibracao_matriz():
         registrar_log(f"Calibracao carregada de {ARQUIVO_CALIBRACAO_MATRIZ} (sobrescreve os PONTO_A..D do codigo): "
                       f"A={PONTO_A} B={PONTO_B} C={PONTO_C} D={PONTO_D}", "aviso")
+    if carregar_janela_plotagem() and USAR_JANELA_PLOTAGEM:
+        registrar_log(
+            f"Area de plotagem carregada ({MODO_JANELA_PLOTAGEM}): "
+            f"X=[{PLOT_X_MIN}, {PLOT_X_MAX}] Y=[{PLOT_Y_MIN}, {PLOT_Y_MAX}]",
+            "aviso",
+        )
     for aviso in validar_cantos():
         registrar_log(f"ATENCAO CANTOS: {aviso}", "aviso")
     _grbl_global = ControladorGRBL()
@@ -6626,10 +6004,11 @@ def main():
         registrar_log("GRBL nao esta pronto; Z mantido bloqueado.", "erro")
 
     _reset_global = ControladorResetArduino()
-    _reset_global.conectar(PORTA_ARDUINO_RESET)
+    _reset_global.conectar("SIMULADO" if SIMULADO else PORTA_ARDUINO_RESET)
 
-    matriz_inicial = gerar_padrao_teste("flor", NIVEIS_MAX)
-    atualizar_matriz_global(matriz_inicial, "Flor Central (50,50)")
+    # Inicializa sem imagem ou trajetoria de demonstracao.
+    matriz_inicial = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
+    atualizar_matriz_global(matriz_inicial, "Aguardando imagem")
 
     t_tel = threading.Thread(target=monitorar_telemetria, daemon=True)
     t_tel.start()
@@ -6637,7 +6016,7 @@ def main():
     servidor = ThreadingHTTPServer(("127.0.0.1", args.http_port), StudioRequestHandler)
     porta_http = servidor.server_address[1]
     url = f"http://127.0.0.1:{porta_http}"
-    registrar_log(f"Smart Matrix Studio v2.0 (G-code XY + Z GPIO) iniciado em {url}")
+    registrar_log(f"Smart Matrix Studio V46 (X logico invertido na fronteira GRBL) iniciado em {url}")
 
     try:
         webbrowser.open(url)

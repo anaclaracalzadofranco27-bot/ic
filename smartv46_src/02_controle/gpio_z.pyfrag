@@ -1,0 +1,480 @@
+# =============================================================================
+# 1. CONTROLE DO EIXO Z (SEQUÊNCIA EXATA DA FOTO + PULSOS/MS CONFIGURÁVEIS)
+# =============================================================================
+def obter_pulsos_para_nivel(nivel_z):
+    """Retorna a quantidade de pulsos configurada pelo usuário para o nível (1 a 8)."""
+    idx = max(0, min(NIVEIS_MAX - 1, int(nivel_z) - 1))
+    if USAR_PULSOS_FIXOS:
+        return max(1, int(NUM_PULSOS_Z))
+    if idx < len(PULSOS_POR_NIVEL):
+        return max(1, int(PULSOS_POR_NIVEL[idx]))
+    return max(1, int(NUM_PULSOS_Z))
+
+
+def configurar_parametros_pulsos_z(
+    on_ms=None,
+    off_ms=None,
+    pausa_ms=None,
+    num_pulsos_fixo=None,
+    pulsos_por_nivel=None,
+    usar_fixo=None,
+    pinos_gpio=None,
+):
+    global TEMPO_ON_Z_S, TEMPO_OFF_Z_S, PAUSA_ANTES_Z_S, NUM_PULSOS_Z, PULSOS_POR_NIVEL, USAR_PULSOS_FIXOS, PINOS_GPIO_Z
+
+    # Valida primeiro, para impedir configuracoes parciais ou silenciosamente ignoradas.
+    for nome, valor, minimo, maximo in (
+        ("ON", on_ms, 1, 2000), ("OFF", off_ms, 0, 2000),
+        ("Pausa", pausa_ms, 0, 2000),
+    ):
+        if valor is not None and (not math.isfinite(float(valor)) or not minimo <= float(valor) <= maximo):
+            raise ValueError(f"{nome} deve estar em {minimo}..{maximo} ms")
+    if num_pulsos_fixo is not None and not 1 <= int(num_pulsos_fixo) <= 500:
+        raise ValueError("Pulsos fixos devem estar em 1..500")
+    if pulsos_por_nivel is not None:
+        partes_teste = ([int(x.strip()) for x in pulsos_por_nivel.split(",") if x.strip()]
+                        if isinstance(pulsos_por_nivel, str) else [int(x) for x in pulsos_por_nivel])
+        if len(partes_teste) not in (1, NIVEIS_MAX) or any(not 1 <= x <= 500 for x in partes_teste):
+            raise ValueError("Informe 1 ou 8 valores de pulsos, cada um entre 1 e 500")
+    if on_ms is not None:
+        TEMPO_ON_Z_S = float(on_ms) / 1000.0
+    if off_ms is not None:
+        TEMPO_OFF_Z_S = float(off_ms) / 1000.0
+    if pausa_ms is not None:
+        PAUSA_ANTES_Z_S = float(pausa_ms) / 1000.0
+    if num_pulsos_fixo is not None:
+        NUM_PULSOS_Z = int(num_pulsos_fixo)
+    if usar_fixo is not None:
+        USAR_PULSOS_FIXOS = bool(usar_fixo)
+
+    if pulsos_por_nivel is not None:
+        if isinstance(pulsos_por_nivel, str):
+            partes = [int(x.strip()) for x in pulsos_por_nivel.split(",") if x.strip()]
+        else:
+            partes = [int(x) for x in pulsos_por_nivel]
+        if len(partes) == 1:
+            NUM_PULSOS_Z = max(1, partes[0])
+            PULSOS_POR_NIVEL = [NUM_PULSOS_Z] * NIVEIS_MAX
+        elif len(partes) >= NIVEIS_MAX:
+            PULSOS_POR_NIVEL = [max(1, p) for p in partes[:NIVEIS_MAX]]
+
+    if pinos_gpio is not None:
+        if isinstance(pinos_gpio, str):
+            novos_pinos = [int(x.strip()) for x in pinos_gpio.split(",") if x.strip()]
+        else:
+            novos_pinos = [int(x) for x in pinos_gpio]
+        if len(novos_pinos) == NIVEIS_MAX and novos_pinos != PINOS_GPIO_Z:
+            PINOS_GPIO_Z = novos_pinos
+            inicializar_gpio_z()
+
+    resumo_niveis = ", ".join(f"Z{i+1}={obter_pulsos_para_nivel(i+1)}p(GPIO{PINOS_GPIO_Z[i]})" for i in range(NIVEIS_MAX))
+    msg = (
+        f"Pulsos Z configurados: ON={TEMPO_ON_Z_S*1000:.1f}ms | OFF={TEMPO_OFF_Z_S*1000:.1f}ms | "
+        f"Pausa={PAUSA_ANTES_Z_S*1000:.1f}ms | [{resumo_niveis}]"
+    )
+    registrar_log(msg, "ok")
+    registrar_terminal("SYS", msg, "ok")
+    return obter_estado_config_z()
+
+
+def obter_estado_config_z():
+    return {
+        "pinos_gpio_z": list(PINOS_GPIO_Z),
+        "z_on_ms": round(TEMPO_ON_Z_S * 1000.0, 2),
+        "z_off_ms": round(TEMPO_OFF_Z_S * 1000.0, 2),
+        "pausa_z_ms": round(PAUSA_ANTES_Z_S * 1000.0, 2),
+        "num_pulsos_z": NUM_PULSOS_Z,
+        "usar_pulsos_fixos": USAR_PULSOS_FIXOS,
+        "pulsos_por_nivel": [obter_pulsos_para_nivel(i + 1) for i in range(NIVEIS_MAX)],
+        "pulsos_tabela_custom": list(PULSOS_POR_NIVEL),
+    }
+
+
+# Um unico intertravamento protege criacao, troca de modo, testes e todos os pulsos.
+trava_gpio_z = threading.RLock()
+
+
+def obter_modo_z_efetivo():
+    """Estados exclusivos derivados da conexao efetiva; nunca de lista de objetos GPIO."""
+    grbl = globals().get("_grbl_global")
+    if grbl is None or getattr(grbl, "ser", None) is None:
+        return "desconectado"
+    virtual = bool(getattr(grbl, "modo_simulacao", False))
+    fisico = bool(getattr(grbl, "conexao_real", False))
+    porta_virtual = str(getattr(grbl, "porta_atual", "")).upper() == "SIMULADO"
+    if (virtual and fisico) or (SIMULADO and fisico) or (porta_virtual and fisico):
+        return "inconsistente"
+    if (virtual or porta_virtual) and not fisico:
+        return "simulacao"
+    if SIMULADO and not virtual:
+        return "inconsistente"
+    if not fisico:
+        return "desconectado"
+    return "completo" if MODO_Z_FISICO_HABILITADO else "teste_xy"
+
+
+def obter_estado_modo_z():
+    modo = obter_modo_z_efetivo()
+    return {
+        "modo": modo,
+        "fisico_habilitado": modo == "completo",
+        "gpio_inicializado": len(reles_z) == len(PINOS_GPIO_Z) and len(reles_z) > 0,
+        "simulado": modo == "simulacao",
+        "mensagem": {
+            "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
+            "teste_xy": "Teste fisico XY: relés Z bloqueados.",
+            "completo": "Z fisico habilitado: operar somente apos Home XY.",
+            "desconectado": "GRBL desconectado; Z fisico bloqueado.",
+            "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
+        }[modo],
+    }
+
+
+def _desligar_e_liberar_reles_z():
+    """Chamado apenas com trava_gpio_z adquirida."""
+    for rele in tuple(reles_z):
+        try:
+            rele.off()
+        except Exception as exc:
+            registrar_log(f"Nao foi possivel desligar rele Z: {exc}", "erro")
+        try:
+            rele.close()
+        except Exception as exc:
+            registrar_log(f"Nao foi possivel liberar GPIO Z: {exc}", "erro")
+    reles_z.clear()
+
+
+def bloquear_z_fisico(motivo="Modo Teste fisico XY: Z bloqueado"):
+    """Desarma e libera objetos fisicos; seguro mesmo se GRBL mudar para simulacao."""
+    global MODO_Z_FISICO_HABILITADO
+    with trava_gpio_z:
+        MODO_Z_FISICO_HABILITADO = False
+        _desligar_e_liberar_reles_z()
+    registrar_log(f"Z fisico desabilitado: {motivo}", "aviso")
+    return True
+
+
+def inicializar_gpio_z():
+    """Nunca configura saidas fisicas para GRBL virtual ou no modo Teste XY."""
+    with trava_gpio_z:
+        _desligar_e_liberar_reles_z()
+        modo = obter_modo_z_efetivo()
+        if modo != "completo":
+            registrar_log(f"GPIO Z nao inicializado (modo={modo}).", "info")
+            return False
+        if not GPIO_DISPONIVEL or OutputDevice is None:
+            registrar_log("GPIO fisico indisponivel; Z mantido bloqueado.", "erro")
+            return False
+        try:
+            for pino in PINOS_GPIO_Z:
+                reles_z.append(OutputDevice(pino, active_high=RELE_ATIVO_ALTO, initial_value=False))
+        except Exception as exc:
+            _desligar_e_liberar_reles_z()
+            registrar_log(f"Falha critica ao inicializar GPIO Z: {exc}", "erro")
+            return False
+        registrar_log(f"GPIO Z fisico inicializado, {len(reles_z)} reles em repouso.", "ok")
+        return True
+
+
+def habilitar_z_fisico():
+    """Arma Z apenas com CNC realmente conectada, Home XY valido e Idle confirmado."""
+    global MODO_Z_FISICO_HABILITADO
+    with trava_gpio_z:
+        grbl = globals().get("_grbl_global")
+        if (grbl is None or getattr(grbl, "ser", None) is None
+                or not getattr(grbl, "conexao_real", False)
+                or getattr(grbl, "modo_simulacao", False)
+                or str(getattr(grbl, "porta_atual", "")).upper() == "SIMULADO"
+                or SIMULADO):
+            return False, "Z fisico proibido sem conexao GRBL fisica nao simulada."
+        if not getattr(grbl, "home_xy_referenciado", False):
+            return False, "Execute Home XY por chaves antes de habilitar Z fisico."
+        if not GPIO_DISPONIVEL or OutputDevice is None:
+            return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
+        if abortar_job_evento.is_set() or _job_abortar:
+            return False, "Operacao abortada: Z fisico nao habilitado."
+        status = ler_status_com_retentativa(grbl)
+        if not status.startswith("<Idle"):
+            return False, f"GRBL precisa estar Idle para habilitar Z ({status})."
+        if any(p in pinos_ativos(status) for p in "XY"):
+            return False, "Chaves X/Y acionadas: Z fisico nao habilitado."
+        MODO_Z_FISICO_HABILITADO = True
+        if not inicializar_gpio_z():
+            MODO_Z_FISICO_HABILITADO = False
+            _desligar_e_liberar_reles_z()
+            return False, "Nao foi possivel inicializar fisicamente os reles Z."
+        return True, "Z armado em repouso; ciclo pode iniciar fora da area. Pulsos somente em pinos validados."
+
+def ler_status_com_retentativa(grbl, tentativas=3, timeout=0.7):
+    status = ""
+    for i in range(tentativas):
+        status = grbl.ler_status_grbl(timeout=timeout)
+        if status:
+            break
+        registrar_log(f"Sem resposta ao '?' (tentativa {i + 1}/{tentativas})", "aviso")
+        time.sleep(0.05)
+    return status
+    
+def validar_conexao_fisica_z(alvo_xy=None):
+    modo = obter_modo_z_efetivo()
+    if modo == "simulacao" and alvo_xy is None:
+        return True, ""
+    if modo == "inconsistente":
+        return False, "Modo simulado e GRBL fisico inconsistentes; relés Z bloqueados."
+    if modo == "desconectado":
+        return False, "Bloqueado: GRBL fisico nao conectado."
+    if modo == "teste_xy":
+        return False, "Teste fisico XY: Z fisico bloqueado; habilite-o expressamente apos Home XY."
+    grbl = globals()["_grbl_global"]
+    if not getattr(grbl, "home_xy_referenciado", False):
+        return False, "Home XY nao referenciado: Z bloqueado."
+    status = ler_status_com_retentativa(grbl)
+    if not status.startswith("<Idle"):
+        return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
+    if any(p in pinos_ativos(status) for p in "XY"):
+        return False, "Fim de curso X/Y acionado; Z bloqueado."
+    if modo != "simulacao" and not PINO_REF_CONFIRMADO:
+        return False, "Confirme o centro de um pino na area Z primeiro."
+    if not (RE_WPOS.search(status) or RE_MPOS.search(status)):
+        return False, "Z bloqueado: status sem coordenadas."
+    x,y = grbl.wpos[:2]
+    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
+        return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
+    if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
+        return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
+    if abortar_job_evento.is_set() or _job_abortar:
+        return False, "Z bloqueado: operacao abortada."
+    return True, ""
+
+
+def aguardar_liberacao_z():
+    """Intertravamento de Z: pausa nao permite iniciar o proximo pulso."""
+    while _job_pausado and not _job_abortar and not abortar_job_evento.is_set() and sistema_ativo.is_set():
+        time.sleep(0.025)
+    return sistema_ativo.is_set() and not _job_abortar and not abortar_job_evento.is_set()
+
+
+def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None):
+    info = {"pulsos": 0, "tempo_ms": 0, "pino_gpio": None, "erro": ""}
+    try:
+        sensor = int(nivel_z)
+        if not 1 <= sensor <= NIVEIS_MAX:
+            raise ValueError(f"nivel fora de 1-{NIVEIS_MAX}: {sensor}")
+        num_batidas = int(pulsos_override) if pulsos_override is not None else obter_pulsos_para_nivel(sensor)
+        t_on = float(on_ms_override) / 1000.0 if on_ms_override is not None else TEMPO_ON_Z_S
+        t_off = float(off_ms_override) / 1000.0 if off_ms_override is not None else TEMPO_OFF_Z_S
+    except (TypeError, ValueError, OverflowError) as exc:
+        info["erro"] = f"Parametros de Z invalidos: {exc}"
+        return False, info
+    info["pino_gpio"] = PINOS_GPIO_Z[sensor - 1]
+    if not 1 <= num_batidas <= 500 or not 0.001 <= t_on <= 2.0 or not 0 <= t_off <= 2.0:
+        info["erro"] = "Pulsos/tempos Z fora da faixa (1..500, ON 1..2000 ms, OFF 0..2000 ms)."
+        return False, info
+
+    t_inicio = time.perf_counter()
+    with trava_gpio_z:
+        permitido, motivo = validar_conexao_fisica_z(alvo_xy)
+        if not permitido:
+            info["erro"] = motivo
+            return False, info
+        modo = obter_modo_z_efetivo()
+        if modo == "completo" and (not GPIO_DISPONIVEL or len(reles_z) != len(PINOS_GPIO_Z)):
+            info["erro"] = "GPIO fisico Z nao inicializado: acao bloqueada."
+            return False, info
+        if modo not in ("simulacao", "completo"):
+            info["erro"] = f"Modo Z nao autorizado: {modo}"
+            return False, info
+
+        ESTADO_ESTUDIO["z_atual"] = sensor
+        try:
+            return _acionar_pulsos_z_protegidos(
+                sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy
+            )
+        finally:
+            ESTADO_ESTUDIO["z_atual"] = 0
+
+
+def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inicio, modo, alvo_xy=None):
+    """Somente modo COMPLETO possui ramo que chama OutputDevice.on()."""
+    pulsos_realizados = 0
+    if modo == "simulacao":
+        for i in range(num_batidas):
+            if not aguardar_liberacao_z():
+                break
+            if abortar_job_evento.wait(t_on):
+                break
+            pulsos_realizados += 1
+            if i < num_batidas - 1 and abortar_job_evento.wait(t_off):
+                break
+    elif modo == "completo":
+        rele = reles_z[sensor - 1]
+        try:
+            for i in range(num_batidas):
+                if not aguardar_liberacao_z():
+                    break
+                # Reavaliar autorizacao imediatamente ANTES de cada pulso fisico.
+                pronto, motivo = validar_conexao_fisica_z(alvo_xy)
+                if not pronto:
+                    info["erro"] = motivo
+                    break
+                if abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set():
+                    break
+                if _job_pausado:
+                    # Nao perder pulsos: aguardar retomada e obter status novo.
+                    while _job_pausado:
+                        if not aguardar_liberacao_z():
+                            break
+                    if not aguardar_liberacao_z():
+                        break
+                    pronto, motivo = validar_conexao_fisica_z(alvo_xy)
+                    if not pronto or _job_pausado or abortar_job_evento.is_set() or _job_abortar:
+                        info["erro"] = motivo or "Z interrompido antes do pulso."
+                        break
+                rele.on()
+                try:
+                    # Event.wait acorda imediatamente ao clicar Abortar, ao
+                    # contrario de time.sleep(t_on), que segurava o rele ligado.
+                    interrompeu = abortar_job_evento.wait(t_on)
+                finally:
+                    rele.off()
+                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                    break
+                pulsos_realizados += 1
+                if i < num_batidas - 1 and abortar_job_evento.wait(t_off):
+                    break
+        finally:
+            rele.off()
+    else:
+        info["erro"] = "Modo Z invalido: nenhum pulso realizado."
+        return False, info
+
+    info["pulsos"] = pulsos_realizados
+    info["tempo_ms"] = int((time.perf_counter() - t_inicio) * 1000)
+    if pulsos_realizados != num_batidas:
+        info["erro"] = info["erro"] or "Z interrompido antes do fim da sequencia de pulsos."
+        return False, info
+    return True, info
+
+
+def acionar_sequencia_cabecote(ate_nivel=8, pulsos_por_pino=None, on_ms=None, off_ms=None):
+    ate_nivel = max(1, min(NIVEIS_MAX, int(ate_nivel)))
+    registrar_log(
+        f"[SEQUENCIA CABECOTE] Acionando pinos na ordem {PINOS_GPIO_Z[:ate_nivel]} "
+        f"(ON={(on_ms if on_ms is not None else TEMPO_ON_Z_S*1000):.1f}ms)...",
+        "info",
+    )
+    total_pulsos = 0
+    falhou = False
+    t0 = time.perf_counter()
+    for nv in range(1, ate_nivel + 1):
+        if abortar_job_evento.is_set():
+            break
+        ok, info = acionar_eixo_z(nv, pulsos_override=pulsos_por_pino, on_ms_override=on_ms, off_ms_override=off_ms)
+        total_pulsos += info.get("pulsos", 0)
+        if not ok:
+            falhou = True
+        registrar_terminal(
+            "Z-SEQ",
+            f"Ordem #{nv} -> GPIO {PINOS_GPIO_Z[nv-1]} acionado ({info.get('pulsos', 0)} pulsos, {info.get('tempo_ms', 0)} ms)",
+            "ok" if ok else "erro",
+        )
+        if not ok:
+            break
+    ESTADO_ESTUDIO["z_atual"] = 0
+    dt_ms = int((time.perf_counter() - t0) * 1000)
+    sucesso = not falhou and not abortar_job_evento.is_set()
+    registrar_log(f"[SEQUENCIA CABECOTE] {('Concluida' if sucesso else 'Interrompida')} ({total_pulsos} pulsos em {dt_ms} ms).", "ok" if sucesso else "erro")
+    return sucesso
+
+
+def testar_reles_um_a_um(tempo_ligado_s=0.5):
+    """Simulacao jamais percorre uma lista de objetos reais previamente inicializados."""
+    if not (0.01 <= float(tempo_ligado_s) <= 2.0):
+        registrar_log("Teste Z rejeitado: tempo fora de 0.01..2.0s.", "erro")
+        return False
+    with trava_gpio_z:
+        permitido, erro = validar_conexao_fisica_z()
+        if not permitido:
+            registrar_log(f"Teste sequencial Z bloqueado: {erro}", "erro")
+            return False
+        modo = obter_modo_z_efetivo()
+        if modo not in ("simulacao", "completo"):
+            registrar_log(f"Teste sequencial Z rejeitado: modo {modo}.", "erro")
+            return False
+        if modo == "completo" and (not GPIO_DISPONIVEL or len(reles_z) != NIVEIS_MAX):
+            registrar_log("Teste Z bloqueado: relés fisicos nao inicializados.", "erro")
+            return False
+        try:
+            for i, pino in enumerate(PINOS_GPIO_Z, start=1):
+                if not aguardar_liberacao_z():
+                    return False
+                ESTADO_ESTUDIO["z_atual"] = i
+                if modo == "simulacao":
+                    registrar_log(f"[TESTE SIMULADO] Z{i} GPIO {pino}: sem energia fisica.", "info")
+                    time.sleep(tempo_ligado_s)
+                    continue
+                pronto, motivo = validar_conexao_fisica_z()
+                if not pronto:
+                    registrar_log(f"Teste Z interrompido: {motivo}", "erro")
+                    return False
+                rele = reles_z[i - 1]
+                try:
+                    rele.on()
+                    # Teste manual Z tambem precisa desligar ao receber Abortar.
+                    interrompeu = abortar_job_evento.wait(tempo_ligado_s)
+                finally:
+                    rele.off()
+                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                    return False
+                if i < NIVEIS_MAX and abortar_job_evento.wait(0.3):
+                    return False
+        finally:
+            if modo == "completo":
+                for rele in reles_z:
+                    rele.off()
+            ESTADO_ESTUDIO["z_atual"] = 0
+        registrar_log(f"Teste sequencial Z ({modo}) concluido.", "ok")
+        return True
+
+
+def perguntar_config_pulsos_interativo():
+    print("\n" + "=" * 72)
+    print("  CONFIGURAÇÃO DO CABEÇOTE Z — SEQUÊNCIA OFICIAL DOS PINOS (DA IMAGEM)")
+    print(f"  Ordem exata de ativação GPIO: {PINOS_GPIO_Z}")
+    print("=" * 72)
+    try:
+        in_on = input(f"  1) Duração do pulso LIGADO em ms [Enter = {TEMPO_ON_Z_S*1000:.1f} ms]: ").strip()
+        on_ms = float(in_on.replace(",", ".")) if in_on else TEMPO_ON_Z_S * 1000.0
+
+        in_off = input(f"  2) Intervalo DESLIGADO entre pulsos em ms [Enter = {TEMPO_OFF_Z_S*1000:.1f} ms]: ").strip()
+        off_ms = float(in_off.replace(",", ".")) if in_off else TEMPO_OFF_Z_S * 1000.0
+
+        in_pausa = input(f"  3) Pausa antes de acionar Z em ms [Enter = {PAUSA_ANTES_Z_S*1000:.1f} ms]: ").strip()
+        pausa_ms = float(in_pausa.replace(",", ".")) if in_pausa else PAUSA_ANTES_Z_S * 1000.0
+
+        atual_str = ",".join(str(obter_pulsos_para_nivel(i + 1)) for i in range(NIVEIS_MAX))
+        print("  4) Quantidade de pulsos por nível (Z1 a Z8):")
+        print("     - Digite 8 valores separados por vírgula (ex: 1,2,3,4,5,6,7,8 ou 2,4,6,8,10,12,14,16)")
+        print(f"     - Ou digite 1 único número (ex: {NUM_PULSOS_Z}) para usar esse nº de pulsos em todos os níveis")
+        in_pulsos = input(f"     Pulsos [Enter = manter {atual_str}]: ").strip()
+
+        if in_pulsos:
+            partes = [int(x.strip()) for x in in_pulsos.split(",") if x.strip()]
+            if len(partes) == 1:
+                configurar_parametros_pulsos_z(
+                    on_ms=on_ms, off_ms=off_ms, pausa_ms=pausa_ms,
+                    num_pulsos_fixo=partes[0], pulsos_por_nivel=[partes[0]] * NIVEIS_MAX, usar_fixo=True
+                )
+            else:
+                while len(partes) < NIVEIS_MAX:
+                    partes.append(partes[-1])
+                configurar_parametros_pulsos_z(
+                    on_ms=on_ms, off_ms=off_ms, pausa_ms=pausa_ms,
+                    pulsos_por_nivel=partes[:NIVEIS_MAX], usar_fixo=False
+                )
+        else:
+            configurar_parametros_pulsos_z(on_ms=on_ms, off_ms=off_ms, pausa_ms=pausa_ms)
+    except (EOFError, KeyboardInterrupt):
+        print("\nMantendo configuração padrão de pulsos.")
+    except Exception as e:
+        registrar_log(f"Aviso ao ler configuração interativa: {e}. Mantendo valores atuais.", "aviso")

@@ -1,0 +1,577 @@
+class StudioRequestHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _enviar_json(self, dados, status=200):
+        corpo = json.dumps(dados, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            corpo = HTML_CONCEITUAL.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+            return
+
+        if parsed.path == "/api/matrix":
+            with _estado_projeto_lock:
+                fonte = obter_estado_fontes_job()
+                matriz = _matriz_atual.tolist() if _matriz_atual is not None else []
+                gcode = (list(estado_importacao_gcode["linhas"] or []) if _repositorio_projeto.fonte_ativa() == "gcode"
+                         else list(_gcode_atual))
+                pins = int(np.count_nonzero(_matriz_atual)) if _matriz_atual is not None else 0
+                linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
+                coord = obter_estado_coordenadas()
+                # Nao sobrescrever a matriz de IA: o G-code importado possui
+                # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
+                programa_importado = estado_importacao_gcode["programa"]
+                gcode_preview = (
+                    gerar_preview_gcode_malha(programa_importado)
+                    if fonte["fonte_ativa"] == "gcode" and programa_importado is not None
+                    else None
+                )
+            self._enviar_json({
+                "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
+                "gcode_preview": gcode_preview,
+                "usar_parametros_arquivo": fonte["usar_parametros_arquivo"],
+                "linhas_importadas": linhas_importadas,
+                "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
+            })
+            return
+
+        if parsed.path == "/api/status":
+            # Durante operacao, o executor/Home e dono das consultas seriais.
+            # A interface le a ultima telemetria sem criar fila de comandos ?.
+            if not (_job_em_execucao or _operacao_manual):
+                _grbl_global.atualizar_status()
+            self._enviar_json({
+                "porta_grbl": _grbl_global.porta_atual,
+                "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
+                "modo_z": obter_estado_modo_z(),
+                "estado_grbl": _grbl_global.estado,
+                "wpos": _grbl_global.wpos,
+                "wpos_grbl": _grbl_global.wpos_grbl,
+                "mpos": _grbl_global.mpos,
+                "pinos_ativos": _grbl_global.pinos_pn,
+                "wcs": _grbl_global.wcs_ativo,
+                "coord": obter_estado_coordenadas(),
+                "idx": list(mm_fisico_para_indice(_grbl_global.wpos[0], _grbl_global.wpos[1])),
+                "job": _job_progresso,
+                "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
+                "sonda_y2": dict(_estado_sonda_y2),
+                "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
+            })
+            return
+
+        self._enviar_json({"erro": "Rota nao encontrada"}, 404)
+
+    def do_POST(self):
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE
+        tamanho = int(self.headers.get("Content-Length", 0))
+        if tamanho > 6_000_000:
+            self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
+            return
+        try:
+            bruto = self.rfile.read(tamanho).decode("utf-8") if tamanho > 0 else "{}"
+            dados = json.loads(bruto) if bruto else {}
+            if not isinstance(dados, dict):
+                raise ValueError("JSON deve conter um objeto.")
+        except (UnicodeError, ValueError) as exc:
+            self._enviar_json({"ok": False, "erro": f"Requisicao invalida: {exc}"}, 400)
+            return
+        acao = dados.get("action", "")
+        # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
+        # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
+        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
+            acao == "calibrar_caixa_fisica" and dados.get("etapa") == "testar_perimetro"
+        ) or (
+            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort")
+        )
+        if simultanea:
+            return self._executar_acao_com_erros(acao, dados)
+        if not reservar_operacao_manual():
+            self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
+            return
+        try:
+            return self._executar_acao_com_erros(acao, dados)
+        finally:
+            liberar_operacao_manual()
+
+    def _executar_acao_com_erros(self, acao, dados):
+        try:
+            return self._executar_acao_POST(acao, dados)
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            registrar_log(f"Acao {acao} rejeitada: {exc}", "erro")
+            self._enviar_json({"ok": False, "erro": str(exc)}, 400)
+        except RuntimeError as exc:
+            # Erros de estado da CNC (chave nao detectada, limite de busca,
+            # Pn:Y ainda ativo, GRBL em Alarm ou comunicacao serial) sao
+            # esperados e precisam chegar ao operador, nunca como HTTP 500.
+            detalhe = str(exc) or "Operacao interrompida sem diagnostico."
+            registrar_log(f"Acao {acao} interrompida: {detalhe}", "erro")
+            self._enviar_json({
+                "ok": False, "erro": detalhe, "acao": acao,
+                "orientacao": (
+                    "Nao repita a sonda ate conferir GRBL Idle, Pn:Y, "
+                    "posicao proxima a C e sentido fisico de Y."
+                    if acao == "calibrar_y_oposto" else
+                    "Verifique estado do GRBL e registros da operacao."
+                ),
+            }, 409)
+        except Exception as exc:
+            registrar_log(f"Acao {acao} falhou: {type(exc).__name__}: {exc}", "erro")
+            self._enviar_json({
+                "ok": False,
+                "erro": "Falha interna inesperada; verifique os logs do SmartV42.",
+                "acao": acao,
+            }, 500)
+
+    def _executar_acao_POST(self, acao, dados):
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE, _imagem_origem
+
+        if acao == "carregar_gcode":
+            conteudo = dados.get("conteudo", "")
+            estado = carregar_gcode_importado(
+                conteudo, dados.get("nome", "arquivo.gcode"),
+                usar_parametros_arquivo=dados.get("usar_parametros_arquivo", False),
+            )
+            registrar_log(
+                f"G-code importado e selecionado: {estado['nome_gcode']} "
+                f"({estado['blocos_gcode']} blocos), independente da matriz.",
+                "ok",
+            )
+            self._enviar_json({"ok": True, "blocos": estado["blocos_gcode"], "fontes_job": estado})
+            return
+
+        if acao == "selecionar_fonte_job":
+            estado = selecionar_fonte_job(dados.get("fonte"))
+            self._enviar_json({"ok": True, "fontes_job": estado})
+            return
+
+        if acao == "remover_gcode_importado":
+            if dados.get("confirmado") is not True:
+                self._enviar_json({"ok": False, "erro": "Confirmacao explicita necessaria para remover o G-code."}, 400)
+                return
+            estado = remover_gcode_importado()
+            self._enviar_json({"ok": True, "fontes_job": estado})
+            return
+
+        if acao == "definir_parametros_gcode":
+            estado = definir_preferencia_parametros_gcode(dados.get("usar_parametros_arquivo"))
+            self._enviar_json({"ok": True, "fontes_job": estado})
+            return
+
+        if acao in ("corrigir_rotulos_fisicos_ab","config_coordenadas","calibrar_y_oposto","calibrar_caixa_fisica","inverter_motor_x_grbl","inverter_motor_y_grbl"):
+            raise ValueError("Configuracao antiga desativada no V44. Use Home e a referencia de um pino.")
+        if acao == "ir_xy_mm":
+            x,y=float(dados["x"]),float(dados["y"])
+            bloquear_z_fisico("Movimento manual XY")
+            ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
+            self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
+            return
+        if acao == "confirmar_primeiro_pino_job":
+            confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
+            self._enviar_json({"ok": True})
+            return
+        if acao == "confirmar_pino_ref":
+            global PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO
+            if dados.get("confirmado") is not True or not _grbl_global.home_xy_referenciado:
+                raise ValueError("Home valido e confirmacao visual do centro exigidos.")
+            bloquear_z_fisico("Referencia de pino alterada")
+            st=ler_status_com_retentativa(_grbl_global)
+            if not avaliar_status_para_mover(st)[0] or not (RE_WPOS.search(st) or RE_MPOS.search(st)):
+                raise ValueError("GRBL nao confirmou posicao Idle.")
+            x,y=_grbl_global.wpos[:2]
+            if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
+            PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
+            if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)
+            self._enviar_json({"ok":True,"coord":obter_estado_coordenadas()})
+            return
+        if acao == "config_janela_plotagem":
+            estado = configurar_janela_plotagem(
+                dados.get("usar_janela_plotagem"), dados.get("modo_janela_plotagem", "encaixar"),
+                dados.get("plot_x_min"), dados.get("plot_x_max"),
+                dados.get("plot_y_min"), dados.get("plot_y_max"),
+            )
+            self._enviar_json({"ok": True, "coord": estado})
+            return
+
+        if acao == "conectar_portas":
+            p_grbl = dados.get("porta_grbl", _grbl_global.porta_atual)
+            p_reset = dados.get("porta_reset", _reset_global.porta)
+            ok_grbl = _grbl_global.conectar(p_grbl)
+            # Conectar() desarma e fecha SEMPRE os GPIOs fisicos antes de trocar a porta.
+            ok_reset = _reset_global.conectar(p_reset)
+            self._enviar_json({"ok": bool(ok_grbl and ok_reset), "grbl": ok_grbl,
+                               "reset": ok_reset, "modo_z": obter_estado_modo_z()})
+            return
+
+        if acao == "definir_modo_z":
+            habilitar = dados.get("habilitar")
+            if not isinstance(habilitar, bool):
+                self._enviar_json({"ok": False, "erro": "Informe habilitar=true ou false."}, 400)
+                return
+            if habilitar:
+                if dados.get("confirmado") is not True:
+                    self._enviar_json({"ok": False, "erro": "Confirme explicitamente a habilitacao fisica de Z."}, 400)
+                    return
+                ok_z, mensagem = habilitar_z_fisico()
+            else:
+                ok_z = bloquear_z_fisico("Operador selecionou Teste fisico XY")
+                mensagem = "Teste fisico XY ativo: reles Z bloqueados."
+            self._enviar_json({"ok": ok_z, "mensagem": mensagem,
+                               "erro": None if ok_z else mensagem, "modo_z": obter_estado_modo_z()},
+                              200 if ok_z else 409)
+            return
+
+        if acao == "jog":
+            dx = float(dados.get("dx", 0.0))
+            dy = float(dados.get("dy", 0.0))
+            feed = float(dados.get("feed", FEED_RATE))
+            ok, detalhe = _grbl_global.executar_jog_ugs(dx=dx, dy=dy, feed=feed)
+            self._enviar_json({"ok": ok, "erro": None if ok else detalhe}, 200 if ok else 409)
+            return
+
+        if acao == "home_automatico":
+            if dados.get("seguranca_confirmada") is not True:
+                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+                return
+            ok, mensagem = iniciar_home_automatico(_grbl_global, int(dados.get("direcao_x",-1)), int(dados.get("direcao_y",-1)))
+            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
+                              200 if ok else 409)
+            return
+
+        if acao == "iniciar_home_xy":
+            if dados.get("seguranca_confirmada") is not True:
+                self._enviar_json({"ok": False, "erro": "Confirme a parada de emergencia fisica independente."}, 400)
+                return
+            direcao_x = int(dados.get("direcao_x", 0))
+            direcao_y = int(dados.get("direcao_y", 0))
+            if direcao_x not in (-1, 1) or direcao_y not in (-1, 1):
+                self._enviar_json({"ok": False, "erro": "Selecione o sentido de busca GRBL de X e Y."}, 400)
+                return
+            curso_x = float(dados.get("curso_x", 30))
+            curso_y = float(dados.get("curso_y", 30))
+            passo = float(dados.get("passo", 5.0))
+            feed = float(dados.get("feed", 500))
+            recuo_x = float(dados.get("recuo_x", 5.0))
+            recuo_y = float(dados.get("recuo_y", 15.0))
+            coord_x = float(dados.get("coord_x", ponto_home_xy()[0]))
+            coord_y = float(dados.get("coord_y", ponto_home_xy()[1]))
+            if not all(math.isfinite(v) for v in (curso_x, curso_y, passo, feed, recuo_x, recuo_y, coord_x, coord_y)):
+                self._enviar_json({"ok": False, "erro": "Parametros numericos invalidos para Home XY."}, 400)
+                return
+            if not _grbl_global.ser or (not _grbl_global.modo_simulacao and not _grbl_global.conexao_real):
+                self._enviar_json({"ok": False, "erro": "Conecte GRBL fisico ou simulador antes de iniciar Home XY."}, 409)
+                return
+            ok, mensagem = iniciar_home_xy_em_background(
+                _grbl_global, direcao_x=direcao_x, direcao_y=direcao_y,
+                curso_x=curso_x, curso_y=curso_y, passo=passo, feed=feed,
+                coord_x=coord_x, coord_y=coord_y, recuo=recuo_x, recuo_y=recuo_y,
+                seguranca_confirmada=True,
+            )
+            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem},
+                              200 if ok else 409)
+            return
+
+        if acao == "ugs_cmd":
+            cmd = dados.get("cmd", "")
+            if cmd in ("ir_g28","ir_g30","salvar_g28","salvar_g30","check_mode") or (cmd=="wcs" and dados.get("wcs")!="G54"):
+                raise ValueError("V44 usa exclusivamente G54 e Home pelas chaves.")
+            if cmd == "hold":
+                _job_pausado = True
+                if not _grbl_global.enviar_byte_tempo_real(b"!", "Feed Hold (!)"):
+                    raise RuntimeError("Falha de envio da pausa; use parada fisica se necessario.")
+            elif cmd == "resume":
+                if not _grbl_global.enviar_byte_tempo_real(b"~", "Cycle Start (~)"):
+                    raise RuntimeError("GRBL nao recebeu retomada; mantenha pausa e confira USB.")
+                _job_pausado = False
+            elif cmd == "abort":
+                # Prioridade absoluta: liberar a espera do job e enviar bytes
+                # realtime sem adquirir o lock serial da thread em movimento.
+                _job_abortar = True
+                _job_pausado = False
+                abortar_job_evento.set()
+                ok_parada = _grbl_global.parar_grbl()
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL; confirme parada na CNC."
+                            if ok_parada else
+                            "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
+                self._enviar_json({
+                    "ok": bool(ok_parada), "mensagem": mensagem,
+                    "erro": None if ok_parada else mensagem,
+                }, 200 if ok_parada else 503)
+                return
+            elif cmd == "jog_cancel":
+                _grbl_global.cancelar_jog()
+            elif cmd == "unlock":
+                _grbl_global.enviar_comando("$X")
+            elif cmd == "soft_reset":
+                _grbl_global.soft_reset()
+            elif cmd == "home_grbl":
+                self._enviar_json({"ok": False, "erro": "Home $H desabilitado: use Home XY por chaves sem Z."}, 409)
+                return
+            elif cmd in ("definir_home_manual", "zerar_x", "zerar_y"):
+                self._enviar_json({
+                    "ok": False,
+                    "erro": "Origem manual desativada: faca Home XY pelas chaves, com recuo de 2 mm."
+                }, 409)
+                return
+            elif cmd == "ir_zero_trabalho":
+                bloquear_z_fisico("Retorno manual a origem")
+                ok, detalhe = _grbl_global.voltar_origem()
+                if not ok:
+                    raise RuntimeError(f"Retorno a origem falhou: {detalhe}")
+            elif cmd == "ir_g28":
+                _grbl_global.ir_para_g28()
+            elif cmd == "salvar_g28":
+                _grbl_global.salvar_g28()
+            elif cmd == "ir_g30":
+                _grbl_global.ir_para_g30()
+            elif cmd == "salvar_g30":
+                _grbl_global.salvar_g30()
+            elif cmd == "check_mode":
+                _grbl_global.alternar_modo_check()
+            elif cmd == "wcs":
+                _grbl_global.selecionar_wcs(dados.get("wcs", "G54"))
+            elif cmd == "teste_t":
+                if not testar_reles_um_a_um():
+                    self._enviar_json({"ok": False, "erro": "Teste Z interrompido ou bloqueado."}, 409)
+                    return
+            elif cmd == "seq_cabecote":
+                if not acionar_sequencia_cabecote():
+                    self._enviar_json({"ok": False, "erro": "Sequencia Z interrompida ou bloqueada."}, 409)
+                    return
+            self._enviar_json({"ok": True})
+            return
+
+        if acao == "testar_z":
+            if _job_em_execucao:
+                self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
+                return
+            nv = int(dados.get("nivel", 1))
+            ok, info = acionar_eixo_z(nv)
+            self._enviar_json({"ok": ok, "info": info, "erro": None if ok else info.get("erro")}, 200 if ok else 409)
+            return
+
+        if acao == "config_cabecote":
+            try:
+                feed_novo = float(dados.get("feed", FEED_RATE))
+                if not math.isfinite(feed_novo) or not 50 <= feed_novo <= 5000:
+                    raise ValueError("Feed deve estar entre 50 e 5000 mm/min.")
+                parametros = {
+                    "on_ms": dados.get("on_ms"), "off_ms": dados.get("off_ms"),
+                    "pausa_ms": dados.get("pausa_ms"),
+                    "pulsos_por_nivel": dados.get("pulsos_por_nivel"),
+                    "usar_fixo": False,
+                }
+                configurar_parametros_pulsos_z(**parametros)
+                FEED_RATE = feed_novo
+            except (ValueError, TypeError) as exc:
+                self._enviar_json({"ok": False, "erro": str(exc)}, 400)
+                return
+            if _matriz_atual is not None:
+                atualizar_matriz_global(_matriz_bruta)
+            self._enviar_json({"ok": True})
+            return
+
+        if acao == "testar_trajetoria_xy":
+            if not _grbl_global.home_xy_referenciado:
+                raise ValueError("Execute Home antes do teste XY.")
+            with _estado_projeto_lock:
+                if _matriz_atual is None or not np.any(_matriz_atual): raise ValueError("Importe imagem primeiro.")
+                linhas,_,_=compilar_matriz_para_estudio(_matriz_atual)
+                prog=[b for b in analisar_gcode_hibrido("\n".join(linhas)) if b["tipo"]!="z"]
+                # Feed baixo fixo para primeiro teste. Nenhum GPIO/Arduino reset.
+                for b in prog:
+                    if b["tipo"]=="xy": b["feed"]=100.0
+                ok=executar_job_gcode_em_background(_grbl_global,prog,reset_ctrl=None,origem="teste_xy",nome_programa="Teste XY sem Z")
+            self._enviar_json({"ok":ok,"erro":None if ok else "Teste XY nao iniciado; confira log."},200 if ok else 409)
+            return
+        if acao == "iniciar_job":
+            if not _grbl_global.home_xy_referenciado:
+                self._enviar_json({"ok": False, "erro": "Home XY por chaves nao confirmado nesta conexao. Execute Home XY antes da plotagem."}, 409)
+                return
+            ok, mensagem = iniciar_job_selecionado(
+                _grbl_global, _reset_global,
+                fonte_esperada=dados.get("fonte_esperada"),
+                revisao_esperada=dados.get("revisao_esperada"),
+            )
+            self._enviar_json({"ok": ok, "mensagem": mensagem,
+                               "erro": None if ok else mensagem}, 200 if ok else 409)
+            return
+
+        if acao == "reset_mecanico":
+            if _grbl_global.modo_simulacao and not _reset_global.simulado:
+                self._enviar_json({"ok": False, "erro": "GRBL simulado: Arduino de reset REAL bloqueado."}, 409)
+                return
+            if not _grbl_global.modo_simulacao and _reset_global.simulado:
+                self._enviar_json({"ok": False, "erro": "Arduino de reset fisico nao conectado."}, 409)
+                return
+            sub = dados.get("subcmd", "completo")
+            if sub == "completo":
+                ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
+                if ok_reset:
+                    _imagem_origem = None
+                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8))
+                else:
+                    self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
+                    return
+            elif sub == "descer":
+                ok_reset, _ = _reset_global.descer_atuadores()
+            elif sub == "subir":
+                ok_reset, _ = _reset_global.subir_atuadores()
+            elif sub == "varrer":
+                ok_reset, _ = _reset_global.varrer_eixo_x_linha(250.0)
+            elif sub == "home":
+                ok_reset, _ = _reset_global.home_eixo_x_linha()
+            else:
+                self._enviar_json({"ok": False, "erro": "Subcomando reset desconhecido."}, 400)
+                return
+            self._enviar_json({"ok": bool(ok_reset)})
+            return
+
+        if acao == "gerar_padrao":
+            _imagem_origem = None
+            padrao = dados.get("padrao", "domo")
+            nova = gerar_padrao_teste(padrao, NIVEIS_MAX)
+            atualizar_matriz_global(nova, f"Padrao: {padrao.upper()}", descartar_importacao=True)
+            self._enviar_json({"ok": True})
+            return
+
+        if acao == "mudar_profundidade":
+            modo = dados.get("modo", "distancia")
+            if modo not in ("distancia", "luminancia", "binario"):
+                self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
+                return
+            if _imagem_origem is None and modo == "luminancia":
+                self._enviar_json({"ok": False, "erro": "Luminancia precisa da imagem original; importe uma imagem primeiro."}, 409)
+                return
+            MODO_PROFUNDIDADE = modo
+            if _imagem_origem is not None:
+                nova, _ = processar_imagem_para_matriz(_imagem_origem, modo_profundidade=modo)
+            elif _matriz_atual is not None:
+                mascara = ((_matriz_bruta if _matriz_bruta is not None else _matriz_atual) > 0).astype(np.uint8)
+                nova = mascara * NIVEIS_MAX if modo == "binario" else calcular_niveis_por_distancia(mascara, NIVEIS_MAX)
+            else:
+                self._enviar_json({"ok": False, "erro": "Nao ha matriz para reprocessar."}, 409)
+                return
+            atualizar_matriz_global(nova)
+            self._enviar_json({"ok": True})
+            return
+
+        if acao == "upload_imagem":
+            b64_str = dados.get("imagem_b64", "")
+            if "," in b64_str:
+                b64_str = b64_str.split(",", 1)[1]
+            raw = base64.b64decode(b64_str)
+            if Image is not None:
+                pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
+                _imagem_origem = pil_img.copy()
+                modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
+                if modo not in ("distancia", "luminancia", "binario"):
+                    self._enviar_json({"ok": False, "erro": "Modo de profundidade invalido."}, 400)
+                    return
+                nova, _ = processar_imagem_para_matriz(
+                    pil_img,
+                    modo_profundidade=modo,
+                )
+                MODO_PROFUNDIDADE = modo
+                atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True)
+            self._enviar_json({"ok": True})
+            return
+
+        if acao == "terminal_cmd":
+            cmd = dados.get("cmd", "")
+            res = executar_comando_terminal_integrado(cmd, _grbl_global, _reset_global)
+            if _matriz_atual is not None and res.get("atualizar_matriz"):
+                atualizar_matriz_global(_matriz_bruta)
+            self._enviar_json({
+                "ok": res.get("ok", True),
+                "resp": res.get("resposta", ""),
+                "historico": list(ESTADO_ESTUDIO["terminal"])[:60],  # mais recentes primeiro
+            })
+            return
+
+        if acao == "ler_settings_grbl":
+            _, _, cfg = _grbl_global.consultar_configuracoes_grbl()
+            linhas = [f"{k}={v}" for k, v in cfg.items()]
+            self._enviar_json({"ok": True, "linhas": linhas})
+            return
+
+        self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
+
+
+def main():
+    global _grbl_global, _reset_global, SIMULADO, ORIGEM_X_NA_DIREITA, SINAL_EIXO_X
+
+    parser = argparse.ArgumentParser(description="Smart Matrix Studio V44 (G-code XY + Z GPIO)")
+    parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
+    parser.add_argument("--porta", type=str, default=PORTA_GRBL, help="Porta serial do GRBL")
+    parser.add_argument("--origem-esquerda", action="store_true", help="Define (0,0) na extremidade esquerda em vez da direita")
+    parser.add_argument("--sinal-x", type=float, default=1.0, help="Sinal do eixo X (+1.0 ou -1.0)")
+    parser.add_argument("--http-port", type=int, default=0, help="Porta HTTP fixa (0 = automatica)")
+    args, _ = parser.parse_known_args()
+
+    if args.simulado:
+        SIMULADO = True
+    # Conversao X fixa na fronteira GRBL; opcoes antigas nao alteram a geometria.
+
+    if carregar_calibracao_matriz():
+        registrar_log(f"Calibracao carregada de {ARQUIVO_CALIBRACAO_MATRIZ} (sobrescreve os PONTO_A..D do codigo): "
+                      f"A={PONTO_A} B={PONTO_B} C={PONTO_C} D={PONTO_D}", "aviso")
+    if carregar_janela_plotagem() and USAR_JANELA_PLOTAGEM:
+        registrar_log(
+            f"Area de plotagem carregada ({MODO_JANELA_PLOTAGEM}): "
+            f"X=[{PLOT_X_MIN}, {PLOT_X_MAX}] Y=[{PLOT_Y_MIN}, {PLOT_Y_MAX}]",
+            "aviso",
+        )
+    for aviso in validar_cantos():
+        registrar_log(f"ATENCAO CANTOS: {aviso}", "aviso")
+    _grbl_global = ControladorGRBL()
+    grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
+    # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
+    # O operador habilita Z explicitamente na interface somente apos Home XY.
+    bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
+    if not grbl_conectado:
+        registrar_log("GRBL nao esta pronto; Z mantido bloqueado.", "erro")
+
+    _reset_global = ControladorResetArduino()
+    _reset_global.conectar("SIMULADO" if SIMULADO else PORTA_ARDUINO_RESET)
+
+    # Inicializa sem imagem ou trajetoria de demonstracao.
+    matriz_inicial = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
+    atualizar_matriz_global(matriz_inicial, "Aguardando imagem")
+
+    t_tel = threading.Thread(target=monitorar_telemetria, daemon=True)
+    t_tel.start()
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", args.http_port), StudioRequestHandler)
+    porta_http = servidor.server_address[1]
+    url = f"http://127.0.0.1:{porta_http}"
+    registrar_log(f"Smart Matrix Studio V46 (X logico invertido na fronteira GRBL) iniciado em {url}")
+
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+    try:
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        registrar_log("Encerrando Smart Matrix Studio...")
+    finally:
+        sistema_ativo.clear()
+        _grbl_global.parar_grbl()
+        _reset_global.fechar()
+
+
+if __name__ == "__main__":
+    main()
