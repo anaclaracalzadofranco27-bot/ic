@@ -118,3 +118,7 @@ O GRBL confirma a chegada XY. O controle dos pulsos Z usa a ultima publicacao Id
 ### Teste manual dos GPIOs Z
 
 Os testes manuais Z1 a Z8 e a sequencia de reles nao exigem `PINO_REF_CONFIRMADO`. A confirmacao da grade permanece na plotagem automatica, inclusive no primeiro pino. O teste manual continua exigindo XY referenciado e parado, posicao valida dentro da area Z e alinhamento com o centro nominal de um pino; o operador deve verificar fisicamente o alinhamento e a area livre antes de acionar. O teste nao altera a calibracao nem marca a grade como confirmada.
+
+### Teste direto de Z sem preparar o modo de plotagem
+
+O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Os botoes de modo passam a indicar a escolha para plotagem. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.

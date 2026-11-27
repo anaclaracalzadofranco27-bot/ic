@@ -861,6 +861,38 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(m.z_em_execucao.is_set())
                 grbl.ser.write.assert_not_called()
 
+    def test_z_manual_prepara_gpio_sem_armar_plotagem_nem_confirmar_grade(self):
+        import threading
+        from unittest.mock import Mock
+        grbl=m.ControladorGRBL()
+        grbl.ser=Mock()
+        grbl.conexao_real=True
+        grbl.modo_simulacao=False
+        grbl.porta_atual='TESTE_FISICO_VIRTUAL'
+        grbl._serial_sincronizada=True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
+        reles=[Mock() for _ in m.PINOS_GPIO_Z]
+        fabricante=Mock(side_effect=reles)
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'OutputDevice',fabricante,create=True), patch.object(m,'MODO_Z_FISICO_HABILITADO',False), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'reles_z',[]), patch.object(m,'_job_em_execucao',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
+            ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1)
+            self.assertTrue(ok,info)
+            self.assertEqual(info['pulsos'],2)
+            self.assertEqual(reles[0].on.call_count,2)
+            self.assertEqual(fabricante.call_count,len(m.PINOS_GPIO_Z))
+            for rele in reles:
+                rele.off.assert_called()
+                rele.close.assert_called_once()
+            self.assertEqual(m.reles_z,[])
+            self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+            self.assertFalse(m.PINO_REF_CONFIRMADO)
+            self.assertFalse(m.z_em_execucao.is_set())
+            grbl.ser.write.assert_not_called()
+            ok,info=m.acionar_eixo_z(1,alvo_xy=(-211.6,44.7))
+            self.assertFalse(ok)
+            self.assertEqual(reles[0].on.call_count,2)
+            self.assertEqual(fabricante.call_count,len(m.PINOS_GPIO_Z))
+
     def test_z_leitura_expirada_exige_atualizacao(self):
         import time
         from unittest.mock import Mock
