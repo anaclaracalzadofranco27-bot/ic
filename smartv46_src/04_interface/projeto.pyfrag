@@ -3,7 +3,6 @@
 # ==============================================================================
 
 _grbl_global = None
-_reset_global = None
 # Adaptadores legados para a API, telemetria e testes: centralizar MUTACOES
 # em RepositorioProjetoStudio, sem mudar o formato HTTP nem o HTML atual.
 _matriz_atual = None
@@ -210,7 +209,7 @@ class PreparadorJobStudio:
     def __init__(self, repositorio):
         self.repositorio = repositorio
 
-    def iniciar(self, grbl, reset_ctrl, fonte_esperada=None, revisao_esperada=None):
+    def iniciar(self, grbl, fonte_esperada=None, revisao_esperada=None):
         # Preserva lock da fonte ate confirmar a reserva do executor,
         # evitando um job de outra revisao por corrida entre requests.
         with self.repositorio.lock:
@@ -219,7 +218,6 @@ class PreparadorJobStudio:
                 return False, erro
             ok = executar_job_gcode_em_background(
                 grbl, plano.programa(),
-                reset_ctrl=reset_ctrl if plano.origem == "matriz" else None,
                 origem=plano.origem,
                 usar_parametros_arquivo=plano.usar_parametros_arquivo,
                 parametros_job=plano.configuracao,
@@ -233,7 +231,7 @@ class PreparadorJobStudio:
 _preparador_jobs = PreparadorJobStudio(_repositorio_projeto)
 
 
-def iniciar_job_selecionado(grbl, reset_ctrl, fonte_esperada=None, revisao_esperada=None):
-    return _preparador_jobs.iniciar(grbl, reset_ctrl, fonte_esperada, revisao_esperada)
+def iniciar_job_selecionado(grbl, fonte_esperada=None, revisao_esperada=None):
+    return _preparador_jobs.iniciar(grbl, fonte_esperada, revisao_esperada)
 
 

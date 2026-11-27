@@ -111,11 +111,11 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
-        for aba in ('operacao', 'posicionamento', 'area', 'z', 'reset', 'config'):
+        for aba in ('operacao', 'posicionamento', 'area', 'z', 'config'):
             self.assertIn(f'id="tab-{aba}"', html)
             self.assertIn(f'id="aba-{aba}"', html)
         self.assertIn('class="controles-fixos"', html)
-        for funcao in ('iniciarJob()', 'homeAutomatico()', 'alternarVista()', 'executarResetCompleto()', "acaoUGS('ir_zero_trabalho')", "abrirModal('modal-terminal')"):
+        for funcao in ('iniciarJob()', 'homeAutomatico()', 'alternarVista()', "acaoUGS('ir_zero_trabalho')", "abrirModal('modal-terminal')"):
             self.assertEqual(html.count(f'onclick="{funcao}"'), 1)
         for id_antigo in ('chk-usar-janela', 'sel-modo-janela', 'sel-wcs', 'badge-status-porta', 'janela-matriz-info'):
             self.assertNotIn(f'id="{id_antigo}"', html)
@@ -523,11 +523,21 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn("acaoUGS('zerar_x')",m.HTML_CONCEITUAL)
         self.assertNotIn('st.sonda_y2',m.HTML_CONCEITUAL)
 
+    def test_interface_sem_prensa_mecanica(self):
+        import inspect
+        self.assertFalse(hasattr(m, 'ControladorResetArduino'))
+        self.assertFalse(hasattr(m, 'PORTA_ARDUINO_RESET'))
+        self.assertFalse(hasattr(m, 'AUTO_RESET_APOS_PLOT'))
+        for antigo in ('tab-reset', 'aba-reset', 'sel-porta-reset', 'chk-auto-reset', 'executarResetCompleto', 'acaoReset', 'reset_mecanico'):
+            self.assertNotIn(antigo, m.HTML_CONCEITUAL)
+            self.assertNotIn(antigo, inspect.getsource(m.StudioRequestHandler._executar_acao_POST))
+        self.assertNotIn('reset_ctrl', inspect.signature(m.MotorExecucaoGCode).parameters)
+
     def test_comandos_obsoletos_nao_movem(self):
         from unittest.mock import Mock
         grbl=Mock()
         for cmd in ('$H','G28','G30','G92 X0','HOME_CAL','$3=0','$21=0'):
-            res=m.executar_comando_terminal_integrado(cmd,grbl,None)
+            res=m.executar_comando_terminal_integrado(cmd,grbl)
             self.assertFalse(res['ok'],cmd)
         self.assertEqual(grbl.mock_calls,[])
 
@@ -712,7 +722,7 @@ class SmartV46Tests(unittest.TestCase):
             grbl._falha_protocolo_nolock('ACK de movimento incerto')
             grbl.ser.estado='Alarm'
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
-                res=m.executar_comando_terminal_integrado('?',grbl,None)
+                res=m.executar_comando_terminal_integrado('?',grbl)
                 self.assertTrue(res['ok'],res)
                 self.assertIn('diagnostico bruto',res['resposta'])
                 self.assertIn('<Alarm',res['resposta'])
@@ -762,20 +772,20 @@ class SmartV46Tests(unittest.TestCase):
             grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=tuple(grbl.capturar_posicao().wco[:2]))
             self.assertTrue(grbl.home_xy_referenciado)
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
-                res=m.executar_comando_terminal_integrado('$101=38,632',grbl,None)
+                res=m.executar_comando_terminal_integrado('$101=38,632',grbl)
                 self.assertTrue(res['ok'],res)
                 self.assertIn(b'$101=38.632\n',[c.args[0] for c in escrever.call_args_list])
                 self.assertFalse(grbl.home_xy_referenciado)
                 for cmd in ('$100=0','$101=-1','$110=nan','$120=inf','$102=80'):
                     escrever.reset_mock()
-                    self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl,None)['ok'],cmd)
+                    self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
                     escrever.assert_not_called()
                 with patch.object(grbl,'_status_parado_nolock',return_value='<Run|MPos:0,0,0>'):
                     escrever.reset_mock()
-                    self.assertFalse(m.executar_comando_terminal_integrado('$110=300',grbl,None)['ok'])
+                    self.assertFalse(m.executar_comando_terminal_integrado('$110=300',grbl)['ok'])
                     escrever.assert_not_called()
                 for cmd in ('$100=50.994','$110=300','$111=300','$120=10','$121=10'):
-                    self.assertTrue(m.executar_comando_terminal_integrado(cmd,grbl,None)['ok'],cmd)
+                    self.assertTrue(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
 
     def test_consultas_terminal_nao_geram_polling_extra(self):
         import threading
@@ -784,7 +794,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl.conectar('SIMULADO'))
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 for consulta in ('$$','$G','$#'):
-                    self.assertTrue(m.executar_comando_terminal_integrado(consulta,grbl,None)['ok'])
+                    self.assertTrue(m.executar_comando_terminal_integrado(consulta,grbl)['ok'])
                 self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$$\n',b'$G\n',b'$#\n'])
 
     def test_recuperacao_aceita_status_intercalado_com_modal(self):

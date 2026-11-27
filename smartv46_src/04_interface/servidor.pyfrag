@@ -90,7 +90,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
     def do_POST(self):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE
         tamanho = int(self.headers.get("Content-Length", 0))
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
@@ -149,7 +149,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, AUTO_RESET_APOS_PLOT, FEED_RATE, _imagem_origem
+        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
@@ -191,12 +191,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "conectar_portas":
             p_grbl = dados.get("porta_grbl", _grbl_global.porta_atual)
-            p_reset = dados.get("porta_reset", _reset_global.porta)
+            p_reset = dados.get("porta_reset".porta)
             ok_grbl = _grbl_global.conectar(p_grbl)
             # Conectar() desarma e fecha SEMPRE os GPIOs fisicos antes de trocar a porta.
-            ok_reset = _reset_global.conectar(p_reset)
-            self._enviar_json({"ok": bool(ok_grbl and ok_reset), "grbl": ok_grbl,
-                               "reset": ok_reset, "modo_z": obter_estado_modo_z()})
+            self._enviar_json({"ok": bool(ok_grbl), "grbl": ok_grbl,
+                               "modo_z": obter_estado_modo_z()})
             return
 
         if acao == "jog":
@@ -247,8 +246,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             elif cmd in ("abort", "jog_cancel", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica. "
-                            "Arduino de reset nao e interrompido por este comando."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -319,10 +317,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if _matriz_atual is None or not np.any(_matriz_atual): raise ValueError("Importe imagem primeiro.")
                 linhas,_,_=compilar_matriz_para_estudio(_matriz_atual)
                 prog=[b for b in analisar_gcode_hibrido("\n".join(linhas)) if b["tipo"]!="z"]
-                # Feed baixo fixo para primeiro teste. Nenhum GPIO/Arduino reset.
+                # Feed baixo fixo para primeiro teste. Nenhum GPIO Z.
                 for b in prog:
                     if b["tipo"]=="xy": b["feed"]=100.0
-                ok=executar_job_gcode_em_background(_grbl_global,prog,reset_ctrl=None,origem="teste_xy",nome_programa="Teste XY sem Z")
+                ok=executar_job_gcode_em_background(_grbl_global,prog,origem="teste_xy",nome_programa="Teste XY sem Z")
             self._enviar_json({"ok":ok,"erro":None if ok else "Teste XY nao iniciado; confira log."},200 if ok else 409)
             return
         if acao == "iniciar_job":
@@ -330,42 +328,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": False, "erro": "Home XY por chaves nao confirmado nesta conexao. Execute Home XY antes da plotagem."}, 409)
                 return
             ok, mensagem = iniciar_job_selecionado(
-                _grbl_global, _reset_global,
+                _grbl_global,
                 fonte_esperada=dados.get("fonte_esperada"),
                 revisao_esperada=dados.get("revisao_esperada"),
             )
             self._enviar_json({"ok": ok, "mensagem": mensagem,
                                "erro": None if ok else mensagem}, 200 if ok else 409)
-            return
-
-        if acao == "reset_mecanico":
-            if _grbl_global.modo_simulacao and not _reset_global.simulado:
-                self._enviar_json({"ok": False, "erro": "GRBL simulado: Arduino de reset REAL bloqueado."}, 409)
-                return
-            if not _grbl_global.modo_simulacao and _reset_global.simulado:
-                self._enviar_json({"ok": False, "erro": "Arduino de reset fisico nao conectado."}, 409)
-                return
-            sub = dados.get("subcmd", "completo")
-            if sub == "completo":
-                ok_reset, _ = _reset_global.ciclo_completo_reset(_matriz_atual)
-                if ok_reset:
-                    _imagem_origem = None
-                    atualizar_matriz_global(np.zeros(TAMANHO_MATRIZ, dtype=np.uint8), "Matriz vazia")
-                else:
-                    self._enviar_json({"ok": False, "erro": "Reset mecanico nao concluido."}, 500)
-                    return
-            elif sub == "descer":
-                ok_reset, _ = _reset_global.descer_atuadores()
-            elif sub == "subir":
-                ok_reset, _ = _reset_global.subir_atuadores()
-            elif sub == "varrer":
-                ok_reset, _ = _reset_global.varrer_eixo_x_linha(250.0)
-            elif sub == "home":
-                ok_reset, _ = _reset_global.home_eixo_x_linha()
-            else:
-                self._enviar_json({"ok": False, "erro": "Subcomando reset desconhecido."}, 400)
-                return
-            self._enviar_json({"ok": bool(ok_reset)})
             return
 
         if acao == "gerar_padrao":
@@ -432,7 +400,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "terminal_cmd":
             cmd = dados.get("cmd", "")
-            res = executar_comando_terminal_integrado(cmd, _grbl_global, _reset_global)
+            res = executar_comando_terminal_integrado(cmd, _grbl_global)
             if _matriz_atual is not None and res.get("atualizar_matriz"):
                 atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({
@@ -452,7 +420,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    global _grbl_global, _reset_global, SIMULADO
+    global _grbl_global, SIMULADO
 
     parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
@@ -465,13 +433,10 @@ def main():
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
-    # O operador habilita Z explicitamente na interface somente apos Home XY.
+    # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
     if not grbl_conectado:
         registrar_log("GRBL nao esta pronto; Z mantido bloqueado.", "erro")
-
-    _reset_global = ControladorResetArduino()
-    _reset_global.conectar("SIMULADO" if SIMULADO else PORTA_ARDUINO_RESET)
 
     # Inicializa sem imagem ou trajetoria de demonstracao.
     matriz_inicial = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
@@ -497,7 +462,6 @@ def main():
     finally:
         sistema_ativo.clear()
         _grbl_global.parar_grbl()
-        _reset_global.fechar()
 
 
 if __name__ == "__main__":

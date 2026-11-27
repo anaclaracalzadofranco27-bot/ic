@@ -17,7 +17,6 @@ PARTES = [
     "smartv46_src/02_controle/grbl/home_xy.pyfrag",
     "smartv46_src/02_controle/grbl/terminal_grbl.pyfrag",
     "smartv46_src/02_controle/grbl/home_worker.pyfrag",
-    "smartv46_src/02_controle/reset_arduino.pyfrag",
     "smartv46_src/03_processamento/visao.pyfrag",
     "smartv46_src/03_processamento/trajetoria.pyfrag",
     "smartv46_src/02_controle/execucao/estado_maquina.pyfrag",

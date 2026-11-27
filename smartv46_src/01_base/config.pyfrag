@@ -55,7 +55,6 @@ except ImportError:
 # CONFIGURAÇÕES E CONSTANTES GLOBAIS (SINCRONIZADAS COM A FOTO / SMARTV13)
 # =============================================================================
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
-PORTA_ARDUINO_RESET = os.environ.get("SMART_MATRIX_PORTA_RESET", "SIMULADO")
 BAUD = 115200
 FEED_RATE = 900.0
 JOG_FEED_RATE = 900.0
@@ -151,7 +150,6 @@ TIMEOUT_BOOT_GRBL_S = 3.0
 
 VOLTAR_ORIGEM = True
 IGNORAR_FIM_DE_CURSO = False
-AUTO_RESET_APOS_PLOT = False
 
 RELE_ATIVO_ALTO = False
 NIVEIS_MAX = 8
@@ -236,8 +234,6 @@ ESTADO_ESTUDIO = {
     },
     "progresso_idx": 0,
     "z_atual": 0,
-    "em_reset": False,
-    "etapa_reset": 0,
     "logs": deque(maxlen=100),
     "terminal": deque(maxlen=250),
 }

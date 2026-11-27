@@ -21,7 +21,6 @@ class ConfiguracaoExecucao:
     on_ms: float
     off_ms: float
     pausa_ms: float
-    auto_reset_apos_plot: bool
     assinatura_geometria: tuple
     espera_apos_z_ms: float = 0.0
 
@@ -38,7 +37,6 @@ class ConfiguracaoExecucao:
             "on_ms": self.on_ms,
             "off_ms": self.off_ms,
             "pausa_ms": self.pausa_ms,
-            "auto_reset_apos_plot": self.auto_reset_apos_plot,
             "assinatura_geometria": self.assinatura_geometria,
             "espera_apos_z_ms": self.espera_apos_z_ms,
         }
@@ -54,7 +52,6 @@ class ConfiguracaoExecucao:
             pulsos_por_nivel=tuple(int(v) for v in valores["pulsos_por_nivel"]),
             on_ms=float(valores["on_ms"]), off_ms=float(valores["off_ms"]),
             pausa_ms=float(valores["pausa_ms"]),
-            auto_reset_apos_plot=bool(valores["auto_reset_apos_plot"]),
             assinatura_geometria=assinatura,
             espera_apos_z_ms=float(valores.get("espera_apos_z_ms", 0.0)),
         )
@@ -68,7 +65,6 @@ def capturar_snapshot_parametros_job():
         pulsos_por_nivel=tuple(int(v) for v in z["pulsos_por_nivel"]),
         on_ms=float(z["z_on_ms"]), off_ms=float(z["z_off_ms"]),
         pausa_ms=float(z["pausa_z_ms"]),
-        auto_reset_apos_plot=bool(AUTO_RESET_APOS_PLOT),
         assinatura_geometria=assinatura_geometria_execucao(),
         espera_apos_z_ms=max(0.0, float(ESPERA_APOS_Z_S)) * 1000.0,
     )
@@ -227,18 +223,17 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
 
 
 class MotorExecucaoGCode:
-    """Executor unico: controla preflight, reserva, progresso, blocos e reset.
+    """Executor unico: controla preflight, reserva, progresso, blocos.
 
     Nunca recebe a matriz ou referencias para programas da interface: somente
     um programa copiado e uma ConfiguracaoExecucao congelada.
     O GRBL e o controlador Z continuam responsaveis pelos intertravamentos.
     """
-    def __init__(self, grbl, programa, reset_ctrl=None, origem="gcode",
+    def __init__(self, grbl, programa, origem="gcode",
                  usar_parametros_arquivo=False, parametros_job=None,
                  nome_programa=None):
         self.grbl = grbl
         self.programa = copy.deepcopy(list(programa)) if programa is not None else []
-        self.reset_ctrl = reset_ctrl
         self.origem = origem
         self.usar_parametros_arquivo = bool(usar_parametros_arquivo)
         self.config_job = ConfiguracaoExecucao.de_snapshot(
@@ -259,11 +254,6 @@ class MotorExecucaoGCode:
             sentido_ok, motivo = self.grbl.validar_sentido_home_plotagem()
             if not sentido_ok:
                 registrar_log(motivo, "erro")
-                return False
-            if (self.config_job["auto_reset_apos_plot"] and self.origem == "matriz"
-                    and self.reset_ctrl is not None
-                    and bool(getattr(self.grbl, "modo_simulacao", False)) != bool(self.reset_ctrl.simulado)):
-                registrar_log("Reset mecanico inconsistente com modo real/simulado do GRBL; job bloqueado.", "erro")
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
@@ -301,7 +291,6 @@ class MotorExecucaoGCode:
         global _job_em_execucao, _job_pausado
         grbl = self.grbl
         programa = self.programa
-        reset_ctrl = self.reset_ctrl
         origem = self.origem
         config_job = self.config_job
         usar_parametros_arquivo = self.usar_parametros_arquivo
@@ -314,7 +303,6 @@ class MotorExecucaoGCode:
                 "feed_rate": config_job["feed_rate"], "on_ms": config_job["on_ms"],
                 "off_ms": config_job["off_ms"], "pausa_ms": config_job["pausa_ms"],
                 "pulsos_por_nivel": list(config_job["pulsos_por_nivel"]),
-                "auto_reset_apos_plot": config_job["auto_reset_apos_plot"],
                 "espera_apos_z_ms": config_job["espera_apos_z_ms"],
             },
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
@@ -362,13 +350,7 @@ class MotorExecucaoGCode:
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
             if operacao_cancelada():
-                raise RuntimeError("Execucao cancelada antes do reset final.")
-            if config_job["auto_reset_apos_plot"] and origem == "matriz" and reset_ctrl is not None:
-                if bool(getattr(grbl, "modo_simulacao", False)) != bool(reset_ctrl.simulado):
-                    raise RuntimeError("Reset mecanico cancelado: modo GRBL e Arduino reset diferentes.")
-                ok_reset, detalhe_reset = reset_ctrl.ciclo_completo_reset()
-                if not ok_reset:
-                    raise RuntimeError(f"Reset mecanico falhou: {detalhe_reset}")
+                raise RuntimeError("Execucao cancelada antes da conclusao.")
             with _job_lock:
                 if operacao_cancelada():
                     raise RuntimeError("Execucao cancelada antes da conclusao.")
@@ -386,12 +368,12 @@ class MotorExecucaoGCode:
             liberar_operacao()
 
 
-def executar_job_gcode_em_background(grbl, programa, reset_ctrl=None, origem="gcode",
+def executar_job_gcode_em_background(grbl, programa, origem="gcode",
                                       usar_parametros_arquivo=False, parametros_job=None,
                                       nome_programa=None):
     """Interface compativel: ambos os tipos de trabalho usam MotorExecucaoGCode."""
     return MotorExecucaoGCode(
-        grbl, programa, reset_ctrl=reset_ctrl, origem=origem,
+        grbl, programa, origem=origem,
         usar_parametros_arquivo=usar_parametros_arquivo,
         parametros_job=parametros_job, nome_programa=nome_programa,
     ).iniciar()

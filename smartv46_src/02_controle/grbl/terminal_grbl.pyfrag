@@ -1,4 +1,4 @@
-def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
+def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     cmd = (texto_cmd or "").strip()
     if not cmd:
         return {"ok": True, "resposta": ""}

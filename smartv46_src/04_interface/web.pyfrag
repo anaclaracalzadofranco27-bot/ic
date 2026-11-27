@@ -230,7 +230,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <button class="nav-btn" id="tab-posicionamento" role="tab" aria-selected="false" aria-controls="aba-posicionamento" onclick="abrirAba('posicionamento')">↔ Posicionamento XY</button>
     <button class="nav-btn" id="tab-area" role="tab" aria-selected="false" aria-controls="aba-area" onclick="abrirAba('area')">▧ Área de plotagem</button>
     <button class="nav-btn" id="tab-z" role="tab" aria-selected="false" aria-controls="aba-z" onclick="abrirAba('z')">▤ Cabeçote Z</button>
-    <button class="nav-btn" id="tab-reset" role="tab" aria-selected="false" aria-controls="aba-reset" onclick="abrirAba('reset')">↻ Reset dos pinos</button>
     <button class="nav-btn" id="tab-config" role="tab" aria-selected="false" aria-controls="aba-config" onclick="abrirAba('config')">⚙ Configurações</button>
   </aside>
 
@@ -398,25 +397,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
 
       </div>
-      <div id="aba-reset" class="painel-aba" role="tabpanel" aria-labelledby="tab-reset" hidden>
-    <!-- RESET SUPERIOR -->
-    <div class="card">
-      <div class="card-title">
-        <span>Reset dos pinos</span>
-        <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;">
-          <input type="checkbox" id="chk-auto-reset"> Após plotagem
-        </label>
-      </div>
-      <button class="btn btn-purple" style="width:100%;margin-bottom:5px;" onclick="executarResetCompleto()">↻ Resetar pinos</button>
-      <div class="grid-4" style="margin-bottom:0;">
-        <button class="btn" onclick="acaoReset('descer')">↓ Descer</button>
-        <button class="btn" onclick="acaoReset('subir')">↑ Subir</button>
-        <button class="btn" onclick="acaoReset('varrer')">→ Varrer X'</button>
-        <button class="btn" onclick="acaoReset('home')">← Retornar X' (reset)</button>
-      </div>
-    </div>
-
-      </div>
       <div id="aba-config" class="painel-aba" role="tabpanel" aria-labelledby="tab-config" hidden>
     <!-- PORTAS USB -->
     <div class="card">
@@ -430,12 +410,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
           <option value="SIMULADO">GRBL: SIMULADO</option>
-        </select>
-        <select id="sel-porta-reset">
-          <option value="SIMULADO">RESET: SIMULADO</option>
-          <option value="/dev/ttyACM1">RESET: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">RESET: /dev/ttyUSB0</option>
-          <option value="/dev/ttyACM0">RESET: /dev/ttyACM0</option>
         </select>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
       </div>
@@ -655,9 +629,8 @@ async function aplicarJanelaPlotagem() {
 
 async function conectarPortas() {
   const pGrbl = document.getElementById('sel-porta-grbl').value;
-  const pReset = document.getElementById('sel-porta-reset').value;
-  const resp = await apiPost('conectar_portas', { porta_grbl: pGrbl, porta_reset: pReset });
-  if (!resp.ok) alert('Falha ao conectar: GRBL=' + resp.grbl + ', reset=' + resp.reset);
+  const resp = await apiPost('conectar_portas', { porta_grbl: pGrbl });
+  if (!resp.ok) alert('Falha ao conectar GRBL. Confira a porta USB.');
   atualizarStatus();
 }
 
@@ -767,17 +740,6 @@ async function alterarPreferenciaGcode() {
   const resposta = await apiPost('definir_parametros_gcode', { usar_parametros_arquivo: escolha });
   if (!resposta.ok) alert(resposta.erro || 'Preferencia de parametros nao alterada.');
   await carregarEstadoInicial();
-}
-
-async function executarResetCompleto() {
-  const resp = await apiPost('reset_mecanico', { subcmd: 'completo' });
-  if (!resp.ok) { alert(resp.erro || 'Reset nao confirmado pelo Arduino.'); return; }
-  await carregarEstadoInicial();
-}
-
-async function acaoReset(subcmd) {
-  const resp = await apiPost('reset_mecanico', { subcmd });
-  if (!resp.ok) alert(resp.erro || 'Comando de reset nao confirmado.');
 }
 
 async function reprocessarProfundidade() {
