@@ -165,6 +165,8 @@
 
         linhas_resposta = []
         with self.lock:
+            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$", "$G", "$#", "$I", "$N"):
+                return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
             if not self._serial_sincronizada:
@@ -194,6 +196,9 @@
                             n = self.ser.write(dados)
                             if n is not None and n != len(dados):
                                 raise OSError("Escrita serial parcial")
+                            if (cmd_limpo.upper().startswith("$J=")
+                                    or re.search(r"\bG0?[01](?![\d.])", cmd_limpo.upper())):
+                                self._invalidar_leitura_posicao()
                             break
                     abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout

@@ -110,3 +110,7 @@ A reorganizacao nao altera firmware nem parametros de movimento, e nao constitui
 ## Historico
 
 A pasta legacy_v42 conserva os fontes, documentacao e testes anteriores para consulta. A suite ativa e especifica da V46 e contem testes iniciais sem hardware; nao substitui validacao de regressao completa nem testes na CNC.
+
+### Coordenacao XY e GPIO Z
+
+O GRBL confirma a chegada XY. O controle dos pulsos Z usa a ultima publicacao Idle com Home e coordenadas validos (janela de atualidade existente de 3 s); nao envia uma nova consulta `?` a cada pulso quando a leitura permanece valida. Se a leitura expirar ou for invalidada, atualiza antes do proximo pulso. A reserva de operacao e a fase Z impedem comandos de movimento concorrentes, sem bloquear Abortar. Os reles sao desligados ao final da sequencia e a espera pos-Z do ciclo permanece. Nao confundir esta coordenacao por software com um intertravamento eletrico ou sensor fisico de retorno do cabecote.

@@ -823,6 +823,44 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
                 self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,0.5)
 
+    def test_z_reutiliza_xy_confirmado_e_reserva_serial(self):
+        import threading
+        from unittest.mock import Mock
+        grbl=m.ControladorGRBL()
+        grbl.ser=Mock()
+        grbl.conexao_real=True
+        grbl.modo_simulacao=False
+        grbl.porta_atual='TESTE_FISICO_VIRTUAL'
+        grbl._serial_sincronizada=True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
+        reles=[Mock() for _ in m.PINOS_GPIO_Z]
+        def tentar_mover():
+            self.assertTrue(m.z_em_execucao.is_set())
+            ok,msg=grbl.enviar_comando('G21 G54 G90 G1 X124 Y44.7 F300')
+            self.assertFalse(ok)
+            self.assertIn('Z esta em acionamento',msg)
+        reles[0].on.side_effect=tentar_mover
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'PINO_REF_CONFIRMADO',True), patch.object(m,'reles_z',reles), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
+            ok,info=m.acionar_eixo_z(1,pulsos_override=5,on_ms_override=1,off_ms_override=1,alvo_xy=(-211.6,44.7))
+            self.assertTrue(ok,info)
+            self.assertEqual(info['pulsos'],5)
+            self.assertEqual(reles[0].on.call_count,5)
+            self.assertFalse(m.z_em_execucao.is_set())
+            grbl.ser.write.assert_not_called()
+
+    def test_z_leitura_expirada_exige_atualizacao(self):
+        import time
+        from unittest.mock import Mock
+        grbl=m.ControladorGRBL()
+        grbl._serial_sincronizada=True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0),ultimo_status_ts=time.monotonic()-4.0)
+        with patch.object(m,'consultar_status_para_z',return_value=('',grbl.capturar_posicao())) as consulta:
+            status,_=m.obter_status_xy_para_z(grbl)
+            self.assertEqual(status,'')
+            consulta.assert_called_once_with(grbl)
+
     def test_consulta_z_sem_campo_pn_com_status_valido(self):
         import threading
         grbl=m.ControladorGRBL()
