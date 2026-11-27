@@ -673,9 +673,14 @@ def consultar_status_para_z(grbl):
     Nao inicia movimento nem aceita coordenadas antigas.
     """
     with grbl.lock:
-        if (not _job_em_execucao and _tipo_operacao in (None, "manual")
-                and grbl.ultimo_status_raw.startswith("<Idle|")):
-            status = grbl._status_parado_nolock()
+        if grbl.ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
+            if not _job_em_execucao and _tipo_operacao in (None, "manual"):
+                status = grbl._status_parado_nolock()
+            else:
+                # Antes de cada pulso, XY ja deve estar parado. Aguarda a
+                # telemetria nova sem iniciar sondagem modal no job.
+                status = grbl._ler_status_nolock(
+                    timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         else:
             status = grbl._ler_status_nolock(timeout=0.7, prazo_apos_envio=True)
         return status, grbl.capturar_posicao()
@@ -1955,7 +1960,9 @@ class ControladorGRBL:
         prazo_novo = prazo_apos_envio and not self._status_pendente
         try:
             if self._status_pendente:
-                prazo_anterior = min(limite, time.perf_counter()+JANELA_STATUS_ATRASADO_S) if diagnostico_parado else limite
+                # Em diagnostico parado, um report pendente pode estar apenas
+                # atrasado. Aproveita o prazo completo antes de sondar $G.
+                prazo_anterior = limite
                 anterior = self._receber_status_nolock(prazo_anterior, epoch, publicar=False, diagnostico_parado=diagnostico_parado)
                 if not anterior or (anterior.startswith(("ALARM", "<Alarm")) and
                         not (diagnostico_parado and anterior.startswith("<Alarm|"))):
@@ -1985,10 +1992,16 @@ class ControladorGRBL:
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1
+            # Perda de telemetria com ultimo Idle nao e, por si, perda de
+            # referencia nem ACK incerto. Nunca autoriza movimento/pulso com
+            # leitura invalida. O executor continua responsavel por parar.
+            ultimo_idle = (self.ultimo_status_raw.startswith("<Idle|")
+                           and self._comando_pendente is None
+                           and not self.home_xy_estado.get("ativo"))
             self._invalidar_leitura_posicao()
             registrar_log(
                 f"Status ?#{self._status_seq} sem leitura atualizada "
-                f"(espera {self._faltas_status}/3; pendente={self._status_pendente}; "
+                f"(espera {self._faltas_status}; pendente={self._status_pendente}; "
                 f"buffer={len(self._rx_buffer)} bytes; "
                 f"tempo desde envio de ?={time.perf_counter()-self._ultimo_envio_status:.3f}s). "
                 f"Ultimo: {self.ultimo_status_raw or 'nenhum'}"
@@ -1998,8 +2011,8 @@ class ControladorGRBL:
             # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
             # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
             # exclusivamente diagnostica. Nunca desbloqueia o alarme.
-            if self._faltas_status >= 3 and not self._pode_recuperar_status_parado():
-                self._falha_protocolo_nolock("Tres esperas de status sem resposta atualizada.", epoch)
+            if self._faltas_status >= 3 and not ultimo_idle and not self._pode_recuperar_status_parado():
+                self._falha_protocolo_nolock("Status perdido sem repouso confirmado; sessao deve ser verificada.", epoch)
             # Em repouso o diagnostico explicito recupera a sessao; nao
             # disparar recuperacao adicional de dentro do contador.
         return resposta
