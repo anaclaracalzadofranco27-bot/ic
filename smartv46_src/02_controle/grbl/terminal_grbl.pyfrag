@@ -107,9 +107,9 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")
-        st = ctrl_grbl.ler_status_grbl()
-        registrar_terminal("RX", st or "Sem resposta", "info")
-        return {"ok": bool(st), "resposta": st}
+        ok, detalhe = ctrl_grbl.consultar_status_diagnostico()
+        registrar_terminal("RX", detalhe, "info" if ok else "erro")
+        return {"ok": ok, "resposta": detalhe}
 
     if up == "!":
         ok, msg = ctrl_grbl.controlar_pausa(True)

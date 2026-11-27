@@ -622,5 +622,61 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl._recuperar_status_parado_nolock(grbl._serial_epoch, cancelar_jog=True))
         grbl.ser.write.assert_not_called()
 
+    def test_home_alarm_bloqueia_antes_de_modais(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.estado='Alarm'
+            cfg=m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+            with patch.object(grbl,'enviar_comando',wraps=grbl.enviar_comando) as enviar:
+                ok,msg=grbl.executar_home_xy_chaves(**vars(cfg))
+                self.assertFalse(ok)
+                self.assertIn('GRBL em Alarm',msg)
+                enviar.assert_not_called()
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertTrue(grbl._serial_sincronizada)
+
+    def test_diagnostico_recupera_status_perdido_em_alarm_sem_unlock(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_job_em_execucao',False), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            porta.estado='Alarm'
+            self.assertTrue(grbl.ler_status_grbl().startswith('<Alarm'))
+            porta.perder_proximos_status=1
+            self.assertEqual(grbl.ler_status_grbl(.03),'')
+            with patch.object(porta,'write',wraps=porta.write) as escrever:
+                ok,msg=grbl.consultar_status_diagnostico()
+                self.assertTrue(ok,msg)
+                self.assertIn('<Alarm',msg)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertIn(b'$G\n',dados)
+                self.assertEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d in (b'$G\n',b'?') for d in dados))
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertEqual(porta.estado,'Alarm')
+            self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
+
+    def test_terminal_diagnostico_bruto_nao_libera_serial_incerta(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_job_em_execucao',False), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl._falha_protocolo_nolock('ACK de movimento incerto')
+            grbl.ser.estado='Alarm'
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                res=m.executar_comando_terminal_integrado('?',grbl,None)
+                self.assertTrue(res['ok'],res)
+                self.assertIn('diagnostico bruto',res['resposta'])
+                self.assertIn('<Alarm',res['resposta'])
+                self.assertFalse(grbl.enviar_comando('$X')[0])
+                self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
+                self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'?'])
+            self.assertFalse(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+
 if __name__ == '__main__':
     unittest.main()

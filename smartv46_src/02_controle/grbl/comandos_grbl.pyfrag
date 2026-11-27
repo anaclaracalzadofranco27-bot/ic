@@ -7,7 +7,7 @@
         pronto, motivo = avaliar_status_para_mover(status)
         if not pronto:
             registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
-            return ""
+            return status
         for comando in ("G21", "G90", "G54"):
             ok, msg = self.enviar_comando(comando, logar=False)
             if not ok:
@@ -163,8 +163,14 @@
                 if not self._aguardar_grbl_pronto_nolock(2.5, interromper_se_abortado=True):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if self._status_pendente:
-                if not self._ler_status_nolock(0.7) or not self._serial_sincronizada or self._status_pendente:
-                    return False, "Status pendente sem confirmacao; comando nao enviado."
+                status = self._ler_status_nolock(0.7)
+                if self._status_pendente and self._serial_sincronizada and self._pode_recuperar_status_parado():
+                    if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X"):
+                        self._recuperar_status_parado_nolock(self._serial_epoch)
+                if not self._serial_sincronizada or self._status_pendente:
+                    return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
+                if not status and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N", "$X"):
+                    return False, "Status nao confirmado; comando nao enviado."
             epoch = self._serial_epoch
             enviado = False
             cfg_nova = {}
@@ -198,8 +204,11 @@
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
-                            self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
-                            return False, linha
+                            if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N") and linha.startswith("<Alarm"):
+                                self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")
+                            else:
+                                self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
+                                return False, linha
                         registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
                     if linha == "ok" or linha.startswith("error:"):

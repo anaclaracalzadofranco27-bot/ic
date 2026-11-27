@@ -1782,10 +1782,10 @@ class ControladorGRBL:
             linha = self._receber_status_nolock(limite, epoch, publicar=True)
             if not linha:
                 return self._status_sem_resposta_nolock(epoch)
-            if linha.startswith(("ALARM", "<Alarm")):
-                return linha
-            if epoch == self._serial_epoch:
+            if epoch == self._serial_epoch and not self._status_pendente:
                 self._faltas_status = 0
+                return linha
+            if linha.startswith(("ALARM", "<Alarm")):
                 return linha
         except Exception as exc:
             self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
@@ -1801,28 +1801,36 @@ class ControladorGRBL:
                 f"buffer={len(self._rx_buffer)} bytes). Ultimo: {self.ultimo_status_raw or 'nenhum'}",
                 "aviso")
             # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
-            # uma sessao com ultimo estado Idle pode tentar uma recuperacao
-            # exclusivamente diagnostica. Nunca autoriza movimento/ Z por si.
+            # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
+            # exclusivamente diagnostica. Nunca desbloqueia o alarme.
             if self._faltas_status >= 3:
-                if (not (_job_em_execucao or _operacao_manual or _paradas_em_curso)
-                        and self.ultimo_status_raw.startswith("<Idle")
+                if (self._pode_recuperar_status_parado()
                         and self._status_pendente and self._comando_pendente is None):
                     self._recuperar_status_parado_nolock(epoch)
                 else:
                     self._falha_protocolo_nolock("Tres esperas de status sem resposta atualizada.", epoch)
         return resposta
 
+    def _pode_recuperar_status_parado(self):
+        return (not _job_em_execucao and not _paradas_em_curso
+                and _tipo_operacao in (None, "manual")
+                and not self.home_xy_estado.get("ativo")
+                and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
+
     def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False):
         """Recupera APENAS perda de report, nunca ACK de movimento incerto.
 
         Cancela jog se solicitado, descarta reports antigos numa janela de
-        silencio, verifica $G e dois novos Idle. Invalida Home ANTES da
-        recuperacao e nao publica coordenadas durante o diagnostico.
+        silencio, verifica $G e dois estados estaveis. Na recuperacao de
+        Home exige Idle; fora de movimento aceita Alarm sem desbloquea-lo.
+        Invalida Home ANTES e nao publica coordenadas durante o diagnostico.
         GRBL nao numera '?'; este procedimento nao prova parada mecanica.
         """
         if (epoch != self._serial_epoch or not self._serial_sincronizada
                 or self._exige_banner_reset or self._comando_pendente is not None
                 or not self._status_pendente or operacao_cancelada()):
+            return False
+        if not cancelar_jog and not self._pode_recuperar_status_parado():
             return False
         self.invalidar_home_xy("Perda de status; novo Home obrigatorio.")
         self._serial_sincronizada = False
@@ -1846,8 +1854,11 @@ class ControladorGRBL:
                 linha = self._ler_linha_nolock(min(fim,silencio), interromper_se_abortado=True)
                 if linha:
                     registrar_terminal("RX", "Recuperacao: descartado " + linha, "aviso")
-                    if linha == "ok" or linha.startswith(("error:", "Grbl ", "ALARM:", "<Alarm", "<Door", "<Sleep")):
-                        raise RuntimeError("Resposta de comando/reset/alarme durante recuperacao: " + linha)
+                    if (linha == "ok" or linha.startswith(("error:", "Grbl ", "<Door", "<Sleep"))
+                            or (cancelar_jog and linha.startswith(("ALARM:", "<Alarm")))):
+                        raise RuntimeError("Resposta de comando/reset/estado inesperado durante recuperacao: " + linha)
+                    if not linha.startswith(("<Idle", "<Alarm", "<Jog", "<Run", "ALARM:")):
+                        raise RuntimeError("Dados inesperados durante recuperacao: " + linha)
                     silencio = time.perf_counter()+0.25
             if self._rx_buffer:
                 raise RuntimeError("Report incompleto durante recuperacao.")
@@ -1861,10 +1872,14 @@ class ControladorGRBL:
             limite = time.perf_counter()+1.0
             modal = self._ler_linha_nolock(limite, interromper_se_abortado=True)
             modos = modal[4:-1].split() if modal.startswith("[GC:") and modal.endswith("]") else []
-            if not ({"G54","G21","G90"}.issubset(modos)
-                    and self._ler_linha_nolock(limite, interromper_se_abortado=True) == "ok"):
-                raise RuntimeError("Recuperacao: $G nao confirmou G54/G21/G90 e ok.")
+            modos_validos = (sum(v in ("G54","G55","G56","G57","G58","G59") for v in modos) == 1
+                             and sum(v in ("G20","G21") for v in modos) == 1
+                             and sum(v in ("G90","G91") for v in modos) == 1)
+            if not (modos_validos and self._ler_linha_nolock(limite, interromper_se_abortado=True) == "ok"):
+                raise RuntimeError("Recuperacao: $G nao confirmou modos e ok.")
             anteriores = []
+            estados = []
+            ultimo_report = ""
             for _ in range(2):
                 # Sem movimento; respeitar cadencia e descartar dados inesperados.
                 if self._ultimo_envio_status is not None:
@@ -1879,14 +1894,30 @@ class ControladorGRBL:
                         raise OSError("Escrita parcial de '?'.")
                 linha = self._ler_linha_nolock(time.perf_counter()+0.7, interromper_se_abortado=True)
                 registrar_terminal("RX", "Recuperacao: " + (linha or "sem resposta"), "info")
-                if not (linha.startswith("<Idle|") and linha.endswith(">")):
-                    raise RuntimeError("GRBL nao confirmou Idle na recuperacao: " + linha)
-                campos = dict(v.split(":",1) for v in linha[1:-1].split("|")[1:] if ":" in v)
+                permitido = ("<Idle|",) if cancelar_jog else ("<Idle|","<Alarm|")
+                if not (linha.startswith(permitido) and linha.endswith(">")):
+                    raise RuntimeError("GRBL nao confirmou estado parado na recuperacao: " + linha)
+                estado = linha[1:].split("|",1)[0].upper()
+                campos = {}
+                for campo in linha[1:-1].split("|")[1:]:
+                    if ":" in campo:
+                        nome, valor = campo.split(":",1)
+                        if nome in campos:
+                            raise ValueError("Campo duplicado na recuperacao.")
+                        campos[nome] = valor
                 mp = self._vetor_status(campos, "MPos")
                 wp = self._vetor_status(campos, "WPos")
+                wc = self._vetor_status(campos, "WCO")
                 if mp is None and wp is None:
-                    raise RuntimeError("Idle sem coordenadas na recuperacao.")
+                    raise RuntimeError("Estado sem coordenadas na recuperacao.")
+                if mp is not None and wp is not None and wc is not None and any(
+                        abs(mp[i]-wp[i]-wc[i])>0.01 for i in range(3)):
+                    raise ValueError("Coordenadas incoerentes na recuperacao.")
                 anteriores.append((mp,wp))
+                estados.append(estado)
+                ultimo_report = linha
+            if estados[0] != estados[1]:
+                raise RuntimeError("Estado mudou durante recuperacao.")
             a,b = anteriores
             pares = [(x,y) for x,y in zip(a,b) if x is not None and y is not None]
             if not pares or any(abs(x[i]-y[i])>0.02 for x,y in pares for i in (0,1)):
@@ -1899,8 +1930,19 @@ class ControladorGRBL:
                 self._status_pendente = False
                 self._faltas_status = 0
                 self.erro_serial = ""
-                self.invalidar_home_xy("Comunicacao recuperada; execute novo Home.", estado_grbl="SEM REFERENCIA")
-            registrar_log("Status recuperado: $G e dois Idle estaveis. Novo Home necessario; nenhum movimento retomado.", "ok")
+                estado_final = estados[-1]
+                self.estado_parser = modal[4:-1]
+                self.invalidar_home_xy("Comunicacao recuperada; execute novo Home.", estado_grbl=estado_final)
+                # Publica o report validado, sem marcar Home ou autorizar Z.
+                if not self._parse_status(ultimo_report):
+                    self._serial_sincronizada = False
+                    self._exige_banner_reset = True
+                    self.erro_serial = "Report final de recuperacao invalido; reset necessario."
+                    self.invalidar_home_xy(self.erro_serial, estado_grbl="SERIAL DESSINCRONIZADA")
+                    return False
+            registrar_log(f"Status recuperado: $G e dois {estado_final} estaveis. "
+                          + ("Alarme mantido; verifique causa antes de desbloquear." if estado_final == "ALARM"
+                             else "Novo Home necessario; nenhum movimento retomado."), "ok")
             return True
         except Exception as exc:
             self._falha_protocolo_nolock("Recuperacao de status falhou: " + str(exc), epoch)
@@ -1912,6 +1954,52 @@ class ControladorGRBL:
             if not self._serial_sincronizada or not self._status_pendente:
                 return False
             return self._recuperar_status_parado_nolock(self._serial_epoch, cancelar_jog=True)
+
+    def consultar_status_diagnostico(self):
+        """Consulta explicita do terminal. Nunca revalida Home por report bruto."""
+        if not self.ser:
+            return False, "Porta GRBL desconectada."
+        with self.lock:
+            if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
+                return False, "Diagnostico indisponivel durante movimento/parada."
+            if self._serial_sincronizada or self._aguarda_banner:
+                st = self._ler_status_nolock(0.7)
+                if st:
+                    return True, st
+                if (self._serial_sincronizada and self._status_pendente
+                        and self._pode_recuperar_status_parado()
+                        and self._recuperar_status_parado_nolock(self._serial_epoch)):
+                    return True, self.ultimo_status_raw
+            if self._serial_sincronizada:
+                return False, "Sem status confirmado: " + (self.erro_serial or "consulta pendente; aguarde ou reinicie GRBL.")
+            # Se houver ACK incerto, nao envia comandos com LF. '?' e byte
+            # realtime, nao movimenta e nao completa uma linha anterior.
+            epoch = self._serial_epoch
+            try:
+                if self._ultimo_envio_status is not None:
+                    time.sleep(max(0.0, STATUS_INTERVALO_MIN_S-(time.perf_counter()-self._ultimo_envio_status)))
+                with self._write_lock:
+                    if epoch != self._serial_epoch or operacao_cancelada() or _paradas_em_curso:
+                        return False, "Diagnostico cancelado."
+                    self._ultimo_envio_status = time.perf_counter()
+                    self._status_seq += 1
+                    n = self.ser.write(b"?")
+                    if n is not None and n != 1:
+                        raise OSError("Escrita parcial de consulta '?'")
+                limite = time.perf_counter()+1.2
+                while epoch == self._serial_epoch and not operacao_cancelada():
+                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+                    if not linha:
+                        break
+                    registrar_terminal("RX", "Diagnostico bruto: " + linha, "info")
+                    if linha.startswith("Grbl ") and self._aguarda_banner:
+                        self._registrar_banner_nolock(linha,epoch)
+                        return True, "Banner recebido. Consulte ? novamente; novo Home obrigatorio."
+                    if linha.startswith("<") and linha.endswith(">"):
+                        return True, linha + " [diagnostico bruto; serial nao sincronizada; nao autoriza movimento. Reinicie GRBL.]"
+                return False, "Sem resposta ao '?' enviado diretamente; " + (self.erro_serial or "confira USB/alimentacao.") + " Movimento bloqueado."
+            except Exception as exc:
+                return False, "Falha no diagnostico USB: " + str(exc) + ". Movimento bloqueado."
 
     def atualizar_status(self):
         self.ler_status_grbl(timeout=0.5)
@@ -2109,7 +2197,7 @@ class ControladorGRBL:
         pronto, motivo = avaliar_status_para_mover(status)
         if not pronto:
             registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
-            return ""
+            return status
         for comando in ("G21", "G90", "G54"):
             ok, msg = self.enviar_comando(comando, logar=False)
             if not ok:
@@ -2265,8 +2353,14 @@ class ControladorGRBL:
                 if not self._aguardar_grbl_pronto_nolock(2.5, interromper_se_abortado=True):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if self._status_pendente:
-                if not self._ler_status_nolock(0.7) or not self._serial_sincronizada or self._status_pendente:
-                    return False, "Status pendente sem confirmacao; comando nao enviado."
+                status = self._ler_status_nolock(0.7)
+                if self._status_pendente and self._serial_sincronizada and self._pode_recuperar_status_parado():
+                    if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X"):
+                        self._recuperar_status_parado_nolock(self._serial_epoch)
+                if not self._serial_sincronizada or self._status_pendente:
+                    return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
+                if not status and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N", "$X"):
+                    return False, "Status nao confirmado; comando nao enviado."
             epoch = self._serial_epoch
             enviado = False
             cfg_nova = {}
@@ -2300,8 +2394,11 @@ class ControladorGRBL:
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
-                            self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
-                            return False, linha
+                            if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N") and linha.startswith("<Alarm"):
+                                self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")
+                            else:
+                                self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
+                                return False, linha
                         registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
                     if linha == "ok" or linha.startswith("error:"):
@@ -2935,6 +3032,13 @@ class ControladorGRBL:
                 raise RuntimeError("Conexao GRBL inconsistente: Home XY bloqueado.")
             if operacao_cancelada():
                 raise RuntimeError("Home cancelado antes da busca.")
+            # Nao enviar G21/G90/G54 nem $$ como se a falha fosse de EEPROM
+            # quando a placa ainda esta em Alarm/Jog/Hold ou sem comunicacao.
+            estado_inicial = self.ler_status_grbl(timeout=0.7)
+            if estado_inicial.startswith(("<Alarm", "ALARM:")):
+                raise RuntimeError("GRBL em Alarm. Identifique e corrija a causa, confirme parada fisica e use Desbloquear alarme antes de novo Home.")
+            if not estado_inicial.startswith("<Idle"):
+                raise RuntimeError("Home exige GRBL Idle antes de iniciar; " + (estado_inicial or self.erro_serial or "sem status confirmado") + ". Consulte ? no terminal.")
             ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl()
             obrigatorios = ("$13", "$20", "$21", "$22")
             if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
@@ -2942,6 +3046,10 @@ class ControladorGRBL:
             for chave in obrigatorios:
                 if float(parametros_grbl[chave]) != 0:
                     raise RuntimeError(f"Home XY por software requer {chave}=0. Revise a placa; EEPROM nao alterada.")
+            # Verifica novamente depois de $$; nenhum modal e enviado em Alarm.
+            estado_preparacao = self.ler_status_grbl(timeout=0.7)
+            if not estado_preparacao.startswith("<Idle"):
+                raise RuntimeError("GRBL nao confirmou Idle apos consultar $$: " + (estado_preparacao or self.erro_serial or "sem status"))
             # Define unidades/modo antes dos jogs; nao altera parametros $$.
             for comando in ("G21", "G90", "G54"):
                 ok, detalhe = self.enviar_comando(comando, timeout=5.0, logar=False)
@@ -3133,9 +3241,9 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")
-        st = ctrl_grbl.ler_status_grbl()
-        registrar_terminal("RX", st or "Sem resposta", "info")
-        return {"ok": bool(st), "resposta": st}
+        ok, detalhe = ctrl_grbl.consultar_status_diagnostico()
+        registrar_terminal("RX", detalhe, "info" if ok else "erro")
+        return {"ok": ok, "resposta": detalhe}
 
     if up == "!":
         ok, msg = ctrl_grbl.controlar_pausa(True)
