@@ -277,6 +277,7 @@ class ControladorGRBL:
         self._serial_sincronizada = False
         self.invalidar_home_xy("Diagnostico serial; novo Home necessario.", estado_grbl="RECUPERANDO SERIAL")
         fase = "status"
+        modal_confirmado = False
         def verificar():
             if (epoch != self._serial_epoch or operacao_cancelada()
                     or _paradas_em_curso or self._exige_banner_reset):
@@ -287,6 +288,8 @@ class ControladorGRBL:
                 if dados == b"?":
                     self._ultimo_envio_status = time.perf_counter()
                     self._status_seq += 1
+                elif dados == b"$G\n":
+                    self._comando_pendente = "$G"
                 n = self.ser.write(dados)
                 if n is not None and n != len(dados):
                     raise OSError("Escrita parcial no diagnostico.")
@@ -382,6 +385,12 @@ class ControladorGRBL:
                     modal = linha[4:-1]
                     continue
                 if linha == "ok" and modal is not None:
+                    with self._write_lock:
+                        verificar()
+                        if self._comando_pendente != "$G":
+                            raise RuntimeError("Consulta modal interrompida.")
+                        self._comando_pendente = None
+                        modal_confirmado = True
                     break
                 raise RuntimeError("Resposta $G inesperada: " + linha)
             fase = "status"
@@ -430,7 +439,7 @@ class ControladorGRBL:
         except TimeoutError as exc:
             # Timeout de report nao e ACK incerto. Permite outra sondagem
             # explicita quando parado; timeout de $G exige fronteira de reset.
-            if fase == "status" and epoch == self._serial_epoch and not inicio:
+            if fase == "status" and modal_confirmado and epoch == self._serial_epoch and not inicio:
                 with self._write_lock:
                     if epoch == self._serial_epoch:
                         self._serial_sincronizada = True
