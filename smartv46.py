@@ -1084,6 +1084,11 @@ class PortaSimulada:
         self.estado = "Idle"
         self.perder_proximos_status = 0
         self.atraso_proximo_status_s = 0.0
+        self._diag_lock = threading.Lock()
+        self._diag_trafego = deque(maxlen=400)
+        self._diag_seq = 0
+        self._diag_inicio = time.monotonic()
+        self._diag_chaves = {"X": "normal", "Y": "normal"}
         self.mpos = [0.0, 0.0, 0.0]
         self.wco = [0.0, 0.0, 0.0]
         self.g28_pos = [0.0, 0.0, 0.0]
@@ -1162,11 +1167,79 @@ class PortaSimulada:
             self.home_simulado_y + float(recuo) + float(extensao_y) + 5.0
         )
 
+    def _diag_registrar(self, direcao, mensagem):
+        with self._diag_lock:
+            self._diag_seq += 1
+            self._diag_trafego.append({
+                "seq": self._diag_seq,
+                "t": round(time.monotonic() - self._diag_inicio, 3),
+                "direcao": direcao, "texto": str(mensagem)[:500],
+            })
+
+    def pinos_virtuais(self):
+        y_chave_ativa = (
+            self.mpos[1] <= self.home_simulado_y
+            if self.home_simulado_y_sentido < 0
+            else self.mpos[1] >= self.home_simulado_y
+        )
+        y_oposto_ativo = (
+            self.home_simulado_y_oposto is not None and
+            (self.mpos[1] <= self.home_simulado_y_oposto
+             if self.home_simulado_y_sentido > 0
+             else self.mpos[1] >= self.home_simulado_y_oposto)
+        )
+        natural = (
+            ("X" if (self.mpos[0] <= self.home_simulado_x if getattr(self,"home_simulado_x_sentido",-1)<0 else self.mpos[0] >= self.home_simulado_x) else "") +
+            ("Y" if (y_chave_ativa or y_oposto_ativo) else "")
+        )
+        with self._diag_lock:
+            modos = dict(self._diag_chaves)
+        return "".join(e for e in ("X", "Y") if
+                       modos[e] == "acionada" or
+                       (modos[e] == "normal" and e in natural))
+
+    def diagnostico(self):
+        pinos = self.pinos_virtuais()
+        with self._diag_lock:
+            return {
+                "chaves": dict(self._diag_chaves),
+                "pinos_virtuais": pinos,
+                "perder_status": self.perder_proximos_status,
+                "atraso_status_s": self.atraso_proximo_status_s,
+                "trafego": list(self._diag_trafego),
+            }
+
+    def configurar_diagnostico(self, acao, valor=None, eixo=None):
+        """Injeta falhas somente nesta instancia de porta virtual."""
+        with self._diag_lock:
+            if acao == "chave" and eixo in ("X", "Y") and valor in ("normal", "livre", "acionada"):
+                self._diag_chaves[eixo] = valor
+            elif acao == "perder_status" and type(valor) is int and 1 <= valor <= 5:
+                self.perder_proximos_status = valor
+            elif acao == "atrasar_status" and type(valor) in (int, float) and 0.1 <= valor <= 3:
+                self.atraso_proximo_status_s = float(valor)
+            elif acao == "normalizar":
+                self._diag_chaves = {"X": "normal", "Y": "normal"}
+                self.perder_proximos_status = 0
+                self.atraso_proximo_status_s = 0.0
+            elif acao == "limpar":
+                self._diag_trafego.clear()
+                return
+            else:
+                raise ValueError("Falha virtual desconhecida ou valor invalido.")
+        self._diag_registrar("SIM", f"{acao}: {eixo or ''} {valor if valor is not None else ''}".strip())
+
     def write(self, dados):
         agora = time.perf_counter()
+        rotulo = {b"\x18": "Ctrl+X", b"\x85": "0x85 (cancelar Jog)"}.get(dados)
+        self._diag_registrar("TX", rotulo or dados.decode("ascii", errors="backslashreplace").strip())
         if dados == b"?":
-            if self.perder_proximos_status > 0:
-                self.perder_proximos_status -= 1
+            with self._diag_lock:
+                perder = self.perder_proximos_status > 0
+                if perder:
+                    self.perder_proximos_status -= 1
+            if perder:
+                self._diag_registrar("SIM", "Resposta ? descartada (falha virtual)")
                 return
             if self.check_mode:
                 self.estado = "Check"
@@ -1176,29 +1249,18 @@ class PortaSimulada:
             wy = self.mpos[1] - self.wco[1]
             wz = self.mpos[2] - self.wco[2]
             fs = int(self.feed_atual * self.override_pct / 100.0) if self.estado in ("Run", "Jog") else 0
-            y_chave_ativa = (
-                self.mpos[1] <= self.home_simulado_y
-                if self.home_simulado_y_sentido < 0
-                else self.mpos[1] >= self.home_simulado_y
-            )
-            y_oposto_ativo = (
-                self.home_simulado_y_oposto is not None and
-                (self.mpos[1] <= self.home_simulado_y_oposto
-                 if self.home_simulado_y_sentido > 0
-                 else self.mpos[1] >= self.home_simulado_y_oposto)
-            )
-            pn_simulado = (
-                ("X" if (self.mpos[0] <= self.home_simulado_x if getattr(self,"home_simulado_x_sentido",-1)<0 else self.mpos[0] >= self.home_simulado_x) else "") +
-                ("Y" if (y_chave_ativa or y_oposto_ativo) else "")
-            )
+            pn_simulado = self.pinos_virtuais()
             campo_pn = f"|Pn:{pn_simulado}" if pn_simulado else ""
             status = (
                 f"<{self.estado}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
                 f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
                 f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
             )
-            atraso = self.atraso_proximo_status_s
-            self.atraso_proximo_status_s = 0.0
+            with self._diag_lock:
+                atraso = self.atraso_proximo_status_s
+                self.atraso_proximo_status_s = 0.0
+            if atraso:
+                self._diag_registrar("SIM", f"Resposta ? atrasada em {atraso:g} s")
             self.fila.append((status, agora+atraso if atraso else 0.0))
             return
         if dados == b"!":
@@ -1424,6 +1486,7 @@ class PortaSimulada:
             if espera > 0:
                 time.sleep(espera)
             self.fila.popleft()
+            self._diag_registrar("RX", texto)
             return (texto + "\r\n").encode()
         time.sleep(TIMEOUT_LEITURA_SERIAL_S)
         return b""
@@ -4661,6 +4724,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     color: var(--text); border-radius: 7px; cursor: pointer;
     font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;
   }
+  #tab-simulacao[hidden] { display:none; }
+  .diag-grade { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .diag-item { padding:7px; background:var(--bg-main); border-radius:6px; border:1px solid var(--border); font-size:11px; min-width:0; overflow-wrap:anywhere; }
+  .diag-item small { display:block; color:var(--muted); margin-bottom:3px; }
+  .diag-trafego { max-height:310px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:10px/1.5 monospace; background:var(--bg-main); padding:8px; border-radius:6px; border:1px solid var(--border); }
   .nav-btn:hover, .nav-btn.active {
     background: var(--bg-card); border-color: var(--border); color: var(--accent);
   }
@@ -4809,6 +4877,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <button class="nav-btn" id="tab-posicionamento" role="tab" aria-selected="false" aria-controls="aba-posicionamento" onclick="abrirAba('posicionamento')">↔ Posicionamento XY</button>
     <button class="nav-btn" id="tab-area" role="tab" aria-selected="false" aria-controls="aba-area" onclick="abrirAba('area')">▧ Área de plotagem</button>
     <button class="nav-btn" id="tab-z" role="tab" aria-selected="false" aria-controls="aba-z" onclick="abrirAba('z')">▤ Cabeçote Z</button>
+    <button class="nav-btn" id="tab-simulacao" role="tab" aria-selected="false" aria-controls="aba-simulacao" hidden onclick="abrirAba('simulacao')">◇ Simulação</button>
     <button class="nav-btn" id="tab-config" role="tab" aria-selected="false" aria-controls="aba-config" onclick="abrirAba('config')">⚙ Configurações</button>
   </aside>
 
@@ -4975,6 +5044,53 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
 
 
+      </div>
+      <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
+        <div class="card">
+          <div class="card-title"><span>Diagnóstico da simulação</span><span style="color:var(--emerald)">VIRTUAL</span></div>
+          <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Observe o estado real do Python e as respostas do GRBL virtual, sem hardware.</div>
+          <div class="diag-grade">
+            <div class="diag-item"><small>Operação atual</small><b id="diag-op">—</b></div>
+            <div class="diag-item"><small>Operação nº</small><b id="diag-geracao">—</b></div>
+            <div class="diag-item"><small>GRBL reportado</small><b id="diag-grbl">—</b></div>
+            <div class="diag-item"><small>Abortamento</small><b id="diag-abort">—</b></div>
+            <div class="diag-item"><small>Pausa / paradas em curso</small><b id="diag-pausa">—</b></div>
+            <div class="diag-item"><small>Comunicação pendente</small><b id="diag-pendente">—</b></div>
+          </div>
+          <div class="diag-item" style="margin-top:6px"><small>Fase do Home</small><b id="diag-home">—</b><div id="diag-encontradas"></div></div>
+          <div class="diag-item" style="margin-top:6px"><small>Último report recebido pelo Python</small><span id="diag-raw">—</span><div id="diag-erro" style="color:var(--amber)"></div></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Sensores virtuais</div>
+          <div class="diag-grade">
+            <div class="diag-item"><small>Chave X</small><b id="diag-pin-x">—</b></div>
+            <div class="diag-item"><small>Chave Y</small><b id="diag-pin-y">—</b></div>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin:8px 0">Forçar leitura para testar chave travada ou que não responde. O estado virtual pode diferir do último report recebido.</div>
+          <div class="row"><label for="diag-chave-x">X</label><select id="diag-chave-x" onchange="acaoDiag('chave',this.value,'X')"><option value="normal">Automática</option><option value="livre">Sempre livre</option><option value="acionada">Sempre acionada</option></select></div>
+          <div class="row"><label for="diag-chave-y">Y</label><select id="diag-chave-y" onchange="acaoDiag('chave',this.value,'Y')"><option value="normal">Automática</option><option value="livre">Sempre livre</option><option value="acionada">Sempre acionada</option></select></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Falhas de comunicação</div>
+          <div class="grid-2">
+            <button class="btn btn-amber" onclick="acaoDiag('perder_status',1)">Perder 1 status</button>
+            <button class="btn btn-amber" onclick="acaoDiag('perder_status',3)">Perder 3 status</button>
+            <button class="btn" onclick="acaoDiag('atrasar_status',1)">Atrasar 1 s</button>
+            <button class="btn" onclick="acaoDiag('atrasar_status',3)">Atrasar 3 s</button>
+          </div>
+          <div id="diag-falhas" style="font-size:11px;color:var(--muted);margin:6px 0"></div>
+          <div style="font-size:10px;color:var(--muted);margin-bottom:6px">A próxima consulta, inclusive a telemetria quando ocioso, consome a falha. Acione durante a operação para testar sua recuperação.</div>
+          <button class="btn btn-emerald" style="width:100%" onclick="acaoDiag('normalizar')">Restaurar simulação normal</button>
+        </div>
+        <div class="card">
+          <div class="card-title">Comunicação TX / RX</div>
+          <div class="row" style="flex-wrap:wrap">
+            <label style="font-size:11px"><input type="checkbox" id="diag-mostrar-status" style="width:auto" onchange="renderDiagTrafego()"> Incluir consultas ?</label>
+            <button class="btn" onclick="acaoDiag('limpar')">Limpar histórico</button>
+          </div>
+          <pre class="diag-trafego" id="diag-trafego" aria-label="Histórico da comunicação virtual">Sem tráfego.</pre>
+          <div style="font-size:10px;color:var(--muted);margin-top:5px">Últimos 400 eventos. TX = Python → placa virtual; RX = placa → Python; SIM = falha injetada.</div>
+        </div>
       </div>
       <div id="aba-config" class="painel-aba" role="tabpanel" aria-labelledby="tab-config" hidden>
     <!-- PORTAS USB -->
@@ -5155,13 +5271,67 @@ function abrirGcode() {
   abrirModal('modal-gcode');
 }
 
+let ultimoDiag = null;
+let diagEmCurso = false;
+function renderDiagTrafego() {
+  if (!ultimoDiag) return;
+  const box = document.getElementById('diag-trafego');
+  const incluir = document.getElementById('diag-mostrar-status').checked;
+  const pertoFim = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  const texto = (ultimoDiag.trafego || []).filter(e => incluir || !(e.texto === '?' || (e.direcao === 'RX' && e.texto.startsWith('<'))))
+    .map(e => e.t.toFixed(3) + 's  ' + e.direcao + '  ' + e.texto).join('\n');
+  if (box.textContent !== texto) { box.textContent = texto || 'Sem tráfego neste filtro.'; if (pertoFim) box.scrollTop = box.scrollHeight; }
+}
+function renderDiagnostico(st) {
+  const d = st.diagnostico_simulacao;
+  const tab = document.getElementById('tab-simulacao');
+  tab.hidden = !d;
+  if (!d) {
+    ultimoDiag = null;
+    if (tab.classList.contains('active')) abrirAba('operacao');
+    return;
+  }
+  ultimoDiag = d;
+  const txt = (id, v) => { document.getElementById(id).textContent = v; };
+  const nomes = {job:'Plotagem',home:'Home',manual_xy:'Movimento XY',manual:'Manual'};
+  txt('diag-op', nomes[d.operacao] || d.operacao || 'Livre');
+  txt('diag-geracao', d.geracao);
+  txt('diag-grbl', st.estado_grbl + (st.serial_sincronizada ? '' : ' / sem sincronismo'));
+  txt('diag-abort', d.abortado ? 'SOLICITADO' : 'Inativo');
+  txt('diag-pausa', (d.pausado ? 'Pausado' : 'Não') + ' / ' + d.paradas);
+  txt('diag-pendente', (d.status_pendente ? '?' : '') + (d.comando_pendente ? ' ACK' : '') || 'Nenhuma');
+  txt('diag-home', d.fase_home || '—');
+  txt('diag-encontradas', 'Encontradas: ' + ((d.chaves_encontradas || []).join(', ') || '—'));
+  txt('diag-raw', d.status_raw || 'Sem report');
+  txt('diag-erro', d.erro_serial || '');
+  for (const e of ['X','Y']) {
+    const el = document.getElementById('diag-pin-' + e.toLowerCase());
+    const ativa = (d.pinos_virtuais || '').includes(e);
+    el.textContent = ativa ? '● Acionada' : '○ Livre';
+    el.style.color = ativa ? 'var(--emerald)' : 'var(--muted)';
+    if (!diagEmCurso) document.getElementById('diag-chave-' + e.toLowerCase()).value = d.chaves[e];
+  }
+  txt('diag-falhas', 'A descartar: ' + d.perder_status + ' | Atraso armado: ' + d.atraso_status_s + ' s');
+  if (tab.classList.contains('active')) renderDiagTrafego();
+}
+async function acaoDiag(acao_diag, valor=null, eixo=null) {
+  if (!ultimoDiag || diagEmCurso) return;
+  diagEmCurso = true;
+  try {
+    const r = await apiPost('simulacao_diagnostico', {acao_diag, valor, eixo});
+    if (!r.ok) alert(r.erro || 'Falha no diagnóstico virtual.');
+  } catch(e) { alert('Falha de comunicação com o simulador.'); }
+  finally { diagEmCurso = false; await atualizarStatus(); }
+}
 function abrirAba(id) {
+  if (id === 'simulacao' && !ultimoDiag) return;
   document.querySelectorAll('.painel-aba').forEach(p => { p.hidden = p.id !== 'aba-' + id; });
   document.querySelectorAll('.sidebar [role="tab"]').forEach(b => {
     const ativo = b.id === 'tab-' + id;
     b.classList.toggle('active', ativo);
     b.setAttribute('aria-selected', String(ativo));
   });
+  if (id === 'simulacao') renderDiagTrafego();
 }
 
 function abrirModal(id) {
@@ -5635,6 +5805,7 @@ async function atualizarStatus() {
   try {
     const res = await fetch('/api/status');
     const st = await res.json();
+    renderDiagnostico(st);
     if(st.coord) document.getElementById('v44-ref').textContent = 'Origem da grade: ' + st.coord.pino_ref.join(', ');
     const posicaoValida = st.posicao_valida === true;
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
@@ -5952,6 +6123,35 @@ def iniciar_job_selecionado(grbl, fonte_esperada=None, revisao_esperada=None):
     return _preparador_jobs.iniciar(grbl, fonte_esperada, revisao_esperada)
 
 
+def obter_porta_diagnostico_virtual(grbl):
+    """Nunca entrega uma porta fisica ao painel de injecao de falhas."""
+    if grbl is None or not grbl.modo_simulacao or grbl.conexao_real:
+        return None
+    porta = grbl.ser
+    return porta if isinstance(porta, PortaSimulada) and porta.is_open else None
+
+
+def obter_diagnostico_simulacao(grbl, leitura):
+    porta = obter_porta_diagnostico_virtual(grbl)
+    if porta is None:
+        return None
+    with _job_lock:
+        estado = {
+            "operacao": _tipo_operacao,
+            "geracao": _geracao_operacao,
+            "pausado": _job_pausado,
+            "abortado": abortar_job_evento.is_set(),
+            "paradas": _paradas_em_curso,
+        }
+    return dict(porta.diagnostico(), **estado,
+                fase_home=grbl.home_xy_estado.get("fase", ""),
+                chaves_encontradas=grbl.home_xy_estado.get("chaves_encontradas", []),
+                status_raw=leitura.ultimo_status_raw,
+                erro_serial=grbl.erro_serial,
+                status_pendente=grbl._status_pendente,
+                comando_pendente=bool(grbl._comando_pendente))
+
+
 class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -6037,6 +6237,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
                 "job": dict(_job_progresso),
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
+                "diagnostico_simulacao": obter_diagnostico_simulacao(_grbl_global, leitura),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -6058,6 +6259,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": False, "erro": f"Requisicao invalida: {exc}"}, 400)
             return
         acao = dados.get("action", "")
+        if acao == "simulacao_diagnostico":
+            return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
         simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
@@ -6105,6 +6308,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _executar_acao_POST(self, acao, dados):
         global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
+        if acao == "simulacao_diagnostico":
+            porta = obter_porta_diagnostico_virtual(_grbl_global)
+            if porta is None:
+                self._enviar_json({"ok": False, "erro": "Disponivel somente com GRBL virtual."}, 403)
+                return
+            porta.configurar_diagnostico(dados.get("acao_diag"), dados.get("valor"), dados.get("eixo"))
+            self._enviar_json({"ok": True})
+            return
+
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
@@ -6145,7 +6357,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "conectar_portas":
             p_grbl = dados.get("porta_grbl", _grbl_global.porta_atual)
-            p_reset = dados.get("porta_reset".porta)
             ok_grbl = _grbl_global.conectar(p_grbl)
             # Conectar() desarma e fecha SEMPRE os GPIOs fisicos antes de trocar a porta.
             self._enviar_json({"ok": bool(ok_grbl), "grbl": ok_grbl,
