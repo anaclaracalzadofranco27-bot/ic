@@ -3083,19 +3083,6 @@ def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
         out[val < 0.15] = 0
         return out
 
-    if nome == "rampa_x":
-        # Padrao de calibracao do Eixo X:
-        # Barra alta (Nivel 8) na extremidade DIREITA da imagem (x_idx = 88..95 -> perto de X=0mm!)
-        # Barra baixa (Nivel 3) na extremidade ESQUERDA da imagem (x_idx = 5..10 -> perto de X=235mm!)
-        out = np.zeros((h, w), dtype=np.uint8)
-        out[20:80, 88:95] = int(niveis_max)
-        out[35:65, 5:10] = max(1, int(niveis_max // 3))
-        for x_col in range(15, 85):
-            prop = (x_col - 15) / 70.0
-            nv = max(1, min(int(niveis_max), int(round(1 + prop * (niveis_max - 1)))))
-            out[47:53, x_col] = nv
-        return out
-
     raise ValueError("Padrao de teste desconhecido ou removido.")
 
 
@@ -4337,7 +4324,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="top-bar">
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-sky" onclick="alternarVista()" id="btn-modo-vista">❖ Mapa Tatil 2D & 3D</button>
-        <button class="btn" onclick="carregarPadrao('rampa_x')">⇄ Rampa Calibracao X</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <label class="btn btn-emerald" style="cursor:pointer;">
@@ -4718,12 +4704,6 @@ async function executarResetCompleto() {
 async function acaoReset(subcmd) {
   const resp = await apiPost('reset_mecanico', { subcmd });
   if (!resp.ok) alert(resp.erro || 'Comando de reset nao confirmado.');
-}
-
-async function carregarPadrao(padrao) {
-  const resposta = await apiPost('gerar_padrao', { padrao });
-  if (!resposta.ok) { alert(resposta.erro || 'Padrao nao gerado.'); return; }
-  await carregarEstadoInicial();
 }
 
 async function reprocessarProfundidade() {

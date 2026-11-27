@@ -213,19 +213,6 @@ def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
         out[val < 0.15] = 0
         return out
 
-    if nome == "rampa_x":
-        # Padrao de calibracao do Eixo X:
-        # Barra alta (Nivel 8) na extremidade DIREITA da imagem (x_idx = 88..95 -> perto de X=0mm!)
-        # Barra baixa (Nivel 3) na extremidade ESQUERDA da imagem (x_idx = 5..10 -> perto de X=235mm!)
-        out = np.zeros((h, w), dtype=np.uint8)
-        out[20:80, 88:95] = int(niveis_max)
-        out[35:65, 5:10] = max(1, int(niveis_max // 3))
-        for x_col in range(15, 85):
-            prop = (x_col - 15) / 70.0
-            nv = max(1, min(int(niveis_max), int(round(1 + prop * (niveis_max - 1)))))
-            out[47:53, x_col] = nv
-        return out
-
     raise ValueError("Padrao de teste desconhecido ou removido.")
 
 

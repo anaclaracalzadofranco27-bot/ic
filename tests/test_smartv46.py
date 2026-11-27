@@ -40,15 +40,13 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('DOMContentLoaded', m.HTML_CONCEITUAL)
 
     def test_padroes_removidos(self):
-        for nome in ('flor', 'domo', 'usp', '', None):
+        for nome in ('flor', 'domo', 'usp', 'rampa_x', '', None):
             with self.subTest(nome=nome), self.assertRaises(ValueError):
                 m.gerar_padrao_teste(nome)
-        for nome in ('flor', 'domo', 'usp'):
+        for nome in ('flor', 'domo', 'usp', 'rampa_x'):
             self.assertNotIn(f"carregarPadrao('{nome}')", m.HTML_CONCEITUAL)
-        self.assertIn("carregarPadrao('rampa_x')", m.HTML_CONCEITUAL)
-        rampa = m.gerar_padrao_teste('rampa_x')
-        self.assertEqual(rampa.shape, m.TAMANHO_MATRIZ)
-        self.assertEqual(int(rampa.max()), m.NIVEIS_MAX)
+        self.assertNotIn('Rampa Calibracao X', m.HTML_CONCEITUAL)
+        self.assertNotIn('function carregarPadrao', m.HTML_CONCEITUAL)
         with patch.object(m, 'Image', None):
             with self.assertRaises(RuntimeError):
                 m.processar_imagem_para_matriz(None)
