@@ -180,21 +180,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
             self._enviar_json({"ok": True})
             return
-        if acao == "confirmar_pino_ref":
-            global PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO
-            if dados.get("confirmado") is not True or not _grbl_global.home_xy_referenciado:
-                raise ValueError("Home valido e confirmacao visual do centro exigidos.")
-            bloquear_z_fisico("Referencia de pino alterada")
-            st=ler_status_com_retentativa(_grbl_global)
-            leitura = _grbl_global.capturar_posicao()
-            if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not _grbl_global.posicao_trabalho_confirmada(leitura):
-                raise ValueError("GRBL nao confirmou posicao Idle.")
-            x,y=leitura.wpos[:2]
-            if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
-            PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
-            if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)
-            self._enviar_json({"ok":True,"coord":obter_estado_coordenadas()})
-            return
         if acao == "config_janela_plotagem":
             estado = configurar_janela_plotagem(
                 dados.get("usar_janela_plotagem"), dados.get("modo_janela_plotagem", "encaixar"),
@@ -212,24 +197,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ok_reset = _reset_global.conectar(p_reset)
             self._enviar_json({"ok": bool(ok_grbl and ok_reset), "grbl": ok_grbl,
                                "reset": ok_reset, "modo_z": obter_estado_modo_z()})
-            return
-
-        if acao == "definir_modo_z":
-            habilitar = dados.get("habilitar")
-            if not isinstance(habilitar, bool):
-                self._enviar_json({"ok": False, "erro": "Informe habilitar=true ou false."}, 400)
-                return
-            if habilitar:
-                if dados.get("confirmado") is not True:
-                    self._enviar_json({"ok": False, "erro": "Confirme explicitamente a habilitacao fisica de Z."}, 400)
-                    return
-                ok_z, mensagem = habilitar_z_fisico()
-            else:
-                ok_z = bloquear_z_fisico("Operador selecionou Teste fisico XY")
-                mensagem = "Teste fisico XY ativo: reles Z bloqueados."
-            self._enviar_json({"ok": ok_z, "mensagem": mensagem,
-                               "erro": None if ok_z else mensagem, "modo_z": obter_estado_modo_z()},
-                              200 if ok_z else 409)
             return
 
         if acao == "jog":

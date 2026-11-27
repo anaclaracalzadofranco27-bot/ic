@@ -103,7 +103,7 @@ Foram removidos os dois fragmentos de compatibilidade, a calibracao ABCD/Y2, esp
 
 ## Coordenadas e protecoes
 
-X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, confirmacao do centro do pino, Z desarmado por padrao e verificacoes de chegada permanecem como no arquivo original. Nao envie o G-code hibrido diretamente ao GRBL.
+X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z e X -211,6 a -124 e Y 44,7 a 177,7 mm. O passo dos pinos e 3 mm. Home pelas chaves, grade com origem cadastrada, GPIOs em repouso fora de operacao e verificacoes de chegada permanecem. Nao envie o G-code hibrido diretamente ao GRBL.
 
 A reorganizacao nao altera firmware nem parametros de movimento, e nao constitui validacao de seguranca mecanica. Teste primeiro em simulacao e valide a bancada com protecoes fisicas independentes antes da operacao real.
 
@@ -121,4 +121,6 @@ Os testes manuais Z1 a Z8 e a sequencia de reles nao exigem `PINO_REF_CONFIRMADO
 
 ### Teste direto de Z sem preparar o modo de plotagem
 
-O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Os botoes de modo passam a indicar a escolha para plotagem. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.
+O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Nao existem botoes de permissao na aba Z. A plotagem completa prepara Z automaticamente quando o programa contem pulsos; o teste de trajetoria XY continua separado. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.
+
+A interface nao possui comando para redefinir a origem da grade pela posicao atual. As coordenadas cadastradas da grade permanecem fixas. Os GPIOs sao preparados pelo comando direto de teste ou pelo inicio de uma plotagem com Z e liberados ao final da operacao. A verificacao visual do primeiro ponto de uma plotagem fisica permanece distinta do teste manual: ela valida o alinhamento real da grade antes do primeiro pulso automatico.

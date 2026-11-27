@@ -38,6 +38,9 @@ class SmartV46Tests(unittest.TestCase):
     def test_interface(self):
         self.assertIn('<html lang="pt-BR">', m.HTML_CONCEITUAL)
         self.assertIn('DOMContentLoaded', m.HTML_CONCEITUAL)
+        for antigo in ('alterarModoZ', 'definir_modo_z', 'confirmarPino44', 'confirmar_pino_ref', 'Confirmar centro do pino atual'):
+            self.assertNotIn(antigo, m.HTML_CONCEITUAL)
+        self.assertIn('onclick="testarNivelZ(1)"', m.HTML_CONCEITUAL)
 
     def test_padroes_removidos(self):
         for nome in ('flor', 'domo', 'usp', 'rampa_x', '', None):

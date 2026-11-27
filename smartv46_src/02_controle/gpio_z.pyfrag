@@ -143,7 +143,7 @@ def obter_estado_modo_z():
         "simulado": modo == "simulacao",
         "mensagem": {
             "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
-            "teste_xy": "Plotagem somente XY; testes manuais Z por comando explicito.",
+            "teste_xy": "GPIOs Z em repouso; acionamento preparado por operacao.",
             "completo": "Z fisico habilitado: operar somente apos Home XY.",
             "desconectado": "GRBL desconectado; Z fisico bloqueado.",
             "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
@@ -281,7 +281,7 @@ def validar_conexao_fisica_z(alvo_xy=None):
     if modo == "desconectado":
         return False, "Bloqueado: GRBL fisico nao conectado."
     if modo == "teste_xy":
-        return False, "Teste fisico XY: Z fisico bloqueado; habilite-o expressamente apos Home XY."
+        return False, "GPIOs Z nao preparados para esta operacao."
     grbl = globals()["_grbl_global"]
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
