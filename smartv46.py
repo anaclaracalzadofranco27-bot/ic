@@ -643,8 +643,9 @@ def habilitar_z_fisico():
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
         if abortar_job_evento.is_set() or _job_abortar:
             return False, "Operacao abortada: Z fisico nao habilitado."
-        status = ler_status_com_retentativa(grbl)
-        leitura = grbl.capturar_posicao()
+        status, leitura = consultar_status_para_z(grbl)
+        if not status:
+            return False, "Z nao habilitado: GRBL sem resposta completa ao '?'; ausencia de Pn em status valido e normal."
         if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
             return False, f"GRBL precisa confirmar Idle e posicao referenciada para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
@@ -666,6 +667,20 @@ def ler_status_com_retentativa(grbl, tentativas=3, timeout=0.7):
         time.sleep(0.05)
     return status
     
+def consultar_status_para_z(grbl):
+    """Teste manual parado: consulta unica com tolerancia de diagnostico.
+    Nao exige o campo Pn: ele e omitido quando nenhuma chave esta ativa.
+    Nao inicia movimento nem aceita coordenadas antigas.
+    """
+    with grbl.lock:
+        if (not _job_em_execucao and _tipo_operacao in (None, "manual")
+                and grbl.ultimo_status_raw.startswith("<Idle|")):
+            status = grbl._status_parado_nolock()
+        else:
+            status = grbl._ler_status_nolock(timeout=0.7, prazo_apos_envio=True)
+        return status, grbl.capturar_posicao()
+
+
 def validar_conexao_fisica_z(alvo_xy=None):
     modo = obter_modo_z_efetivo()
     if modo == "simulacao" and alvo_xy is None:
@@ -679,8 +694,9 @@ def validar_conexao_fisica_z(alvo_xy=None):
     grbl = globals()["_grbl_global"]
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
-    status = ler_status_com_retentativa(grbl)
-    leitura = grbl.capturar_posicao()
+    status, leitura = consultar_status_para_z(grbl)
+    if not status:
+        return False, "Z bloqueado: GRBL sem resposta completa ao '?'; nao e necessario existir campo Pn."
     if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
@@ -2086,12 +2102,12 @@ class ControladorGRBL:
     def atualizar_status(self):
         # Polling da interface e oportunista: nao disputa a porta nem
         # transforma um report perdido em tres falhas da sessao.
-        if (_job_em_execucao or _tipo_operacao not in (None,"manual")
+        if (_job_em_execucao or _operacao_manual or _tipo_operacao is not None
                 or _paradas_em_curso or not self.ser
                 or not self.lock.acquire(blocking=False)):
             return
         try:
-            if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso:
+            if _job_em_execucao or _operacao_manual or _tipo_operacao is not None or _paradas_em_curso:
                 return
             if self._serial_sincronizada and self._status_pendente:
                 # Recuperacao fica a cargo da proxima consulta explicita ou
@@ -5770,8 +5786,8 @@ async function atualizarStatus() {
       nivel_z: st.job.nivel_z || 0
     };
     document.getElementById('dro-pn').textContent = st.status_recente
-      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
-      : 'Pn: sem leitura';
+      ? 'Chaves XY/GRBL: ' + (st.pinos_ativos || 'livres') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
+      : 'Status GRBL indisponível';
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
