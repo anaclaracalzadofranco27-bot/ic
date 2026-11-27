@@ -516,9 +516,12 @@
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
                 time.sleep(0.08)
-            self._wco_home_xy = tuple(self.wco[:2])
-            self.home_xy_referenciado = True
-            self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
+            with _job_lock:
+                if operacao_cancelada() or _paradas_em_curso:
+                    raise RuntimeError("Home cancelado antes de confirmar G54.")
+                self._wco_home_xy = tuple(self.wco[:2])
+                self.home_xy_referenciado = True
+                self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
                    f"G54 definido em X{coord_x:.3f} Y{coord_y:.3f}.")

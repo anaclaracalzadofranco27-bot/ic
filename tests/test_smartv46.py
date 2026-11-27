@@ -186,5 +186,67 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(previa['pontos_z_continuos'][0][2],3)
         self.assertIn("projetar(posCabecote.x_mm,posCabecote.y_mm)",m.HTML_CONCEITUAL)
 
+    def test_parar_jog_aborta_g1_sem_lock_de_leitura(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        grbl.ser.write.side_effect = lambda b: len(b)
+        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_abortar', False), patch.object(m, '_job_pausado', False), patch.object(m, '_job_em_execucao', False), patch.object(m, '_operacao_manual', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0):
+            self.assertTrue(m.reservar_operacao('manual_xy'))
+            grbl.home_xy_referenciado = True
+            with grbl.lock:
+                self.assertTrue(grbl.cancelar_jog())
+            self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
+            self.assertTrue(m.abortar_job_evento.is_set())
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(m.reservar_operacao('home'))
+            self.assertFalse(grbl.controlar_pausa(False)[0])
+            self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
+            self.assertEqual(grbl.ser.write.call_count, 2)
+            m.liberar_operacao()
+            self.assertTrue(m.reservar_operacao('home'))
+            self.assertFalse(m.abortar_job_evento.is_set())
+            m.liberar_operacao()
+
+    def test_reserva_nao_apaga_parada_em_curso(self):
+        import threading
+        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_abortar', False), patch.object(m, '_job_pausado', False), patch.object(m, '_job_em_execucao', False), patch.object(m, '_operacao_manual', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0):
+            m.iniciar_solicitacao_parada()
+            try:
+                for tipo in ('home', 'job', 'manual_xy'):
+                    self.assertFalse(m.reservar_operacao(tipo))
+                self.assertTrue(m.abortar_job_evento.is_set())
+            finally:
+                m.finalizar_solicitacao_parada()
+            self.assertTrue(m.reservar_operacao('home'))
+            m.liberar_operacao()
+
+    def test_abortamento_durante_preflight_nao_inicia_thread(self):
+        import threading
+        grbl = m.ControladorGRBL()
+        motor = m.MotorExecucaoGCode(grbl, [])
+        def preflight():
+            m.iniciar_solicitacao_parada()
+            m.finalizar_solicitacao_parada()
+            return True
+        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_abortar', False), patch.object(m, '_job_pausado', False), patch.object(m, '_job_em_execucao', False), patch.object(m, '_operacao_manual', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0), patch.object(motor, 'validar_antes_de_reservar', side_effect=preflight), patch.object(m.threading, 'Thread') as thread:
+            self.assertFalse(motor.iniciar())
+            thread.assert_not_called()
+            self.assertTrue(m.abortar_job_evento.is_set())
+            self.assertFalse(m._job_em_execucao)
+
+    def test_parada_tenta_reset_mesmo_se_hold_falhar(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        grbl.ser.write.side_effect = [OSError('USB'), 1]
+        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_abortar', False), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0):
+            self.assertFalse(grbl.parar_grbl())
+            self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
+            self.assertTrue(m.abortar_job_evento.is_set())
+            self.assertEqual(m._paradas_em_curso, 0)
+
 if __name__ == '__main__':
     unittest.main()

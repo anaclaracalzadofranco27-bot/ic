@@ -1444,6 +1444,7 @@ class ControladorGRBL:
     def __init__(self):
         self.ser = None
         self.lock = threading.Lock()
+        self._write_lock = threading.Lock()  # nao aguarda respostas seriais
         self.estado = "IDLE"
         self.mpos = [0.0, 0.0, 0.0]
         self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
@@ -1526,9 +1527,9 @@ class ControladorGRBL:
                 for p_tentativa in candidatas:
                     try:
                         try:
-                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, exclusive=True)
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, write_timeout=0.3, exclusive=True)
                         except TypeError:
-                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S)
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, write_timeout=0.3)
                         self.porta_atual = p_tentativa
                         self.conexao_real = True
                         conectou_real = True
@@ -1566,9 +1567,11 @@ class ControladorGRBL:
                 registrar_log(DICA_FIM_DE_CURSO, "aviso")
         return bool(pronto and status_grbl.startswith("<Idle"))
 
-    def _ler_linha_nolock(self, limite):
+    def _ler_linha_nolock(self, limite, interromper_se_abortado=False):
         pedaco = b""
         while sistema_ativo.is_set():
+            if interromper_se_abortado and operacao_cancelada():
+                return ""
             dados = self.ser.readline()
             if dados:
                 pedaco += dados
@@ -1746,7 +1749,10 @@ class ControladorGRBL:
         if not self.ser:
             return False
         try:
-            self.ser.write(byte_cmd)
+            with self._write_lock:
+                if operacao_cancelada():
+                    return False
+                self.ser.write(byte_cmd)
             if descricao:
                 registrar_log(descricao, "info")
                 registrar_terminal("RT", descricao, "info")
@@ -1774,52 +1780,78 @@ class ControladorGRBL:
         return False
 
     def cancelar_jog(self):
-        return self.enviar_override_tempo_real("jog_cancel")
+        # Jog manual usa G1; 0x85 sozinho cancela somente $J.
+        return self.parar_grbl()
 
     def soft_reset(self):
-        bloquear_z_fisico("Soft reset do controlador GRBL")
-        self.invalidar_home_xy("Soft reset GRBL")
-        if not self.ser:
-            return False
-        registrar_terminal("TX", "Ctrl+X (0x18 Soft-Reset)", "aviso")
-        with self.lock:
-            try:
-                self.ser.write(b"\x18")
-                limite = time.perf_counter() + 2.5
-                while sistema_ativo.is_set() and time.perf_counter() < limite:
-                    linha = self._ler_linha_nolock(limite)
-                    if linha:
-                        registrar_terminal("RX", linha, "info")
-                    if "Grbl" in linha:
-                        break
-                self.ser.reset_input_buffer()
-            except Exception as e:
-                registrar_log(f"Erro no Soft-Reset: {e}", "erro")
-                return False
-        registrar_log("Soft-Reset (Ctrl+X) enviado ao GRBL.", "aviso")
-        self.atualizar_status()
-        return True
+        return self.parar_grbl()
+
+    def controlar_pausa(self, pausar):
+        global _job_pausado
+        with _job_lock:
+            tipo = _tipo_operacao
+            geracao = _geracao_operacao
+        if pausar and tipo == "home":
+            ok = self.parar_grbl()
+            return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
+        if tipo not in ("job", "manual_xy"):
+            return False, "Nenhum movimento XY ou job ativo para pausar/retomar."
+        try:
+            with self._write_lock:
+                with _job_lock:
+                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                        return False, "Operacao interrompida; retomada bloqueada."
+                    if not pausar and not _job_pausado:
+                        return False, "Operacao nao esta pausada."
+                    if pausar:
+                        _job_pausado = True
+                if not self.ser:
+                    raise RuntimeError("GRBL desconectado")
+                dado = b"!" if pausar else b"~"
+                enviados = self.ser.write(dado)
+                if enviados is not None and enviados != len(dado):
+                    raise RuntimeError("Escrita parcial")
+                with _job_lock:
+                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                        return False, "Operacao interrompida durante a solicitacao."
+                    if not pausar:
+                        _job_pausado = False
+            msg = "Feed Hold (!) enviado." if pausar else "Cycle Start (~) enviado."
+            registrar_terminal("RT", msg, "info")
+            return True, msg
+        except Exception as exc:
+            self.parar_grbl()
+            return False, f"Falha de pausa/retomada: {exc}; confira parada fisica."
 
     def parar_grbl(self):
-        """Parada por software imediata: prioridade aos bytes em tempo real.
+        """Sinaliza cancelamento antes da escrita, sem esperar lock de leitura.
 
-        NAO pega self.lock nem espera serial/status. Pode interromper leitura
-        e comandos longos em outra thread. Exige E-stop eletrico independente.
-        Ctrl+X invalida toda referencia XY do GRBL.
+        Um comando ja em escrita termina antes de Hold/Reset. Nao confirma
+        parada mecanica nem interrompe o Arduino de reset independente.
         """
-        self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
-        porta = self.ser
-        if porta is None:
-            registrar_log("Abortar: GRBL desconectado; use a parada fisica.", "erro")
-            return False
+        iniciar_solicitacao_parada()
         try:
-            porta.write(b"!")
-            porta.write(b"\x18")
-        except Exception as exc:
-            registrar_log(f"FALHA ao enviar abortamento serial: {exc}; use a parada fisica.", "erro")
-            return False
-        registrar_terminal("RT", "Abortar: Feed Hold (!) + Ctrl+X enviados sem espera serial", "aviso")
-        return True
+            self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
+            falhas = []
+            with self._write_lock:
+                porta = self.ser
+                if porta is None:
+                    falhas.append("GRBL desconectado")
+                else:
+                    for dado in (b"!", b"\x18"):
+                        try:
+                            enviados = porta.write(dado)
+                            if enviados is not None and enviados != len(dado):
+                                falhas.append("escrita parcial")
+                        except Exception as exc:
+                            falhas.append(str(exc))
+            if falhas:
+                registrar_log("Falha ao enviar parada: " + "; ".join(falhas) + ". Use a parada fisica.", "erro")
+                return False
+            registrar_terminal("RT", "Abortar: Feed Hold (!) + Ctrl+X enviados; Home invalidado", "aviso")
+            return True
+        finally:
+            finalizar_solicitacao_parada()
 
     def enviar_comando(self, comando, timeout=None, logar=True, registrar_no_terminal=True):
         if not self.ser:
@@ -1840,15 +1872,29 @@ class ControladorGRBL:
         linhas_resposta = []
         with self.lock:
             try:
-                self.ser.write((cmd_limpo + "\n").encode())
+                # Gate de escrita: pause e abort podem entrar enquanto
+                # aguardamos; nenhuma linha nova passa apos cancelamento.
+                while True:
+                    with self._write_lock:
+                        if operacao_cancelada():
+                            return False, "Comando cancelado antes do envio."
+                        if not _job_pausado:
+                            dados = (cmd_limpo + "\n").encode()
+                            enviados = self.ser.write(dados)
+                            if enviados is not None and enviados != len(dados):
+                                return False, "Escrita serial parcial; comando nao confirmado."
+                            break
+                    abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout
-                while sistema_ativo.is_set():
+                while sistema_ativo.is_set() and not operacao_cancelada():
                     if time.perf_counter() > limite:
                         msg_to = f"TIMEOUT esperando 'ok' do GRBL para '{cmd_limpo}'"
                         if registrar_no_terminal:
                             registrar_terminal("RX", msg_to, "erro")
                         return False, msg_to
-                    linha = self._ler_linha_nolock(limite)
+                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+                    if operacao_cancelada():
+                        return False, "Comando interrompido pelo abortamento."
                     if not linha:
                         continue
                     if linha.startswith("Grbl "):
@@ -1925,7 +1971,7 @@ class ControladorGRBL:
         timeout = TIMEOUT_IDLE_GRBL if timeout is None else timeout
         limite = time.perf_counter() + timeout
         while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado and _job_em_execucao:
+            if _job_pausado:
                 time.sleep(0.05)
                 limite += 0.05
                 continue
@@ -1978,17 +2024,20 @@ class ControladorGRBL:
         comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:g}"
         ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
         if not ok:
-            self.parar_grbl()
+            if not operacao_cancelada():
+                self.parar_grbl()
             return False,"movimento nao aceito",resp
         limite=time.monotonic()+timeout
         faltas=0
         divergencias_idle=0
         while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado and _job_em_execucao:
+            if _job_pausado:
                 time.sleep(.05);limite+=.05;continue
             if time.monotonic()>limite:
                 self.parar_grbl();return False,"timeout",f"GRBL nao concluiu {comando}"
             st=self.ler_status_grbl(timeout=.5)
+            if operacao_cancelada():
+                return False,"interrompido","Movimento cancelado."
             if not st:
                 faltas+=1
                 if faltas>=3:
@@ -2008,6 +2057,8 @@ class ControladorGRBL:
                         continue
                     detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({self.wpos[0]:.3f},{self.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
                     self.parar_grbl();return False,"posicao divergente",detalhe
+                if operacao_cancelada():
+                    return False,"interrompido","Movimento cancelado."
                 return True,"ok",""
             divergencias_idle = 0
             time.sleep(INTERVALO_POLL_IDLE_S)
@@ -2558,9 +2609,12 @@ class ControladorGRBL:
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
                 time.sleep(0.08)
-            self._wco_home_xy = tuple(self.wco[:2])
-            self.home_xy_referenciado = True
-            self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
+            with _job_lock:
+                if operacao_cancelada() or _paradas_em_curso:
+                    raise RuntimeError("Home cancelado antes de confirmar G54.")
+                self._wco_home_xy = tuple(self.wco[:2])
+                self.home_xy_referenciado = True
+                self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
                    f"G54 definido em X{coord_x:.3f} Y{coord_y:.3f}.")
@@ -2763,7 +2817,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
         ok = ctrl_grbl.soft_reset()
-        return {"ok": ok, "resposta": "Soft-Reset enviado."}
+        return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")
@@ -2772,12 +2826,12 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         return {"ok": bool(st), "resposta": st}
 
     if up == "!":
-        ctrl_grbl.enviar_byte_tempo_real(b"!", "Feed Hold (!) enviado via Terminal")
-        return {"ok": True, "resposta": "Feed Hold (!)"}
+        ok, msg = ctrl_grbl.controlar_pausa(True)
+        return {"ok": ok, "resposta": msg}
 
     if up == "~":
-        ctrl_grbl.enviar_byte_tempo_real(b"~", "Cycle Start (~) enviado via Terminal")
-        return {"ok": True, "resposta": "Cycle Start (~)"}
+        ok, msg = ctrl_grbl.controlar_pausa(False)
+        return {"ok": ok, "resposta": msg}
 
     m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
     if m:
@@ -2794,27 +2848,19 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
 
 def iniciar_home_xy_em_background(grbl, **parametros):
     """Reserva a maquina durante todo o Home XY. Abort continua disponivel."""
-    global _operacao_manual, _job_abortar, _job_pausado
-    with _job_lock:
-        if _job_em_execucao or _operacao_manual:
-            return False, "Maquina ocupada com job ou comando manual."
-        _operacao_manual = True
-        _job_abortar = False
-        _job_pausado = False
-        abortar_job_evento.clear()
+    if not reservar_operacao("home"):
+        return False, "Maquina ocupada com job, comando manual ou parada."
     bloquear_z_fisico("Home XY reservado: somente motores X/Y autorizados")
     def _worker():
-        global _operacao_manual
         try:
-            grbl.executar_home_xy_chaves(**parametros)
+            if not operacao_cancelada():
+                grbl.executar_home_xy_chaves(**parametros)
         finally:
-            with _job_lock:
-                _operacao_manual = False
+            liberar_operacao()
     try:
         threading.Thread(target=_worker, daemon=True, name="home-xy-chaves").start()
     except Exception as exc:
-        with _job_lock:
-            _operacao_manual = False
+        liberar_operacao()
         return False, f"Nao foi possivel iniciar Home XY: {exc}"
     return True, "Home XY iniciou; acompanhe o estado e use Abortar para interromper."
 
@@ -2872,6 +2918,8 @@ class ControladorResetArduino:
 
     def _enviar_cmd(self, cmd, tempo_simulado=0.5):
         with self.lock:
+            if operacao_cancelada():
+                return False, "Reset nao enviado: operacao interrompida."
             if self.simulado or self.ser is None:
                 time.sleep(tempo_simulado)
                 registrar_log(f"[RESET SIMULADO] Comando '{cmd}' concluido.")
@@ -3301,26 +3349,66 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
 _job_lock = threading.Lock()
 _job_em_execucao = False
 _operacao_manual = False
+_tipo_operacao = None
+_geracao_operacao = 0
+_paradas_em_curso = 0
+_job_pausado = False
+_job_abortar = False
 
-def reservar_operacao_manual():
-    """Bloqueia jog/reset/calibracao/testes concorrentes com jobs."""
-    global _operacao_manual, _job_abortar, _job_pausado
+
+def reservar_operacao(tipo):
+    """Unica reserva; nunca limpa abortamento durante outro worker/parada."""
+    global _job_em_execucao, _operacao_manual, _tipo_operacao, _geracao_operacao
+    global _job_abortar, _job_pausado
     with _job_lock:
-        if _job_em_execucao or _operacao_manual:
+        if _job_em_execucao or _operacao_manual or _paradas_em_curso:
             return False
-        _operacao_manual = True
+        _geracao_operacao += 1
+        _tipo_operacao = tipo
+        _job_em_execucao = tipo == "job"
+        _operacao_manual = not _job_em_execucao
         _job_abortar = False
         _job_pausado = False
         abortar_job_evento.clear()
         return True
 
-def liberar_operacao_manual():
-    global _operacao_manual
-    with _job_lock:
-        _operacao_manual = False
 
-_job_pausado = False
-_job_abortar = False
+def liberar_operacao():
+    global _job_em_execucao, _operacao_manual, _tipo_operacao, _job_pausado
+    with _job_lock:
+        _job_em_execucao = False
+        _operacao_manual = False
+        _tipo_operacao = None
+        _job_pausado = False
+
+
+def reservar_operacao_manual(tipo="manual"):
+    return reservar_operacao(tipo)
+
+
+def liberar_operacao_manual():
+    liberar_operacao()
+
+
+def iniciar_solicitacao_parada():
+    global _job_abortar, _job_pausado, _paradas_em_curso
+    with _job_lock:
+        _paradas_em_curso += 1
+        _job_abortar = True
+        _job_pausado = False
+        abortar_job_evento.set()
+
+
+def finalizar_solicitacao_parada():
+    global _paradas_em_curso
+    with _job_lock:
+        _paradas_em_curso -= 1
+
+
+def operacao_cancelada():
+    return abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set()
+
+
 _job_progresso = {
     "ativo": False,
     "pausado": False,
@@ -3870,25 +3958,23 @@ class MotorExecucaoGCode:
 
     def iniciar(self):
         """Faz uma unica reserva para todos os tipos de programa."""
-        global _job_em_execucao, _job_pausado, _job_abortar
-        if not self.validar_antes_de_reservar():
+        if not reservar_operacao("job"):
+            registrar_log("Maquina ocupada com job, comando manual ou parada.", "erro")
             return False
-        with _job_lock:
-            if _job_em_execucao or _operacao_manual:
-                registrar_log("Ja existe um job ou operacao manual em execucao.", "erro")
-                return False
-            _job_em_execucao = True
-            _job_pausado = False
-            _job_abortar = False
-            abortar_job_evento.clear()
+        iniciou = False
         try:
+            if operacao_cancelada() or not self.validar_antes_de_reservar() or operacao_cancelada():
+                return False
             threading.Thread(target=self.executar, daemon=True).start()
+            iniciou = True
+            return True
         except Exception as exc:
-            with _job_lock:
-                _job_em_execucao = False
             registrar_log(f"Nao foi possivel iniciar thread do job: {exc}", "erro")
             return False
-        return True
+        finally:
+            if not iniciou:
+                liberar_operacao()
+
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
@@ -3914,6 +4000,8 @@ class MotorExecucaoGCode:
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
         })
         try:
+            if operacao_cancelada():
+                raise RuntimeError("Execucao cancelada antes do inicio.")
             ok_cal, erro_cal = validar_janela_calibrada()
             if not ok_cal:
                 raise RuntimeError(erro_cal)
@@ -3944,13 +4032,18 @@ class MotorExecucaoGCode:
                     executar_bloco_hibrido(grbl, bloco, contexto)
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
+            if operacao_cancelada():
+                raise RuntimeError("Execucao cancelada antes do reset final.")
             if config_job["auto_reset_apos_plot"] and origem == "matriz" and reset_ctrl is not None:
                 if bool(getattr(grbl, "modo_simulacao", False)) != bool(reset_ctrl.simulado):
                     raise RuntimeError("Reset mecanico cancelado: modo GRBL e Arduino reset diferentes.")
                 ok_reset, detalhe_reset = reset_ctrl.ciclo_completo_reset()
                 if not ok_reset:
                     raise RuntimeError(f"Reset mecanico falhou: {detalhe_reset}")
-            _job_progresso["concluido"] = True
+            with _job_lock:
+                if operacao_cancelada():
+                    raise RuntimeError("Execucao cancelada antes da conclusao.")
+                _job_progresso["concluido"] = True
             registrar_log(f"Job {origem} concluido: {len(programa)} blocos.", "ok")
         except Exception as exc:
             _job_progresso["erro"] = str(exc)
@@ -3959,9 +4052,7 @@ class MotorExecucaoGCode:
                 bloquear_z_fisico("Ciclo interrompido: confira diagnostico antes de rearmar")
         finally:
             _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
-            with _job_lock:
-                _job_pausado = False
-                _job_em_execucao = False
+            liberar_operacao()
 
 
 def executar_job_gcode_em_background(grbl, programa, reset_ctrl=None, origem="gcode",
@@ -4266,7 +4357,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">
         <span>Movimentação manual</span>
-        <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')">■ Parar Jog</button>
+        <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')" title="Interrompe XY com reset GRBL; requer novo Home">■ Parar Jog</button>
       </div>
       <div class="row" style="font-size:11px;margin-bottom:7px;">
         <span>Passo (mm):</span>
@@ -4735,12 +4826,12 @@ async function jog(dxSign, dySign) {
 }
 
 async function acaoUGS(tipo) {
-  if (tipo === 'abort') {
+  if (tipo === 'abort' || tipo === 'jog_cancel' || tipo === 'soft_reset') {
     // Nao espera atualizarStatus(), fetch de telemetria ou animacao.
     const painel = document.getElementById('info-progresso');
     if (painel) painel.textContent = 'ABORTAR solicitado: aguarde confirmacao do GRBL; use E-stop fisico se necessario.';
     try {
-      const resp = await apiPost('ugs_cmd', { cmd: 'abort' });
+      const resp = await apiPost('ugs_cmd', { cmd: tipo });
       if (!resp.ok) alert(resp.erro || 'Falha na parada serial: USE PARADA FISICA.');
       else if (painel) painel.textContent = resp.mensagem || 'Comando de abortamento enviado ao GRBL.';
     } catch (erro) {
@@ -5696,11 +5787,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
             acao == "calibrar_caixa_fisica" and dados.get("etapa") == "testar_perimetro"
         ) or (
-            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort")
+            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
+        ) or (
+            acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
         )
         if simultanea:
             return self._executar_acao_com_erros(acao, dados)
-        if not reservar_operacao_manual():
+        manual_xy = (acao in ("jog", "ir_xy_mm") or
+                     (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
+                     (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
+        if not reservar_operacao_manual("manual_xy" if manual_xy else "manual"):
             self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
             return
         try:
@@ -5876,22 +5972,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             cmd = dados.get("cmd", "")
             if cmd in ("ir_g28","ir_g30","salvar_g28","salvar_g30","check_mode") or (cmd=="wcs" and dados.get("wcs")!="G54"):
                 raise ValueError("V44 usa exclusivamente G54 e Home pelas chaves.")
-            if cmd == "hold":
-                _job_pausado = True
-                if not _grbl_global.enviar_byte_tempo_real(b"!", "Feed Hold (!)"):
-                    raise RuntimeError("Falha de envio da pausa; use parada fisica se necessario.")
-            elif cmd == "resume":
-                if not _grbl_global.enviar_byte_tempo_real(b"~", "Cycle Start (~)"):
-                    raise RuntimeError("GRBL nao recebeu retomada; mantenha pausa e confira USB.")
-                _job_pausado = False
-            elif cmd == "abort":
-                # Prioridade absoluta: liberar a espera do job e enviar bytes
-                # realtime sem adquirir o lock serial da thread em movimento.
-                _job_abortar = True
-                _job_pausado = False
-                abortar_job_evento.set()
+            if cmd in ("hold", "resume"):
+                ok, mensagem = _grbl_global.controlar_pausa(cmd == "hold")
+                self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
+                return
+            elif cmd in ("abort", "jog_cancel", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL; confirme parada na CNC."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica. "
+                            "Arduino de reset nao e interrompido por este comando."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -5899,12 +5987,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "erro": None if ok_parada else mensagem,
                 }, 200 if ok_parada else 503)
                 return
-            elif cmd == "jog_cancel":
-                _grbl_global.cancelar_jog()
             elif cmd == "unlock":
                 _grbl_global.enviar_comando("$X")
-            elif cmd == "soft_reset":
-                _grbl_global.soft_reset()
             elif cmd == "home_grbl":
                 self._enviar_json({"ok": False, "erro": "Home $H desabilitado: use Home XY por chaves sem Z."}, 409)
                 return

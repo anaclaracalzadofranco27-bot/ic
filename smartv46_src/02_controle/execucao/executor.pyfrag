@@ -272,25 +272,23 @@ class MotorExecucaoGCode:
 
     def iniciar(self):
         """Faz uma unica reserva para todos os tipos de programa."""
-        global _job_em_execucao, _job_pausado, _job_abortar
-        if not self.validar_antes_de_reservar():
+        if not reservar_operacao("job"):
+            registrar_log("Maquina ocupada com job, comando manual ou parada.", "erro")
             return False
-        with _job_lock:
-            if _job_em_execucao or _operacao_manual:
-                registrar_log("Ja existe um job ou operacao manual em execucao.", "erro")
-                return False
-            _job_em_execucao = True
-            _job_pausado = False
-            _job_abortar = False
-            abortar_job_evento.clear()
+        iniciou = False
         try:
+            if operacao_cancelada() or not self.validar_antes_de_reservar() or operacao_cancelada():
+                return False
             threading.Thread(target=self.executar, daemon=True).start()
+            iniciou = True
+            return True
         except Exception as exc:
-            with _job_lock:
-                _job_em_execucao = False
             registrar_log(f"Nao foi possivel iniciar thread do job: {exc}", "erro")
             return False
-        return True
+        finally:
+            if not iniciou:
+                liberar_operacao()
+
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
@@ -316,6 +314,8 @@ class MotorExecucaoGCode:
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
         })
         try:
+            if operacao_cancelada():
+                raise RuntimeError("Execucao cancelada antes do inicio.")
             ok_cal, erro_cal = validar_janela_calibrada()
             if not ok_cal:
                 raise RuntimeError(erro_cal)
@@ -346,13 +346,18 @@ class MotorExecucaoGCode:
                     executar_bloco_hibrido(grbl, bloco, contexto)
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
+            if operacao_cancelada():
+                raise RuntimeError("Execucao cancelada antes do reset final.")
             if config_job["auto_reset_apos_plot"] and origem == "matriz" and reset_ctrl is not None:
                 if bool(getattr(grbl, "modo_simulacao", False)) != bool(reset_ctrl.simulado):
                     raise RuntimeError("Reset mecanico cancelado: modo GRBL e Arduino reset diferentes.")
                 ok_reset, detalhe_reset = reset_ctrl.ciclo_completo_reset()
                 if not ok_reset:
                     raise RuntimeError(f"Reset mecanico falhou: {detalhe_reset}")
-            _job_progresso["concluido"] = True
+            with _job_lock:
+                if operacao_cancelada():
+                    raise RuntimeError("Execucao cancelada antes da conclusao.")
+                _job_progresso["concluido"] = True
             registrar_log(f"Job {origem} concluido: {len(programa)} blocos.", "ok")
         except Exception as exc:
             _job_progresso["erro"] = str(exc)
@@ -361,9 +366,7 @@ class MotorExecucaoGCode:
                 bloquear_z_fisico("Ciclo interrompido: confira diagnostico antes de rearmar")
         finally:
             _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
-            with _job_lock:
-                _job_pausado = False
-                _job_em_execucao = False
+            liberar_operacao()
 
 
 def executar_job_gcode_em_background(grbl, programa, reset_ctrl=None, origem="gcode",

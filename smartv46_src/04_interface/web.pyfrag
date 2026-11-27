@@ -291,7 +291,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">
         <span>Movimentação manual</span>
-        <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')">■ Parar Jog</button>
+        <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')" title="Interrompe XY com reset GRBL; requer novo Home">■ Parar Jog</button>
       </div>
       <div class="row" style="font-size:11px;margin-bottom:7px;">
         <span>Passo (mm):</span>
@@ -760,12 +760,12 @@ async function jog(dxSign, dySign) {
 }
 
 async function acaoUGS(tipo) {
-  if (tipo === 'abort') {
+  if (tipo === 'abort' || tipo === 'jog_cancel' || tipo === 'soft_reset') {
     // Nao espera atualizarStatus(), fetch de telemetria ou animacao.
     const painel = document.getElementById('info-progresso');
     if (painel) painel.textContent = 'ABORTAR solicitado: aguarde confirmacao do GRBL; use E-stop fisico se necessario.';
     try {
-      const resp = await apiPost('ugs_cmd', { cmd: 'abort' });
+      const resp = await apiPost('ugs_cmd', { cmd: tipo });
       if (!resp.ok) alert(resp.erro || 'Falha na parada serial: USE PARADA FISICA.');
       else if (painel) painel.textContent = resp.mensagem || 'Comando de abortamento enviado ao GRBL.';
     } catch (erro) {

@@ -110,7 +110,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
         ok = ctrl_grbl.soft_reset()
-        return {"ok": ok, "resposta": "Soft-Reset enviado."}
+        return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")
@@ -119,12 +119,12 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         return {"ok": bool(st), "resposta": st}
 
     if up == "!":
-        ctrl_grbl.enviar_byte_tempo_real(b"!", "Feed Hold (!) enviado via Terminal")
-        return {"ok": True, "resposta": "Feed Hold (!)"}
+        ok, msg = ctrl_grbl.controlar_pausa(True)
+        return {"ok": ok, "resposta": msg}
 
     if up == "~":
-        ctrl_grbl.enviar_byte_tempo_real(b"~", "Cycle Start (~) enviado via Terminal")
-        return {"ok": True, "resposta": "Cycle Start (~)"}
+        ok, msg = ctrl_grbl.controlar_pausa(False)
+        return {"ok": ok, "resposta": msg}
 
     m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
     if m:

@@ -101,11 +101,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "calibrar_y_oposto") or (
             acao == "calibrar_caixa_fisica" and dados.get("etapa") == "testar_perimetro"
         ) or (
-            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort")
+            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
+        ) or (
+            acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
         )
         if simultanea:
             return self._executar_acao_com_erros(acao, dados)
-        if not reservar_operacao_manual():
+        manual_xy = (acao in ("jog", "ir_xy_mm") or
+                     (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
+                     (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
+        if not reservar_operacao_manual("manual_xy" if manual_xy else "manual"):
             self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
             return
         try:
@@ -281,22 +286,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             cmd = dados.get("cmd", "")
             if cmd in ("ir_g28","ir_g30","salvar_g28","salvar_g30","check_mode") or (cmd=="wcs" and dados.get("wcs")!="G54"):
                 raise ValueError("V44 usa exclusivamente G54 e Home pelas chaves.")
-            if cmd == "hold":
-                _job_pausado = True
-                if not _grbl_global.enviar_byte_tempo_real(b"!", "Feed Hold (!)"):
-                    raise RuntimeError("Falha de envio da pausa; use parada fisica se necessario.")
-            elif cmd == "resume":
-                if not _grbl_global.enviar_byte_tempo_real(b"~", "Cycle Start (~)"):
-                    raise RuntimeError("GRBL nao recebeu retomada; mantenha pausa e confira USB.")
-                _job_pausado = False
-            elif cmd == "abort":
-                # Prioridade absoluta: liberar a espera do job e enviar bytes
-                # realtime sem adquirir o lock serial da thread em movimento.
-                _job_abortar = True
-                _job_pausado = False
-                abortar_job_evento.set()
+            if cmd in ("hold", "resume"):
+                ok, mensagem = _grbl_global.controlar_pausa(cmd == "hold")
+                self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
+                return
+            elif cmd in ("abort", "jog_cancel", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL; confirme parada na CNC."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica. "
+                            "Arduino de reset nao e interrompido por este comando."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -304,12 +301,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "erro": None if ok_parada else mensagem,
                 }, 200 if ok_parada else 503)
                 return
-            elif cmd == "jog_cancel":
-                _grbl_global.cancelar_jog()
             elif cmd == "unlock":
                 _grbl_global.enviar_comando("$X")
-            elif cmd == "soft_reset":
-                _grbl_global.soft_reset()
             elif cmd == "home_grbl":
                 self._enviar_json({"ok": False, "erro": "Home $H desabilitado: use Home XY por chaves sem Z."}, 409)
                 return

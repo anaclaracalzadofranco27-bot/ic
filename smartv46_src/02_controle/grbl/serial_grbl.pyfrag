@@ -4,6 +4,7 @@ class ControladorGRBL:
     def __init__(self):
         self.ser = None
         self.lock = threading.Lock()
+        self._write_lock = threading.Lock()  # nao aguarda respostas seriais
         self.estado = "IDLE"
         self.mpos = [0.0, 0.0, 0.0]
         self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
@@ -86,9 +87,9 @@ class ControladorGRBL:
                 for p_tentativa in candidatas:
                     try:
                         try:
-                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, exclusive=True)
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, write_timeout=0.3, exclusive=True)
                         except TypeError:
-                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S)
+                            self.ser = serial.Serial(p_tentativa, baud, timeout=TIMEOUT_LEITURA_SERIAL_S, write_timeout=0.3)
                         self.porta_atual = p_tentativa
                         self.conexao_real = True
                         conectou_real = True
@@ -126,9 +127,11 @@ class ControladorGRBL:
                 registrar_log(DICA_FIM_DE_CURSO, "aviso")
         return bool(pronto and status_grbl.startswith("<Idle"))
 
-    def _ler_linha_nolock(self, limite):
+    def _ler_linha_nolock(self, limite, interromper_se_abortado=False):
         pedaco = b""
         while sistema_ativo.is_set():
+            if interromper_se_abortado and operacao_cancelada():
+                return ""
             dados = self.ser.readline()
             if dados:
                 pedaco += dados

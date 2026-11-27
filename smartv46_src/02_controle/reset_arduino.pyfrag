@@ -52,6 +52,8 @@ class ControladorResetArduino:
 
     def _enviar_cmd(self, cmd, tempo_simulado=0.5):
         with self.lock:
+            if operacao_cancelada():
+                return False, "Reset nao enviado: operacao interrompida."
             if self.simulado or self.ser is None:
                 time.sleep(tempo_simulado)
                 registrar_log(f"[RESET SIMULADO] Comando '{cmd}' concluido.")

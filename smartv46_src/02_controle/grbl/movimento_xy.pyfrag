@@ -16,7 +16,7 @@
         timeout = TIMEOUT_IDLE_GRBL if timeout is None else timeout
         limite = time.perf_counter() + timeout
         while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado and _job_em_execucao:
+            if _job_pausado:
                 time.sleep(0.05)
                 limite += 0.05
                 continue
@@ -69,17 +69,20 @@
         comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:g}"
         ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
         if not ok:
-            self.parar_grbl()
+            if not operacao_cancelada():
+                self.parar_grbl()
             return False,"movimento nao aceito",resp
         limite=time.monotonic()+timeout
         faltas=0
         divergencias_idle=0
         while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado and _job_em_execucao:
+            if _job_pausado:
                 time.sleep(.05);limite+=.05;continue
             if time.monotonic()>limite:
                 self.parar_grbl();return False,"timeout",f"GRBL nao concluiu {comando}"
             st=self.ler_status_grbl(timeout=.5)
+            if operacao_cancelada():
+                return False,"interrompido","Movimento cancelado."
             if not st:
                 faltas+=1
                 if faltas>=3:
@@ -99,6 +102,8 @@
                         continue
                     detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({self.wpos[0]:.3f},{self.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
                     self.parar_grbl();return False,"posicao divergente",detalhe
+                if operacao_cancelada():
+                    return False,"interrompido","Movimento cancelado."
                 return True,"ok",""
             divergencias_idle = 0
             time.sleep(INTERVALO_POLL_IDLE_S)

@@ -20,7 +20,10 @@
         if not self.ser:
             return False
         try:
-            self.ser.write(byte_cmd)
+            with self._write_lock:
+                if operacao_cancelada():
+                    return False
+                self.ser.write(byte_cmd)
             if descricao:
                 registrar_log(descricao, "info")
                 registrar_terminal("RT", descricao, "info")
@@ -48,52 +51,78 @@
         return False
 
     def cancelar_jog(self):
-        return self.enviar_override_tempo_real("jog_cancel")
+        # Jog manual usa G1; 0x85 sozinho cancela somente $J.
+        return self.parar_grbl()
 
     def soft_reset(self):
-        bloquear_z_fisico("Soft reset do controlador GRBL")
-        self.invalidar_home_xy("Soft reset GRBL")
-        if not self.ser:
-            return False
-        registrar_terminal("TX", "Ctrl+X (0x18 Soft-Reset)", "aviso")
-        with self.lock:
-            try:
-                self.ser.write(b"\x18")
-                limite = time.perf_counter() + 2.5
-                while sistema_ativo.is_set() and time.perf_counter() < limite:
-                    linha = self._ler_linha_nolock(limite)
-                    if linha:
-                        registrar_terminal("RX", linha, "info")
-                    if "Grbl" in linha:
-                        break
-                self.ser.reset_input_buffer()
-            except Exception as e:
-                registrar_log(f"Erro no Soft-Reset: {e}", "erro")
-                return False
-        registrar_log("Soft-Reset (Ctrl+X) enviado ao GRBL.", "aviso")
-        self.atualizar_status()
-        return True
+        return self.parar_grbl()
+
+    def controlar_pausa(self, pausar):
+        global _job_pausado
+        with _job_lock:
+            tipo = _tipo_operacao
+            geracao = _geracao_operacao
+        if pausar and tipo == "home":
+            ok = self.parar_grbl()
+            return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
+        if tipo not in ("job", "manual_xy"):
+            return False, "Nenhum movimento XY ou job ativo para pausar/retomar."
+        try:
+            with self._write_lock:
+                with _job_lock:
+                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                        return False, "Operacao interrompida; retomada bloqueada."
+                    if not pausar and not _job_pausado:
+                        return False, "Operacao nao esta pausada."
+                    if pausar:
+                        _job_pausado = True
+                if not self.ser:
+                    raise RuntimeError("GRBL desconectado")
+                dado = b"!" if pausar else b"~"
+                enviados = self.ser.write(dado)
+                if enviados is not None and enviados != len(dado):
+                    raise RuntimeError("Escrita parcial")
+                with _job_lock:
+                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                        return False, "Operacao interrompida durante a solicitacao."
+                    if not pausar:
+                        _job_pausado = False
+            msg = "Feed Hold (!) enviado." if pausar else "Cycle Start (~) enviado."
+            registrar_terminal("RT", msg, "info")
+            return True, msg
+        except Exception as exc:
+            self.parar_grbl()
+            return False, f"Falha de pausa/retomada: {exc}; confira parada fisica."
 
     def parar_grbl(self):
-        """Parada por software imediata: prioridade aos bytes em tempo real.
+        """Sinaliza cancelamento antes da escrita, sem esperar lock de leitura.
 
-        NAO pega self.lock nem espera serial/status. Pode interromper leitura
-        e comandos longos em outra thread. Exige E-stop eletrico independente.
-        Ctrl+X invalida toda referencia XY do GRBL.
+        Um comando ja em escrita termina antes de Hold/Reset. Nao confirma
+        parada mecanica nem interrompe o Arduino de reset independente.
         """
-        self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
-        porta = self.ser
-        if porta is None:
-            registrar_log("Abortar: GRBL desconectado; use a parada fisica.", "erro")
-            return False
+        iniciar_solicitacao_parada()
         try:
-            porta.write(b"!")
-            porta.write(b"\x18")
-        except Exception as exc:
-            registrar_log(f"FALHA ao enviar abortamento serial: {exc}; use a parada fisica.", "erro")
-            return False
-        registrar_terminal("RT", "Abortar: Feed Hold (!) + Ctrl+X enviados sem espera serial", "aviso")
-        return True
+            self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
+            falhas = []
+            with self._write_lock:
+                porta = self.ser
+                if porta is None:
+                    falhas.append("GRBL desconectado")
+                else:
+                    for dado in (b"!", b"\x18"):
+                        try:
+                            enviados = porta.write(dado)
+                            if enviados is not None and enviados != len(dado):
+                                falhas.append("escrita parcial")
+                        except Exception as exc:
+                            falhas.append(str(exc))
+            if falhas:
+                registrar_log("Falha ao enviar parada: " + "; ".join(falhas) + ". Use a parada fisica.", "erro")
+                return False
+            registrar_terminal("RT", "Abortar: Feed Hold (!) + Ctrl+X enviados; Home invalidado", "aviso")
+            return True
+        finally:
+            finalizar_solicitacao_parada()
 
     def enviar_comando(self, comando, timeout=None, logar=True, registrar_no_terminal=True):
         if not self.ser:
@@ -114,15 +143,29 @@
         linhas_resposta = []
         with self.lock:
             try:
-                self.ser.write((cmd_limpo + "\n").encode())
+                # Gate de escrita: pause e abort podem entrar enquanto
+                # aguardamos; nenhuma linha nova passa apos cancelamento.
+                while True:
+                    with self._write_lock:
+                        if operacao_cancelada():
+                            return False, "Comando cancelado antes do envio."
+                        if not _job_pausado:
+                            dados = (cmd_limpo + "\n").encode()
+                            enviados = self.ser.write(dados)
+                            if enviados is not None and enviados != len(dados):
+                                return False, "Escrita serial parcial; comando nao confirmado."
+                            break
+                    abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout
-                while sistema_ativo.is_set():
+                while sistema_ativo.is_set() and not operacao_cancelada():
                     if time.perf_counter() > limite:
                         msg_to = f"TIMEOUT esperando 'ok' do GRBL para '{cmd_limpo}'"
                         if registrar_no_terminal:
                             registrar_terminal("RX", msg_to, "erro")
                         return False, msg_to
-                    linha = self._ler_linha_nolock(limite)
+                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+                    if operacao_cancelada():
+                        return False, "Comando interrompido pelo abortamento."
                     if not linha:
                         continue
                     if linha.startswith("Grbl "):

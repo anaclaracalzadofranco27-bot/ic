@@ -5,26 +5,66 @@
 _job_lock = threading.Lock()
 _job_em_execucao = False
 _operacao_manual = False
+_tipo_operacao = None
+_geracao_operacao = 0
+_paradas_em_curso = 0
+_job_pausado = False
+_job_abortar = False
 
-def reservar_operacao_manual():
-    """Bloqueia jog/reset/calibracao/testes concorrentes com jobs."""
-    global _operacao_manual, _job_abortar, _job_pausado
+
+def reservar_operacao(tipo):
+    """Unica reserva; nunca limpa abortamento durante outro worker/parada."""
+    global _job_em_execucao, _operacao_manual, _tipo_operacao, _geracao_operacao
+    global _job_abortar, _job_pausado
     with _job_lock:
-        if _job_em_execucao or _operacao_manual:
+        if _job_em_execucao or _operacao_manual or _paradas_em_curso:
             return False
-        _operacao_manual = True
+        _geracao_operacao += 1
+        _tipo_operacao = tipo
+        _job_em_execucao = tipo == "job"
+        _operacao_manual = not _job_em_execucao
         _job_abortar = False
         _job_pausado = False
         abortar_job_evento.clear()
         return True
 
-def liberar_operacao_manual():
-    global _operacao_manual
-    with _job_lock:
-        _operacao_manual = False
 
-_job_pausado = False
-_job_abortar = False
+def liberar_operacao():
+    global _job_em_execucao, _operacao_manual, _tipo_operacao, _job_pausado
+    with _job_lock:
+        _job_em_execucao = False
+        _operacao_manual = False
+        _tipo_operacao = None
+        _job_pausado = False
+
+
+def reservar_operacao_manual(tipo="manual"):
+    return reservar_operacao(tipo)
+
+
+def liberar_operacao_manual():
+    liberar_operacao()
+
+
+def iniciar_solicitacao_parada():
+    global _job_abortar, _job_pausado, _paradas_em_curso
+    with _job_lock:
+        _paradas_em_curso += 1
+        _job_abortar = True
+        _job_pausado = False
+        abortar_job_evento.set()
+
+
+def finalizar_solicitacao_parada():
+    global _paradas_em_curso
+    with _job_lock:
+        _paradas_em_curso -= 1
+
+
+def operacao_cancelada():
+    return abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set()
+
+
 _job_progresso = {
     "ativo": False,
     "pausado": False,
