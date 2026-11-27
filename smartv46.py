@@ -658,7 +658,7 @@ def habilitar_z_fisico():
             return False, "Execute Home XY por chaves antes de habilitar Z fisico."
         if not GPIO_DISPONIVEL or OutputDevice is None:
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
-        if abortar_job_evento.is_set() or _job_abortar:
+        if abortar_job_evento.is_set():
             return False, "Operacao abortada: Z fisico nao habilitado."
         status, leitura = obter_status_xy_para_z(grbl)
         if not status:
@@ -691,7 +691,7 @@ def consultar_status_para_z(grbl):
     """
     with grbl.lock:
         if grbl.ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
-            if not _job_em_execucao and _tipo_operacao in (None, "manual"):
+            if _tipo_operacao != "job" and _tipo_operacao in (None, "manual"):
                 status = grbl._status_parado_nolock()
             else:
                 # Se a leitura anterior expirou, atualiza com XY parado,
@@ -741,7 +741,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     # A confirmacao da grade pertence ao job de plotagem, nao ao teste
     # manual dos GPIOs. O teste manual conserva as checagens de repouso,
     # referencia XY, area e centro nominal do pino.
-    plotagem = _job_em_execucao or alvo_xy is not None
+    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
     if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
         return False, "Plotagem: confirme a referencia da grade no primeiro pino."
     if not grbl.posicao_trabalho_confirmada(leitura):
@@ -755,7 +755,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if plotagem or not teste_eletrico:
         if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
             return False, f"Z bloqueado fora da area/centro do pino: X{x:.3f} Y{y:.3f}."
-    if abortar_job_evento.is_set() or _job_abortar:
+    if abortar_job_evento.is_set():
         return False, "Z bloqueado: operacao abortada."
     return True, ""
 
@@ -768,7 +768,7 @@ def preparar_teste_manual_z(alvo_xy=None):
     """
     temporario = False
     try:
-        if (alvo_xy is None and not _job_em_execucao
+        if (alvo_xy is None and _tipo_operacao != "job"
                 and obter_modo_z_efetivo() == "teste_xy"):
             ok, motivo = habilitar_z_fisico()
             if not ok:
@@ -783,9 +783,9 @@ def preparar_teste_manual_z(alvo_xy=None):
 
 def aguardar_liberacao_z():
     """Intertravamento de Z: pausa nao permite iniciar o proximo pulso."""
-    while _job_pausado and not _job_abortar and not abortar_job_evento.is_set() and sistema_ativo.is_set():
+    while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
         time.sleep(0.025)
-    return sistema_ativo.is_set() and not _job_abortar and not abortar_job_evento.is_set()
+    return sistema_ativo.is_set() and not abortar_job_evento.is_set()
 
 
 def acionar_eixo_z(nivel_z, pulsos_override=None, on_ms_override=None, off_ms_override=None, alvo_xy=None, teste_eletrico=False):
@@ -855,7 +855,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if not pronto:
                     info["erro"] = motivo
                     break
-                if abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 if _job_pausado:
                     # Nao perder pulsos: aguardar retomada e revalidar.
@@ -865,7 +865,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                     if not aguardar_liberacao_z():
                         break
                     pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
-                    if not pronto or _job_pausado or abortar_job_evento.is_set() or _job_abortar:
+                    if not pronto or _job_pausado or abortar_job_evento.is_set():
                         info["erro"] = motivo or "Z interrompido antes do pulso."
                         break
                 rele.on()
@@ -875,7 +875,7 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                     interrompeu = abortar_job_evento.wait(t_on)
                 finally:
                     rele.off()
-                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                if interrompeu or abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 pulsos_realizados += 1
                 if i < num_batidas - 1 and abortar_job_evento.wait(t_off):
@@ -965,7 +965,7 @@ def testar_reles_um_a_um(tempo_ligado_s=0.5):
                     interrompeu = abortar_job_evento.wait(tempo_ligado_s)
                 finally:
                     rele.off()
-                if interrompeu or _job_abortar or not sistema_ativo.is_set():
+                if interrompeu or abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     return False
                 if i < NIVEIS_MAX and abortar_job_evento.wait(0.3):
                     return False
@@ -2089,7 +2089,7 @@ class ControladorGRBL:
         # pre_home so e usado antes do primeiro comando de movimento da busca.
         contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
             _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
-        return (not _job_em_execucao and not _paradas_em_curso
+        return (_tipo_operacao != "job" and not _paradas_em_curso
                 and contexto and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
     def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False, pre_home=False):
@@ -2143,7 +2143,7 @@ class ControladorGRBL:
         if not self.ser:
             return False, "Porta GRBL desconectada."
         with self.lock:
-            if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
+            if (_tipo_operacao == "job") or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
                 return False, "Diagnostico indisponivel durante movimento/parada."
             if self._serial_sincronizada or self._aguarda_banner:
                 st = self._status_parado_nolock()
@@ -2183,12 +2183,12 @@ class ControladorGRBL:
     def atualizar_status(self):
         # Polling da interface e oportunista: nao disputa a porta nem
         # transforma um report perdido em tres falhas da sessao.
-        if (_job_em_execucao or _operacao_manual or _tipo_operacao is not None
+        if (_tipo_operacao is not None
                 or _paradas_em_curso or not self.ser
                 or not self.lock.acquire(blocking=False)):
             return
         try:
-            if _job_em_execucao or _operacao_manual or _tipo_operacao is not None or _paradas_em_curso:
+            if _tipo_operacao is not None or _paradas_em_curso:
                 return
             if self._serial_sincronizada and self._status_pendente:
                 # Recuperacao fica a cargo da proxima consulta explicita ou
@@ -2564,7 +2564,7 @@ class ControladorGRBL:
                 if not self._garantir_sessao_nolock(2.5):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if ajuste_xy:
-                if _job_em_execucao or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
+                if (_tipo_operacao == "job") or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return False, "Calibracao indisponivel durante movimento, Home ou job."
                 status = self._status_parado_nolock()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
@@ -3283,7 +3283,7 @@ class ControladorGRBL:
                 {"X": direcao_x, "Y": direcao_y},
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
-            if _job_abortar or abortar_job_evento.is_set():
+            if abortar_job_evento.is_set():
                 raise RuntimeError("Home cancelado antes de gravar origem.")
             for amostra in range(2):
                 if amostra:
@@ -3395,7 +3395,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     if up in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8"):
         nv = int(up[1])
         registrar_terminal("TX", f">>> {up} (GPIO {PINOS_GPIO_Z[nv-1]})", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Z manual bloqueado durante job."}
         ok, info = acionar_eixo_z(nv)
         msg = (f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms" if ok else info.get("erro","Z bloqueado"))
@@ -3404,14 +3404,14 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
 
     if up in ("TESTE_Z", "T"):
         registrar_terminal("TX", f">>> {up}", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Teste Z bloqueado durante job."}
         ok_teste = testar_reles_um_a_um()
         return {"ok": bool(ok_teste), "resposta": "Teste dos 8 reles concluido." if ok_teste else "Teste Z bloqueado/interrompido."}
 
     if up == "SEQ_Z":
         registrar_terminal("TX", ">>> SEQ_Z", "cmd")
-        if _job_em_execucao:
+        if (_tipo_operacao == "job"):
             return {"ok": False, "resposta": "Sequencia Z bloqueada durante job."}
         ok_seq = acionar_sequencia_cabecote(ate_nivel=NIVEIS_MAX)
         return {"ok": bool(ok_seq), "resposta": f"Sequencia {PINOS_GPIO_Z} concluida." if ok_seq else "Sequencia Z interrompida."}
@@ -3901,58 +3901,40 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
 
 
 # ==============================================================================
-# EXECUCAO EM BACKGROUND DA TRAJETORIA COMPLETA
+# ESTADO E RESERVA EXCLUSIVA DAS OPERACOES DA MAQUINA
 # ==============================================================================
 
 _job_lock = threading.Lock()
-_job_em_execucao = False
-_operacao_manual = False
-_tipo_operacao = None
+_tipo_operacao = None  # None = livre; job = plotagem; demais = operacao manual/Home
 _geracao_operacao = 0
 _paradas_em_curso = 0
 _job_pausado = False
-_job_abortar = False
 
 
 def reservar_operacao(tipo):
-    """Unica reserva; nunca limpa abortamento durante outro worker/parada."""
-    global _job_em_execucao, _operacao_manual, _tipo_operacao, _geracao_operacao
-    global _job_abortar, _job_pausado
+    """Reserva unica; nao limpa abortamento durante outro worker/parada."""
+    global _tipo_operacao, _geracao_operacao, _job_pausado
     with _job_lock:
-        if _job_em_execucao or _operacao_manual or _paradas_em_curso:
+        if tipo is None or _tipo_operacao is not None or _paradas_em_curso:
             return False
         _geracao_operacao += 1
         _tipo_operacao = tipo
-        _job_em_execucao = tipo == "job"
-        _operacao_manual = not _job_em_execucao
-        _job_abortar = False
         _job_pausado = False
         abortar_job_evento.clear()
         return True
 
 
 def liberar_operacao():
-    global _job_em_execucao, _operacao_manual, _tipo_operacao, _job_pausado
+    global _tipo_operacao, _job_pausado
     with _job_lock:
-        _job_em_execucao = False
-        _operacao_manual = False
         _tipo_operacao = None
         _job_pausado = False
 
 
-def reservar_operacao_manual(tipo="manual"):
-    return reservar_operacao(tipo)
-
-
-def liberar_operacao_manual():
-    liberar_operacao()
-
-
 def iniciar_solicitacao_parada():
-    global _job_abortar, _job_pausado, _paradas_em_curso
+    global _job_pausado, _paradas_em_curso
     with _job_lock:
         _paradas_em_curso += 1
-        _job_abortar = True
         _job_pausado = False
         abortar_job_evento.set()
 
@@ -3964,7 +3946,7 @@ def finalizar_solicitacao_parada():
 
 
 def operacao_cancelada():
-    return abortar_job_evento.is_set() or _job_abortar or not sistema_ativo.is_set()
+    return abortar_job_evento.is_set() or not sistema_ativo.is_set()
 
 
 _job_progresso = {
@@ -4299,7 +4281,7 @@ def aguardar_apos_z(segundos):
         return True
     fim = time.monotonic() + segundos
     while True:
-        if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+        if abortar_job_evento.is_set() or not sistema_ativo.is_set():
             return False
         if _job_pausado:
             abortar_job_evento.wait(0.05)
@@ -4322,7 +4304,7 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
     proxima_leitura = 0.0
     try:
         while not PINO_REF_CONFIRMADO:
-            if _job_abortar or abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
+            if abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
                 raise RuntimeError("Confirmacao do primeiro pino cancelada.")
             if not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
                 raise RuntimeError("Referencia Home ou modo Z invalido durante confirmacao.")
@@ -4336,7 +4318,7 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
                         or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
                     raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
                 proxima_leitura = time.monotonic() + 0.5
-        if _job_abortar or abortar_job_evento.is_set():
+        if abortar_job_evento.is_set():
             raise RuntimeError("Job abortado antes do primeiro pulso.")
     finally:
         _job_progresso["aguardando_primeiro_pino"] = None
@@ -4346,9 +4328,9 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     """Confirma a grade planejada sem alterar coordenadas ou recompilar o job."""
     global PINO_REF_CONFIRMADO
     alvo = _job_progresso.get("aguardando_primeiro_pino")
-    if confirmado is not True or not _job_em_execucao or alvo is None or alvo_esperado != alvo:
+    if confirmado is not True or _tipo_operacao != "job" or alvo is None or alvo_esperado != alvo:
         raise ValueError("Nao ha primeiro pino deste ciclo aguardando confirmacao.")
-    if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
+    if abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
         raise RuntimeError("Ciclo interrompido ou Z nao armado.")
     st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
@@ -4358,8 +4340,8 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
         raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
     with _job_lock:
-        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or not _job_em_execucao
-                or _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
+        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or _tipo_operacao != "job"
+                or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
                 or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
             raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
         PINO_REF_CONFIRMADO = True
@@ -4506,7 +4488,7 @@ class MotorExecucaoGCode:
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
-        global _job_em_execucao, _job_pausado
+        global _job_pausado
         grbl = self.grbl
         programa = self.programa
         origem = self.origem
@@ -4554,12 +4536,12 @@ class MotorExecucaoGCode:
                 "config_job": config_job,
             }
             for pos, bloco in enumerate(programa, 1):
-                if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     raise RuntimeError("Execucao interrompida pelo operador.")
-                while _job_pausado and not _job_abortar and sistema_ativo.is_set():
+                while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
                     _job_progresso["pausado"] = True
                     time.sleep(0.05)
-                if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     raise RuntimeError("Trabalho interrompido durante pausa.")
                 _job_progresso["pausado"] = False
                 _job_progresso["atual"] = pos
@@ -6024,7 +6006,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/status":
             # Durante operacao, o executor/Home e dono das consultas seriais.
             # A interface le a ultima telemetria sem criar fila de comandos ?.
-            if not (_job_em_execucao or _operacao_manual):
+            if _tipo_operacao is None:
                 _grbl_global.atualizar_status()
             leitura = _grbl_global.capturar_posicao()
             agora = time.monotonic()
@@ -6062,7 +6044,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
     def do_POST(self):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE
         tamanho = int(self.headers.get("Content-Length", 0))
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
@@ -6088,13 +6070,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         manual_xy = (acao in ("jog", "ir_xy_mm") or
                      (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
                      (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
-        if not reservar_operacao_manual("manual_xy" if manual_xy else "manual"):
+        if not reservar_operacao("manual_xy" if manual_xy else "manual"):
             self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
             return
         try:
             return self._executar_acao_com_erros(acao, dados)
         finally:
-            liberar_operacao_manual()
+            liberar_operacao()
 
     def _executar_acao_com_erros(self, acao, dados):
         try:
@@ -6121,7 +6103,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, _job_abortar, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
@@ -6249,7 +6231,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao in ("testar_z", "testar_gpio_isolado"):
-            if _job_em_execucao:
+            if (_tipo_operacao == "job"):
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
             nv = int(dados.get("nivel", 1))
