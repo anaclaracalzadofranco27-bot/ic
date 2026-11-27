@@ -327,7 +327,7 @@ class SmartV46Tests(unittest.TestCase):
             return len(dados)
         grbl.ser.readline.side_effect = ler
         grbl.ser.write.side_effect = escrever
-        with patch.object(m,'_paradas_em_curso',0):
+        with patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0):
             self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
             self.assertTrue(grbl._status_pendente)
             fila.append(b'<Idle|MPos:700,728,0,0|WCO:0,0,0,0>\r\n')
@@ -563,6 +563,64 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(grbl._sincronizar_inicio_sem_banner_nolock(0.1))
             grbl.ser.write.assert_not_called()
             self.assertFalse(grbl._serial_sincronizada)
+
+    def test_perda_status_home_cancela_e_recupera_sem_retomar(self):
+        import threading
+        from unittest.mock import patch
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            porta=grbl.ser
+            enviados=[]
+            original=porta.write
+            def escrever(dado):
+                enviados.append(dado)
+                if dado.startswith(b'$J='):
+                    porta.perder_proximos_status=1
+                return original(dado)
+            porta.write=escrever
+            cfg=m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+            ok,msg=grbl.executar_home_xy_chaves(**vars(cfg))
+            self.assertFalse(ok,msg)
+            self.assertIn('comunicacao recuperada',msg)
+            self.assertEqual(sum(d.startswith(b'$J=') for d in enviados),1)
+            self.assertIn(b'\x85',enviados)
+            self.assertNotIn(b'\x18',enviados)
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(m.PINO_REF_CONFIRMADO)
+            self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+            porta.write=original
+            self.assertTrue(grbl.executar_home_xy_chaves(**vars(cfg))[0])
+
+    def test_cadencia_status_centralizada(self):
+        import time, threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            tempos=[]
+            porta=grbl.ser
+            original=porta.write
+            def escrever(dado):
+                if dado == b'?':
+                    tempos.append(time.perf_counter())
+                return original(dado)
+            porta.write=escrever
+            for _ in range(3):
+                self.assertTrue(grbl.ler_status_grbl(timeout=.7))
+            self.assertEqual(len(tempos),3)
+            self.assertTrue(all(b-a >= m.STATUS_INTERVALO_MIN_S-.005 for a,b in zip(tempos,tempos[1:])))
+
+    def test_perda_ack_nao_usa_recuperacao_de_status(self):
+        from unittest.mock import Mock
+        grbl=m.ControladorGRBL()
+        grbl.ser=Mock()
+        grbl._serial_sincronizada=True
+        grbl._status_pendente=True
+        grbl._comando_pendente='G1 X1 Y1'
+        with grbl.lock:
+            self.assertFalse(grbl._recuperar_status_parado_nolock(grbl._serial_epoch, cancelar_jog=True))
+        grbl.ser.write.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

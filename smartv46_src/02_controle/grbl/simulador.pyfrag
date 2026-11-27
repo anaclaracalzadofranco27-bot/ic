@@ -8,6 +8,8 @@ class PortaSimulada:
         self.is_open = True
         self.ocupado_ate = 0.0
         self.estado = "Idle"
+        self.perder_proximos_status = 0
+        self.atraso_proximo_status_s = 0.0
         self.mpos = [0.0, 0.0, 0.0]
         self.wco = [0.0, 0.0, 0.0]
         self.g28_pos = [0.0, 0.0, 0.0]
@@ -89,6 +91,9 @@ class PortaSimulada:
     def write(self, dados):
         agora = time.perf_counter()
         if dados == b"?":
+            if self.perder_proximos_status > 0:
+                self.perder_proximos_status -= 1
+                return
             if self.check_mode:
                 self.estado = "Check"
             elif self.estado not in ("Hold", "Alarm", "Sleep"):
@@ -118,7 +123,9 @@ class PortaSimulada:
                 f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
                 f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
             )
-            self.fila.append((status, 0.0))
+            atraso = self.atraso_proximo_status_s
+            self.atraso_proximo_status_s = 0.0
+            self.fila.append((status, agora+atraso if atraso else 0.0))
             return
         if dados == b"!":
             self.estado = "Hold"

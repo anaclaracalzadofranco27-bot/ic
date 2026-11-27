@@ -20,31 +20,21 @@
             self.home_xy_estado["passos"] = passos
 
     def _status_home_xy(self):
-        """Aceita perda transitoria de status sem confundir Pn vazio com falha.
+        """Uma perda durante Home interrompe a busca, nunca aceita Pn antigo."""
+        if operacao_cancelada() or _job_pausado:
+            raise RuntimeError("Home XY cancelado pelo operador/Hold.")
+        status = self.ler_status_grbl(timeout=0.5)
+        if status:
+            if not status.startswith(("<Idle", "<Jog", "<Run")):
+                raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
+            leitura = self.capturar_posicao()
+            if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:
+                return status
+        ultimo = self.ultimo_status_raw or "nenhum"
+        if not operacao_cancelada() and self.recuperar_perda_status_home():
+            raise RuntimeError("Status perdido durante Home; Jog cancelado e comunicacao recuperada. Confira parada fisica e inicie novo Home. Ultimo status: " + ultimo)
+        raise RuntimeError("Status GRBL nao confirmado durante Home; busca interrompida. Confira USB/alimentacao e parada fisica. Ultimo status: " + ultimo)
 
-        Cada jog e limitado em mm; o status somente confirma contato e fim do
-        passo. Tres leituras curtas evitam abortar a rotina por uma unica
-        resposta USB atrasada, sem ignorar ALARM ou abortamento do operador.
-        """
-        for tentativa in range(3):
-            if _job_abortar or abortar_job_evento.is_set() or not sistema_ativo.is_set():
-                raise RuntimeError("Home XY cancelado pelo operador.")
-            if _job_pausado:
-                raise RuntimeError("Home XY interrompido pelo Hold.")
-            status = self.ler_status_grbl(timeout=0.5)
-            if status:
-                if not status.startswith(("<Idle", "<Jog", "<Run")):
-                    raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
-                leitura = self.capturar_posicao()
-                if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:
-                    return status
-            if tentativa < 2:
-                time.sleep(0.08)
-        raise RuntimeError(
-            "Sem resposta do status GRBL apos 3 consultas '?' (ate ~1,7 s). "
-            "Confira USB/alimentacao: leitura de Pn:X/Pn:Y nao confirmada. "
-            f"Ultimo status valido: {self.ultimo_status_raw or 'nenhum'}."
-        )
 
     def _jog_passo_xy_home(self, deslocamentos, feed, passo_max=5.0,
                           detectar_contato=True):
@@ -552,7 +542,10 @@
             registrar_log(f"HOME XY NAO CONCLUIDO: {erro}", "erro")
             # Se a busca iniciou, nao presumir que a fila de jog esteja vazia.
             # Usa a mesma parada de abortamento; nao repete a busca.
-            if busca_iniciada and not operacao_cancelada():
+            # Recuperacao bem-sucedida ja cancelou Jog e confirmou dois Idle.
+            # Nao apagar uma sessao recuperada por reset desnecessario.
+            recuperada = ("Jog cancelado e comunicacao recuperada." in erro)
+            if busca_iniciada and not operacao_cancelada() and not recuperada:
                 self.parar_grbl()
             return False, erro
         finally:

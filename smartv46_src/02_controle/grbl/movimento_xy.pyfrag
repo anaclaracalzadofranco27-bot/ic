@@ -54,7 +54,6 @@
                 self.parar_grbl()
             return False,"movimento nao aceito",resp
         limite=time.monotonic()+timeout
-        faltas=0
         divergencias_idle=0
         while sistema_ativo.is_set() and not abortar_job_evento.is_set():
             if _job_pausado:
@@ -65,12 +64,8 @@
             if operacao_cancelada():
                 return False,"interrompido","Movimento cancelado."
             if not st:
-                faltas+=1
-                if faltas>=3:
-                    self.parar_grbl();return False,"sem status",f"Sem 3 respostas durante movimento para X{x_mm:.3f} Y{y_mm:.3f}; parada solicitada, refaca Home."
-                registrar_log(f"Status XY ausente ({faltas}/3); aguardando sem reenviar movimento.", "aviso")
-                continue
-            faltas=0
+                self.parar_grbl()
+                return False,"sem status",f"Status ausente durante movimento para X{x_mm:.3f} Y{y_mm:.3f}; parada solicitada, refaca Home."
             if any(p in pinos_ativos(st) for p in "XY") or st.startswith(("<Alarm","ALARM","<Door","<Sleep","<Check")):
                 self.parar_grbl();return False,"movimento interrompido",st
             if st.startswith("<Idle"):
