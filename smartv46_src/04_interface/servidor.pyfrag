@@ -54,28 +54,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             # A interface le a ultima telemetria sem criar fila de comandos ?.
             if not (_job_em_execucao or _operacao_manual):
                 _grbl_global.atualizar_status()
-            posicao_valida = (_grbl_global.posicao_trabalho_confirmada()
-                              and not fora_dos_limites(*_grbl_global.wpos[:2]))
+            leitura = _grbl_global.capturar_posicao()
+            agora = time.monotonic()
+            recente = leitura.recente(agora=agora)
+            posicao_valida = (leitura.trabalho_confirmado(agora=agora)
+                              and not fora_dos_limites(*leitura.wpos[:2]))
             self._enviar_json({
-                "serial_sincronizada": _grbl_global._serial_sincronizada,
+                "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
-                "status_recente": _grbl_global.status_recente(),
-                "mpos_valido": _grbl_global.mpos_valido and _grbl_global.status_recente(),
-                "wpos_valido": _grbl_global.wpos_valido and _grbl_global.status_recente(),
+                "revisao_posicao": leitura.revisao,
+                "sessao_serial": leitura.sessao,
+                "status_recente": recente,
+                "mpos_valido": leitura.mpos_valido and recente,
+                "wpos_valido": leitura.wpos_valido and recente,
+                "wco_valido": leitura.wco_valido and recente,
                 "posicao_valida": posicao_valida,
                 "porta_grbl": _grbl_global.porta_atual,
                 "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
                 "modo_z": obter_estado_modo_z(),
-                "estado_grbl": _grbl_global.estado,
-                "wpos": _grbl_global.wpos,
-                "wpos_grbl": _grbl_global.wpos_grbl,
-                "mpos": _grbl_global.mpos,
-                "pinos_ativos": _grbl_global.pinos_pn,
+                "estado_grbl": leitura.estado,
+                "wpos": leitura.wpos if posicao_valida else None,
+                "wpos_grbl": leitura.wpos_grbl if recente and leitura.wpos_valido else None,
+                "mpos": leitura.mpos if recente and leitura.mpos_valido else None,
+                "wco": leitura.wco if recente and leitura.wco_valido else None,
+                "pinos_ativos": leitura.pinos_pn if recente else None,
                 "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
-                "idx": indice_continuo_na_grade(*_grbl_global.wpos[:2]) if posicao_valida else None,
-                "job": _job_progresso,
-                "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
+                "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
+                "job": dict(_job_progresso),
+                "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
                 "sonda_y2": dict(_estado_sonda_y2),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
@@ -189,9 +196,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Home valido e confirmacao visual do centro exigidos.")
             bloquear_z_fisico("Referencia de pino alterada")
             st=ler_status_com_retentativa(_grbl_global)
-            if not avaliar_status_para_mover(st)[0] or not _grbl_global.posicao_trabalho_confirmada():
+            leitura = _grbl_global.capturar_posicao()
+            if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not _grbl_global.posicao_trabalho_confirmada(leitura):
                 raise ValueError("GRBL nao confirmou posicao Idle.")
-            x,y=_grbl_global.wpos[:2]
+            x,y=leitura.wpos[:2]
             if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
             PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
             if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)

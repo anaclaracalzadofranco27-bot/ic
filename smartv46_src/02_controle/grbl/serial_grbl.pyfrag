@@ -1,3 +1,34 @@
+@dataclass(frozen=True)
+class EstadoPosicaoGRBL:
+    """Uma publicacao indivisivel; vetores em tuplas, nunca alterados in-place."""
+    revisao: int = 0
+    sessao: int = 0
+    sincronizada: bool = False
+    estado: str = "SEM REFERENCIA"
+    mpos: tuple = (0.0, 0.0, 0.0)
+    wpos_grbl: tuple = (0.0, 0.0, 0.0)
+    wpos: tuple = (0.0, 0.0, 0.0)
+    wco: tuple = (0.0, 0.0, 0.0)
+    mpos_valido: bool = False
+    wpos_valido: bool = False
+    wco_valido: bool = False
+    status_valido: bool = False
+    ultimo_status_ts: object = None
+    ultimo_status_raw: str = ""
+    pinos_pn: str = ""
+    home_xy_referenciado: bool = False
+    wco_home_xy: object = None
+
+    def recente(self, max_idade=3.0, agora=None):
+        agora = time.monotonic() if agora is None else agora
+        return (self.sincronizada and self.status_valido
+                and self.ultimo_status_ts is not None
+                and 0 <= agora - self.ultimo_status_ts <= max_idade)
+
+    def trabalho_confirmado(self, agora=None):
+        return self.home_xy_referenciado and self.wpos_valido and self.wco_valido and self.recente(agora=agora)
+
+
 class ControladorGRBL:
     """Controlador GRBL 1.1 completo com todas as funções do UGS + Calibração de Home + Console Serial."""
 
@@ -13,29 +44,17 @@ class ControladorGRBL:
         self._status_pendente = False
         self._faltas_status = 0
         self.erro_serial = "Conecte ao GRBL."
-        self.estado = "IDLE"
-        self.mpos = [0.0, 0.0, 0.0]
-        self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
-        self.wpos_grbl = [0.0, 0.0, 0.0]
-        self.wco = [0.0, 0.0, 0.0]
-        self.wco_valido = False
-        self.mpos_valido = False
-        self.wpos_valido = False
-        self.status_valido = False
-        self.ultimo_status_ts = None
-        self._wco_home_xy = None
+        self._estado_lock = threading.RLock()
+        self._posicao = EstadoPosicaoGRBL()
         self.wcs_ativo = "G54"
         self.feed_override = 100
         self.rapid_override = 100
         self.spindle_override = 100
         self.fs_atual = [0.0, 0.0]
-        self.pinos_pn = ""
-        self.ultimo_status_raw = ""
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
         # Referencia XY eh valida somente ate reset, alarme ou reconexao da USB.
-        self.home_xy_referenciado = False
         self.home_xy_estado = {
             "ativo": False, "concluido": False, "fase": "Nao referenciado",
             "eixo": "", "erro": "", "passos": 0,
@@ -63,9 +82,7 @@ class ControladorGRBL:
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")
         self.invalidar_home_xy("Conexao USB reiniciada")
-        self.estado = "SEM REFERENCIA"
-        self.ultimo_status_raw = ""
-        self.pinos_pn = ""
+        self._atualizar_posicao(estado="SEM REFERENCIA", ultimo_status_raw="", pinos_pn="")
         with self.lock:
             with self._write_lock:
                 self._serial_epoch += 1
@@ -77,6 +94,7 @@ class ControladorGRBL:
                 self.erro_serial = "Aguardando banner de inicializacao GRBL."
                 self._rx_buffer.clear()
                 self.config_eeprom = {}
+                self._invalidar_leitura_posicao(descartar_wco=True, estado="SEM REFERENCIA")
             if self.ser and getattr(self.ser, "is_open", False):
                 try:
                     self.ser.close()
@@ -175,8 +193,7 @@ class ControladorGRBL:
             self._comando_pendente = None
             self._status_pendente = False
             self.erro_serial = str(motivo)
-            self.invalidar_home_xy(self.erro_serial)
-            self.estado = "SERIAL DESSINCRONIZADA"
+            self.invalidar_home_xy(self.erro_serial, estado_grbl="SERIAL DESSINCRONIZADA")
         registrar_log(self.erro_serial + " Use Reiniciar GRBL e refaca Home.", "erro")
 
     def _registrar_banner_nolock(self, linha, epoch):
@@ -192,8 +209,7 @@ class ControladorGRBL:
             self.config_eeprom = {}
             self.estado_parser = ""
             self.erro_serial = ""
-            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.")
-            self.estado = "RESET"
+            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.", estado_grbl="RESET")
         registrar_terminal("RX", linha, "ok")
         return True
 
@@ -240,8 +256,7 @@ class ControladorGRBL:
             if epoch != self._serial_epoch:
                 return ""
             if linha.startswith("ALARM:"):
-                self.invalidar_home_xy(f"GRBL informou {linha}")
-                self.estado = "ALARM"
+                self.invalidar_home_xy(f"GRBL informou {linha}", estado_grbl="ALARM")
                 registrar_terminal("RX", explicar_alarme(linha), "erro")
                 return linha
             if linha == "ok" or linha.startswith("error:"):

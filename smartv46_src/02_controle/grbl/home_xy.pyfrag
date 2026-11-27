@@ -1,9 +1,12 @@
-    def invalidar_home_xy(self, motivo="Referencia XY invalidada"):
-        """Invalida referencia e permissão de Z sem adquirir lock GPIO sob lock serial."""
+    def invalidar_home_xy(self, motivo="Referencia XY invalidada", estado_grbl=None):
+        with self._estado_lock:
+            self._invalidar_leitura_posicao(descartar_wco=True, estado=estado_grbl)
+            self._desarmar_referencia(motivo)
+
+    def _desarmar_referencia(self, motivo):
+        """Desarma Z/grade sem adquirir lock GPIO sob lock serial."""
         global MODO_Z_FISICO_HABILITADO, PINO_REF_CONFIRMADO
         PINO_REF_CONFIRMADO = False
-        self.home_xy_referenciado = False
-        self._invalidar_leitura_posicao(descartar_wco=True)
         MODO_Z_FISICO_HABILITADO = False
         estado = getattr(self, "home_xy_estado", None)
         if estado is not None:
@@ -32,7 +35,8 @@
             if status:
                 if not status.startswith(("<Idle", "<Jog", "<Run")):
                     raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
-                if self.mpos_valido:
+                leitura = self.capturar_posicao()
+                if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:
                     return status
             if tentativa < 2:
                 time.sleep(0.08)
@@ -507,11 +511,13 @@
                 estado = self._status_home_xy()
                 if not estado.startswith("<Idle") or any(e in pinos_ativos(estado) for e in "XY"):
                     raise RuntimeError("GRBL nao confirmou Idle e chaves livres apos gravar G54.")
-                if (self.wco_valido and self.wpos_valido and self.mpos_valido
-                        and all(abs(self.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                        and all(abs(self.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                        and abs(self.wpos[0]-coord_x) <= 0.15
-                        and abs(self.wpos[1]-coord_y) <= 0.15):
+                leitura = self.capturar_posicao()
+                if (leitura.recente() and leitura.ultimo_status_raw == estado
+                        and leitura.wco_valido and leitura.wpos_valido and leitura.mpos_valido
+                        and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                        and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                        and abs(leitura.wpos[0]-coord_x) <= 0.15
+                        and abs(leitura.wpos[1]-coord_y) <= 0.15):
                     break
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
@@ -519,8 +525,8 @@
             with _job_lock:
                 if operacao_cancelada() or _paradas_em_curso:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
-                self._wco_home_xy = tuple(self.wco[:2])
-                self.home_xy_referenciado = True
+                if not self._confirmar_home_posicao(leitura):
+                    raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "

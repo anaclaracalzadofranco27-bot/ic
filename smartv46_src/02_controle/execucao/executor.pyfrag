@@ -116,8 +116,10 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
                 raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
             if not _job_pausado and time.monotonic() >= proxima_leitura:
                 st = ler_status_com_retentativa(grbl)
-                if (not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada()
-                        or math.hypot(grbl.wpos[0]-x,grbl.wpos[1]-y)>TOL_POSICAO_XY_MM):
+                leitura = grbl.capturar_posicao()
+                if (not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st
+                        or not grbl.posicao_trabalho_confirmada(leitura)
+                        or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
                     raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
                 proxima_leitura = time.monotonic() + 0.5
         if _job_abortar or abortar_job_evento.is_set():
@@ -135,15 +137,16 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
         raise RuntimeError("Ciclo interrompido ou Z nao armado.")
     st = ler_status_com_retentativa(grbl)
-    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or not grbl.posicao_trabalho_confirmada():
+    leitura = grbl.capturar_posicao()
+    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
-    x, y = grbl.wpos[:2]
+    x, y = leitura.wpos[:2]
     if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
         raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
     with _job_lock:
         if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or not _job_em_execucao
                 or _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
-                or obter_modo_z_efetivo() != "completo"):
+                or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
             raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
         PINO_REF_CONFIRMADO = True
     registrar_log("Grade confirmada no primeiro ponto. Pulsos Z sujeitos aos intertravamentos normais.", "ok")
@@ -173,7 +176,10 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
         if not ok:
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
         contexto["posicao_xy"] = (x, y)
-        real_x,real_y=grbl.wpos[:2]
+        leitura = grbl.capturar_posicao()
+        if not grbl.posicao_trabalho_confirmada(leitura):
+            raise RuntimeError("Posicao invalidada apos movimento XY.")
+        real_x,real_y=leitura.wpos[:2]
         indice = indice_continuo_na_grade(real_x, real_y)
         xi, yi = indice if indice is not None else (None, None)
         _job_progresso.update({"x_mm": real_x, "y_mm": real_y, "x_idx": xi, "y_idx": yi})

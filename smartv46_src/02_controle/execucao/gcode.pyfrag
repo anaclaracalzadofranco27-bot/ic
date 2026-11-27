@@ -199,9 +199,10 @@ def validar_programa_antes_movimento(grbl, programa):
     """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
     posicao = None
     st = ler_status_com_retentativa(grbl)
-    if not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada():
+    leitura = grbl.capturar_posicao()
+    if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
-    wx, wy = grbl.wpos[:2]
+    wx, wy = leitura.wpos[:2]
     for bloco in programa:
         if bloco["tipo"] == "xy":
             wx = wx if bloco["x"] is None else bloco["x"]

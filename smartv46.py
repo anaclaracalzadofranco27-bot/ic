@@ -30,7 +30,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import numpy as np
@@ -727,7 +727,8 @@ def habilitar_z_fisico():
         if abortar_job_evento.is_set() or _job_abortar:
             return False, "Operacao abortada: Z fisico nao habilitado."
         status = ler_status_com_retentativa(grbl)
-        if not status.startswith("<Idle") or not grbl.posicao_trabalho_confirmada():
+        leitura = grbl.capturar_posicao()
+        if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
             return False, f"GRBL precisa confirmar Idle e posicao referenciada para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
             return False, "Chaves X/Y acionadas: Z fisico nao habilitado."
@@ -762,15 +763,16 @@ def validar_conexao_fisica_z(alvo_xy=None):
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
     status = ler_status_com_retentativa(grbl)
-    if not status.startswith("<Idle"):
+    leitura = grbl.capturar_posicao()
+    if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
     if modo != "simulacao" and not PINO_REF_CONFIRMADO:
         return False, "Confirme o centro de um pino na area Z primeiro."
-    if not grbl.posicao_trabalho_confirmada():
+    if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
-    x,y = grbl.wpos[:2]
+    x,y = leitura.wpos[:2]
     if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
         return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
     if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
@@ -1438,6 +1440,37 @@ class PortaSimulada:
         self.is_open = False
 
 
+@dataclass(frozen=True)
+class EstadoPosicaoGRBL:
+    """Uma publicacao indivisivel; vetores em tuplas, nunca alterados in-place."""
+    revisao: int = 0
+    sessao: int = 0
+    sincronizada: bool = False
+    estado: str = "SEM REFERENCIA"
+    mpos: tuple = (0.0, 0.0, 0.0)
+    wpos_grbl: tuple = (0.0, 0.0, 0.0)
+    wpos: tuple = (0.0, 0.0, 0.0)
+    wco: tuple = (0.0, 0.0, 0.0)
+    mpos_valido: bool = False
+    wpos_valido: bool = False
+    wco_valido: bool = False
+    status_valido: bool = False
+    ultimo_status_ts: object = None
+    ultimo_status_raw: str = ""
+    pinos_pn: str = ""
+    home_xy_referenciado: bool = False
+    wco_home_xy: object = None
+
+    def recente(self, max_idade=3.0, agora=None):
+        agora = time.monotonic() if agora is None else agora
+        return (self.sincronizada and self.status_valido
+                and self.ultimo_status_ts is not None
+                and 0 <= agora - self.ultimo_status_ts <= max_idade)
+
+    def trabalho_confirmado(self, agora=None):
+        return self.home_xy_referenciado and self.wpos_valido and self.wco_valido and self.recente(agora=agora)
+
+
 class ControladorGRBL:
     """Controlador GRBL 1.1 completo com todas as funções do UGS + Calibração de Home + Console Serial."""
 
@@ -1453,29 +1486,17 @@ class ControladorGRBL:
         self._status_pendente = False
         self._faltas_status = 0
         self.erro_serial = "Conecte ao GRBL."
-        self.estado = "IDLE"
-        self.mpos = [0.0, 0.0, 0.0]
-        self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
-        self.wpos_grbl = [0.0, 0.0, 0.0]
-        self.wco = [0.0, 0.0, 0.0]
-        self.wco_valido = False
-        self.mpos_valido = False
-        self.wpos_valido = False
-        self.status_valido = False
-        self.ultimo_status_ts = None
-        self._wco_home_xy = None
+        self._estado_lock = threading.RLock()
+        self._posicao = EstadoPosicaoGRBL()
         self.wcs_ativo = "G54"
         self.feed_override = 100
         self.rapid_override = 100
         self.spindle_override = 100
         self.fs_atual = [0.0, 0.0]
-        self.pinos_pn = ""
-        self.ultimo_status_raw = ""
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
         # Referencia XY eh valida somente ate reset, alarme ou reconexao da USB.
-        self.home_xy_referenciado = False
         self.home_xy_estado = {
             "ativo": False, "concluido": False, "fase": "Nao referenciado",
             "eixo": "", "erro": "", "passos": 0,
@@ -1503,9 +1524,7 @@ class ControladorGRBL:
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")
         self.invalidar_home_xy("Conexao USB reiniciada")
-        self.estado = "SEM REFERENCIA"
-        self.ultimo_status_raw = ""
-        self.pinos_pn = ""
+        self._atualizar_posicao(estado="SEM REFERENCIA", ultimo_status_raw="", pinos_pn="")
         with self.lock:
             with self._write_lock:
                 self._serial_epoch += 1
@@ -1517,6 +1536,7 @@ class ControladorGRBL:
                 self.erro_serial = "Aguardando banner de inicializacao GRBL."
                 self._rx_buffer.clear()
                 self.config_eeprom = {}
+                self._invalidar_leitura_posicao(descartar_wco=True, estado="SEM REFERENCIA")
             if self.ser and getattr(self.ser, "is_open", False):
                 try:
                     self.ser.close()
@@ -1615,8 +1635,7 @@ class ControladorGRBL:
             self._comando_pendente = None
             self._status_pendente = False
             self.erro_serial = str(motivo)
-            self.invalidar_home_xy(self.erro_serial)
-            self.estado = "SERIAL DESSINCRONIZADA"
+            self.invalidar_home_xy(self.erro_serial, estado_grbl="SERIAL DESSINCRONIZADA")
         registrar_log(self.erro_serial + " Use Reiniciar GRBL e refaca Home.", "erro")
 
     def _registrar_banner_nolock(self, linha, epoch):
@@ -1632,8 +1651,7 @@ class ControladorGRBL:
             self.config_eeprom = {}
             self.estado_parser = ""
             self.erro_serial = ""
-            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.")
-            self.estado = "RESET"
+            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.", estado_grbl="RESET")
         registrar_terminal("RX", linha, "ok")
         return True
 
@@ -1680,8 +1698,7 @@ class ControladorGRBL:
             if epoch != self._serial_epoch:
                 return ""
             if linha.startswith("ALARM:"):
-                self.invalidar_home_xy(f"GRBL informou {linha}")
-                self.estado = "ALARM"
+                self.invalidar_home_xy(f"GRBL informou {linha}", estado_grbl="ALARM")
                 registrar_terminal("RX", explicar_alarme(linha), "erro")
                 return linha
             if linha == "ok" or linha.startswith("error:"):
@@ -1747,93 +1764,189 @@ class ControladorGRBL:
     def atualizar_status(self):
         self.ler_status_grbl(timeout=0.25)
 
-    def _invalidar_leitura_posicao(self, descartar_wco=False):
-        self.status_valido = False
-        self.mpos_valido = False
-        self.wpos_valido = False
+    def capturar_posicao(self):
+        """Retorna a mesma versao de todos os campos; seguro para leitores concorrentes."""
+        return self._posicao
+
+    def _atualizar_posicao(self, **campos):
+        with self._estado_lock:
+            self._posicao = replace(self._posicao, revisao=self._posicao.revisao+1,
+                                   sessao=self._serial_epoch, sincronizada=self._serial_sincronizada,
+                                   **campos)
+            return self._posicao
+
+    # Atributos antigos sao apenas views de leitura. Nao ha copias mutaveis
+    # de MPos/WPos/WCO mantidas em paralelo ao registro oficial.
+    @property
+    def mpos(self):
+        return list(self._posicao.mpos)
+
+    @property
+    def wpos(self):
+        return list(self._posicao.wpos)
+
+    @property
+    def wpos_grbl(self):
+        return list(self._posicao.wpos_grbl)
+
+    @property
+    def wco(self):
+        return list(self._posicao.wco)
+
+    @property
+    def estado(self):
+        return self._posicao.estado
+
+    @property
+    def pinos_pn(self):
+        return self._posicao.pinos_pn
+
+    @property
+    def ultimo_status_raw(self):
+        return self._posicao.ultimo_status_raw
+
+    @property
+    def ultimo_status_ts(self):
+        return self._posicao.ultimo_status_ts
+
+    @property
+    def status_valido(self):
+        return self._posicao.status_valido
+
+    @property
+    def mpos_valido(self):
+        return self._posicao.mpos_valido
+
+    @property
+    def wpos_valido(self):
+        return self._posicao.wpos_valido
+
+    @property
+    def wco_valido(self):
+        return self._posicao.wco_valido
+
+    @property
+    def home_xy_referenciado(self):
+        return self._posicao.home_xy_referenciado
+
+    def _invalidar_leitura_posicao(self, descartar_wco=False, estado=None):
+        campos = dict(status_valido=False, mpos_valido=False, wpos_valido=False,
+                      pinos_pn="")
         if descartar_wco:
-            self.wco_valido = False
-            self._wco_home_xy = None
-            self.wco = [0.0, 0.0, 0.0]
+            campos.update(wco_valido=False, wco_home_xy=None,
+                          home_xy_referenciado=False, wco=(0.0,0.0,0.0))
+        if estado is not None:
+            campos["estado"] = estado
+        return self._atualizar_posicao(**campos)
 
     def status_recente(self, max_idade=3.0):
-        return (self.status_valido and self.ultimo_status_ts is not None
-                and time.monotonic() - self.ultimo_status_ts <= max_idade)
+        return self.capturar_posicao().recente(max_idade=max_idade)
 
-    def posicao_trabalho_confirmada(self):
-        return (self._serial_sincronizada and self.home_xy_referenciado
-                and self.wpos_valido and self.status_recente())
+    def posicao_trabalho_confirmada(self, leitura=None):
+        leitura = self.capturar_posicao() if leitura is None else leitura
+        atual = self.capturar_posicao()
+        return (leitura is atual and self._serial_sincronizada
+                and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
+
+    def _confirmar_home_posicao(self, leitura):
+        """Home so pode confirmar a mesma leitura usada para validar G54."""
+        with self._estado_lock:
+            if (leitura is not self._posicao or operacao_cancelada()
+                    or leitura.sessao != self._serial_epoch or not self._serial_sincronizada
+                    or not leitura.recente() or not leitura.wco_valido
+                    or not leitura.mpos_valido or not leitura.wpos_valido
+                    or leitura.estado != "IDLE" or any(p in leitura.pinos_pn for p in "XY")
+                    or abs(leitura.wpos[0]) > 0.15 or abs(leitura.wpos[1]) > 0.15):
+                return False
+            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
+            return True
 
     @staticmethod
     def _vetor_status(campos, nome):
-        # Aceita GRBL de tres ou quatro eixos; A e apenas informativo.
         if nome not in campos:
             return None
         partes = campos[nome].split(",")
         if len(partes) not in (3, 4):
             raise ValueError("Quantidade de eixos invalida")
-        valores = [float(v) for v in partes]
+        valores = tuple(float(v) for v in partes)
         if not all(math.isfinite(v) for v in valores):
             raise ValueError("Coordenada nao finita")
         return valores[:3]
 
     def _parse_status(self, linha):
-        self._invalidar_leitura_posicao()
-        if not (linha.startswith("<") and linha.endswith(">")):
-            return False
-        partes = linha[1:-1].split("|")
-        estado = partes[0].split(":")[0].upper()
-        if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
-            return False
-        campos = dict(p.split(":", 1) for p in partes[1:] if ":" in p)
-        try:
-            mp = self._vetor_status(campos, "MPos")
-            wp = self._vetor_status(campos, "WPos")
-            wc = self._vetor_status(campos, "WCO")
-            if mp is not None and wp is not None:
-                derivado = [a-b for a,b in zip(mp,wp)]
-                if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
-                    return False
-                wc = derivado
-        except (ValueError, OverflowError):
-            return False
-        self.ultimo_status_raw = linha
-        self.estado = estado
-        self.pinos_pn = pinos_ativos(linha)
-        if estado in ("ALARM", "SLEEP"):
-            self.invalidar_home_xy(f"GRBL informou {partes[0]}")
-        if wc is not None:
-            if self.home_xy_referenciado and self._wco_home_xy is not None and any(
-                    abs(wc[i]-self._wco_home_xy[i])>0.02 for i in (0,1)):
-                self.invalidar_home_xy("WCO XY mudou depois do Home; refaca Home.")
-            self.wco = wc
-            self.wco_valido = True
-        if mp is not None:
-            self.mpos = mp
-            self.mpos_valido = True
-        elif wp is not None and self.wco_valido:
-            self.mpos = [a+b for a,b in zip(wp,self.wco)]
-            self.mpos_valido = True
-        if wp is not None:
-            self.wpos_grbl = wp
-            self.wpos_valido = True
-        elif mp is not None and self.wco_valido:
-            self.wpos_grbl = [a-b for a,b in zip(mp,self.wco)]
-            self.wpos_valido = True
-        if self.wpos_valido:
-            lx, ly = xy_logico_grbl(*self.wpos_grbl[:2])
-            self.wpos = [lx, ly, self.wpos_grbl[2]]
-        self.status_valido = True
-        self.ultimo_status_ts = time.monotonic()
-        m_fs = RE_FS_GRBL.search(linha)
-        if m_fs:
-            self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
-        m_ov = RE_OV_GRBL.search(linha)
-        if m_ov:
-            self.feed_override = int(m_ov.group(1))
-            self.rapid_override = int(m_ov.group(2))
-            self.spindle_override = int(m_ov.group(3))
-        return True
+        """Calcula localmente; publica uma unica vez ao terminar o report."""
+        with self._estado_lock:
+            anterior = self._posicao
+            try:
+                if not (linha.startswith("<") and linha.endswith(">")):
+                    raise ValueError("Report incompleto")
+                partes = linha[1:-1].split("|")
+                estado = partes[0].split(":")[0].upper()
+                if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
+                    raise ValueError("Estado desconhecido")
+                campos = {}
+                for p in partes[1:]:
+                    if ":" in p:
+                        nome, valor = p.split(":",1)
+                        if nome in campos:
+                            raise ValueError("Campo de status duplicado")
+                        campos[nome] = valor
+                mp = self._vetor_status(campos, "MPos")
+                wp = self._vetor_status(campos, "WPos")
+                wc = self._vetor_status(campos, "WCO")
+                if mp is not None and wp is not None:
+                    derivado = tuple(a-b for a,b in zip(mp,wp))
+                    if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
+                        raise ValueError("MPos/WPos/WCO incoerentes")
+                    wc = derivado
+                # WCO periodico so pode vir da mesma sessao.
+                cache = anterior.wco if anterior.wco_valido and anterior.sessao == self._serial_epoch else None
+                wco = wc if wc is not None else cache
+                home = anterior.home_xy_referenciado and anterior.sessao == self._serial_epoch
+                wco_home = anterior.wco_home_xy if home else None
+                motivo = None
+                if estado in ("ALARM", "SLEEP"):
+                    motivo = f"GRBL informou {partes[0]}"
+                elif home and (wco_home is None or (wc is not None and any(abs(wc[i]-wco_home[i])>0.02 for i in (0,1)))):
+                    motivo = "WCO XY mudou depois do Home; refaca Home."
+                if motivo:
+                    home, wco_home = False, None
+                    self._desarmar_referencia(motivo)
+                    if wc is None:
+                        wco = None
+                if mp is None and wp is not None and wco is not None:
+                    mp = tuple(a+b for a,b in zip(wp,wco))
+                if wp is None and mp is not None and wco is not None:
+                    wp = tuple(a-b for a,b in zip(mp,wco))
+                if wp is not None:
+                    lx, ly = xy_logico_grbl(*wp[:2])
+                    logico = (lx, ly, wp[2])
+                else:
+                    logico = (0.0,0.0,0.0)
+                # Nao aceitar um Idle sem qualquer coordenada como leitura valida.
+                if mp is None and wp is None and estado not in ("ALARM","SLEEP","DOOR"):
+                    raise ValueError("Report sem coordenadas")
+                self._atualizar_posicao(
+                    estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
+                    mpos=mp if mp is not None else (0.0,0.0,0.0),
+                    wpos_grbl=wp if wp is not None else (0.0,0.0,0.0),
+                    wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
+                    mpos_valido=mp is not None, wpos_valido=wp is not None,
+                    wco_valido=wco is not None, status_valido=True,
+                    ultimo_status_ts=time.monotonic(), home_xy_referenciado=home,
+                    wco_home_xy=wco_home)
+            except (ValueError, OverflowError):
+                self._invalidar_leitura_posicao()
+                return False
+            m_fs = RE_FS_GRBL.search(linha)
+            if m_fs:
+                self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
+            m_ov = RE_OV_GRBL.search(linha)
+            if m_ov:
+                self.feed_override = int(m_ov.group(1))
+                self.rapid_override = int(m_ov.group(2))
+                self.spindle_override = int(m_ov.group(3))
+            return True
 
     def preparar_grbl(self):
         """Nunca desbloqueia alarmes, ativa modo Check ou simula movimento silenciosamente."""
@@ -2107,11 +2220,12 @@ class ControladorGRBL:
         if not self.home_xy_referenciado:
             return False,"Execute Home antes do jog."
         status=ler_status_com_retentativa(self)
-        if not avaliar_status_para_mover(status)[0] or not self.posicao_trabalho_confirmada():
+        leitura = self.capturar_posicao()
+        if not avaliar_status_para_mover(status)[0] or leitura.ultimo_status_raw != status or not self.posicao_trabalho_confirmada(leitura):
             return False,"GRBL sem posicao de trabalho confirmada."
         bloquear_z_fisico("Jog manual XY")
-        x=self.wpos[0]+dx
-        y=self.wpos[1]+dy
+        x=leitura.wpos[0]+dx
+        y=leitura.wpos[1]+dy
         ok,st,det=self.mover_xy_e_aguardar(x,y,feed=feed)
         return ok,det or st
 
@@ -2160,12 +2274,14 @@ class ControladorGRBL:
         if fora_dos_limites(x_mm,y_mm) or not math.isfinite(vel) or vel<=0:
             return False,"alvo/feed invalido",f"Alvo X{x_mm:.3f} Y{y_mm:.3f} fora do envelope ou feed invalido."
         status=ler_status_com_retentativa(self)
+        leitura = self.capturar_posicao()
         pronto,motivo=avaliar_status_para_mover(status)
-        if not pronto or not self.posicao_trabalho_confirmada():
+        if not pronto or leitura.ultimo_status_raw != status or not self.posicao_trabalho_confirmada(leitura):
             return False,"GRBL nao pronto",motivo or "Sem coordenadas de trabalho confirmadas."
-        if fora_dos_limites(*self.wpos[:2]) and not (XY_X_MIN-.20<=self.wpos[0]<=XY_X_MAX+.20 and XY_Y_MIN-.20<=self.wpos[1]<=XY_Y_MAX+.20):
+        wx, wy = leitura.wpos[:2]
+        if fora_dos_limites(wx,wy) and not (XY_X_MIN-.20<=wx<=XY_X_MAX+.20 and XY_Y_MIN-.20<=wy<=XY_Y_MAX+.20):
             return False,"posicao atual fora dos limites","Refaca Home e confira as coordenadas antes de continuar."
-        dist=math.hypot(x_mm-self.wpos[0],y_mm-self.wpos[1])
+        dist=math.hypot(x_mm-wx,y_mm-wy)
         if timeout is None:
             timeout=max(TIMEOUT_IDLE_GRBL,dist/vel*60*FATOR_TIMEOUT_MOV+MARGEM_TIMEOUT_MOV_S)
         gx, gy = xy_logico_grbl(x_mm, y_mm)
@@ -2196,14 +2312,15 @@ class ControladorGRBL:
             if any(p in pinos_ativos(st) for p in "XY") or st.startswith(("<Alarm","ALARM","<Door","<Sleep","<Check")):
                 self.parar_grbl();return False,"movimento interrompido",st
             if st.startswith("<Idle"):
-                erro_xy = math.hypot(self.wpos[0]-x_mm,self.wpos[1]-y_mm)
-                if not self.posicao_trabalho_confirmada() or erro_xy>TOL_POSICAO_XY_MM:
+                leitura = self.capturar_posicao()
+                erro_xy = math.hypot(leitura.wpos[0]-x_mm,leitura.wpos[1]-y_mm)
+                if leitura.ultimo_status_raw != st or not self.posicao_trabalho_confirmada(leitura) or erro_xy>TOL_POSICAO_XY_MM:
                     divergencias_idle += 1
                     if divergencias_idle < 3:
                         # Pode ser um relatorio antigo anterior ao movimento. Nao reenviar G1.
                         time.sleep(INTERVALO_POLL_IDLE_S)
                         continue
-                    detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({self.wpos[0]:.3f},{self.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
+                    detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
                     self.parar_grbl();return False,"posicao divergente",detalhe
                 if operacao_cancelada():
                     return False,"interrompido","Movimento cancelado."
@@ -2221,7 +2338,7 @@ class ControladorGRBL:
     def voltar_origem(self, pos=None):
         # Retorna ao local fisico de Home/G54; depois de relabel, passa a ser B.
         alvo_x, alvo_y = (float(v) for v in ponto_home_xy())
-        pos_ref = pos or (self.wpos[0], self.wpos[1])
+        pos_ref = pos or self.capturar_posicao().wpos[:2]
         dist = math.hypot(alvo_x - pos_ref[0], alvo_y - pos_ref[1])
         timeout = max(TIMEOUT_IDLE_GRBL, dist / FEED_RATE * 60.0 * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
         t0 = time.perf_counter()
@@ -2239,12 +2356,15 @@ class ControladorGRBL:
         return False
 
 
-    def invalidar_home_xy(self, motivo="Referencia XY invalidada"):
-        """Invalida referencia e permissão de Z sem adquirir lock GPIO sob lock serial."""
+    def invalidar_home_xy(self, motivo="Referencia XY invalidada", estado_grbl=None):
+        with self._estado_lock:
+            self._invalidar_leitura_posicao(descartar_wco=True, estado=estado_grbl)
+            self._desarmar_referencia(motivo)
+
+    def _desarmar_referencia(self, motivo):
+        """Desarma Z/grade sem adquirir lock GPIO sob lock serial."""
         global MODO_Z_FISICO_HABILITADO, PINO_REF_CONFIRMADO
         PINO_REF_CONFIRMADO = False
-        self.home_xy_referenciado = False
-        self._invalidar_leitura_posicao(descartar_wco=True)
         MODO_Z_FISICO_HABILITADO = False
         estado = getattr(self, "home_xy_estado", None)
         if estado is not None:
@@ -2273,7 +2393,8 @@ class ControladorGRBL:
             if status:
                 if not status.startswith(("<Idle", "<Jog", "<Run")):
                     raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
-                if self.mpos_valido:
+                leitura = self.capturar_posicao()
+                if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:
                     return status
             if tentativa < 2:
                 time.sleep(0.08)
@@ -2748,11 +2869,13 @@ class ControladorGRBL:
                 estado = self._status_home_xy()
                 if not estado.startswith("<Idle") or any(e in pinos_ativos(estado) for e in "XY"):
                     raise RuntimeError("GRBL nao confirmou Idle e chaves livres apos gravar G54.")
-                if (self.wco_valido and self.wpos_valido and self.mpos_valido
-                        and all(abs(self.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                        and all(abs(self.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                        and abs(self.wpos[0]-coord_x) <= 0.15
-                        and abs(self.wpos[1]-coord_y) <= 0.15):
+                leitura = self.capturar_posicao()
+                if (leitura.recente() and leitura.ultimo_status_raw == estado
+                        and leitura.wco_valido and leitura.wpos_valido and leitura.mpos_valido
+                        and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                        and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                        and abs(leitura.wpos[0]-coord_x) <= 0.15
+                        and abs(leitura.wpos[1]-coord_y) <= 0.15):
                     break
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
@@ -2760,8 +2883,8 @@ class ControladorGRBL:
             with _job_lock:
                 if operacao_cancelada() or _paradas_em_curso:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
-                self._wco_home_xy = tuple(self.wco[:2])
-                self.home_xy_referenciado = True
+                if not self._confirmar_home_posicao(leitura):
+                    raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
@@ -3802,9 +3925,10 @@ def validar_programa_antes_movimento(grbl, programa):
     """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
     posicao = None
     st = ler_status_com_retentativa(grbl)
-    if not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada():
+    leitura = grbl.capturar_posicao()
+    if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
-    wx, wy = grbl.wpos[:2]
+    wx, wy = leitura.wpos[:2]
     for bloco in programa:
         if bloco["tipo"] == "xy":
             wx = wx if bloco["x"] is None else bloco["x"]
@@ -3950,8 +4074,10 @@ def aguardar_confirmacao_primeiro_pino(grbl, x, y):
                 raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
             if not _job_pausado and time.monotonic() >= proxima_leitura:
                 st = ler_status_com_retentativa(grbl)
-                if (not avaliar_status_para_mover(st)[0] or not grbl.posicao_trabalho_confirmada()
-                        or math.hypot(grbl.wpos[0]-x,grbl.wpos[1]-y)>TOL_POSICAO_XY_MM):
+                leitura = grbl.capturar_posicao()
+                if (not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st
+                        or not grbl.posicao_trabalho_confirmada(leitura)
+                        or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
                     raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
                 proxima_leitura = time.monotonic() + 0.5
         if _job_abortar or abortar_job_evento.is_set():
@@ -3969,15 +4095,16 @@ def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
     if _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
         raise RuntimeError("Ciclo interrompido ou Z nao armado.")
     st = ler_status_com_retentativa(grbl)
-    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or not grbl.posicao_trabalho_confirmada():
+    leitura = grbl.capturar_posicao()
+    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
-    x, y = grbl.wpos[:2]
+    x, y = leitura.wpos[:2]
     if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
         raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
     with _job_lock:
         if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or not _job_em_execucao
                 or _job_abortar or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
-                or obter_modo_z_efetivo() != "completo"):
+                or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
             raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
         PINO_REF_CONFIRMADO = True
     registrar_log("Grade confirmada no primeiro ponto. Pulsos Z sujeitos aos intertravamentos normais.", "ok")
@@ -4007,7 +4134,10 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
         if not ok:
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
         contexto["posicao_xy"] = (x, y)
-        real_x,real_y=grbl.wpos[:2]
+        leitura = grbl.capturar_posicao()
+        if not grbl.posicao_trabalho_confirmada(leitura):
+            raise RuntimeError("Posicao invalidada apos movimento XY.")
+        real_x,real_y=leitura.wpos[:2]
         indice = indice_continuo_na_grade(real_x, real_y)
         xi, yi = indice if indice is not None else (None, None)
         _job_progresso.update({"x_mm": real_x, "y_mm": real_y, "x_idx": xi, "y_idx": yi})
@@ -5889,28 +6019,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             # A interface le a ultima telemetria sem criar fila de comandos ?.
             if not (_job_em_execucao or _operacao_manual):
                 _grbl_global.atualizar_status()
-            posicao_valida = (_grbl_global.posicao_trabalho_confirmada()
-                              and not fora_dos_limites(*_grbl_global.wpos[:2]))
+            leitura = _grbl_global.capturar_posicao()
+            agora = time.monotonic()
+            recente = leitura.recente(agora=agora)
+            posicao_valida = (leitura.trabalho_confirmado(agora=agora)
+                              and not fora_dos_limites(*leitura.wpos[:2]))
             self._enviar_json({
-                "serial_sincronizada": _grbl_global._serial_sincronizada,
+                "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
-                "status_recente": _grbl_global.status_recente(),
-                "mpos_valido": _grbl_global.mpos_valido and _grbl_global.status_recente(),
-                "wpos_valido": _grbl_global.wpos_valido and _grbl_global.status_recente(),
+                "revisao_posicao": leitura.revisao,
+                "sessao_serial": leitura.sessao,
+                "status_recente": recente,
+                "mpos_valido": leitura.mpos_valido and recente,
+                "wpos_valido": leitura.wpos_valido and recente,
+                "wco_valido": leitura.wco_valido and recente,
                 "posicao_valida": posicao_valida,
                 "porta_grbl": _grbl_global.porta_atual,
                 "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
                 "modo_z": obter_estado_modo_z(),
-                "estado_grbl": _grbl_global.estado,
-                "wpos": _grbl_global.wpos,
-                "wpos_grbl": _grbl_global.wpos_grbl,
-                "mpos": _grbl_global.mpos,
-                "pinos_ativos": _grbl_global.pinos_pn,
+                "estado_grbl": leitura.estado,
+                "wpos": leitura.wpos if posicao_valida else None,
+                "wpos_grbl": leitura.wpos_grbl if recente and leitura.wpos_valido else None,
+                "mpos": leitura.mpos if recente and leitura.mpos_valido else None,
+                "wco": leitura.wco if recente and leitura.wco_valido else None,
+                "pinos_ativos": leitura.pinos_pn if recente else None,
                 "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
-                "idx": indice_continuo_na_grade(*_grbl_global.wpos[:2]) if posicao_valida else None,
-                "job": _job_progresso,
-                "home_xy": dict(_grbl_global.home_xy_estado, referenciado=_grbl_global.home_xy_referenciado),
+                "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
+                "job": dict(_job_progresso),
+                "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
                 "sonda_y2": dict(_estado_sonda_y2),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
@@ -6024,9 +6161,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Home valido e confirmacao visual do centro exigidos.")
             bloquear_z_fisico("Referencia de pino alterada")
             st=ler_status_com_retentativa(_grbl_global)
-            if not avaliar_status_para_mover(st)[0] or not _grbl_global.posicao_trabalho_confirmada():
+            leitura = _grbl_global.capturar_posicao()
+            if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not _grbl_global.posicao_trabalho_confirmada(leitura):
                 raise ValueError("GRBL nao confirmou posicao Idle.")
-            x,y=_grbl_global.wpos[:2]
+            x,y=leitura.wpos[:2]
             if not ponto_na_janela_plotagem(x,y): raise ValueError("Pino deve estar na area Z.")
             PINO_REF_X,PINO_REF_Y,PINO_REF_CONFIRMADO=x,y,True
             if _matriz_bruta is not None: atualizar_matriz_global(_matriz_bruta)

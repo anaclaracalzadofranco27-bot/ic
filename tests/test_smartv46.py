@@ -133,8 +133,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.wpos_valido)
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:5,15,0,0>'))
-            grbl._wco_home_xy = tuple(grbl.wco[:2])
-            grbl.home_xy_referenciado = True
+            grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=tuple(grbl.wco[:2]))
             self.assertTrue(grbl.posicao_trabalho_confirmada())
             self.assertEqual(grbl.wpos[:2], [0,0])
             self.assertTrue(grbl._parse_status('<Idle|MPos:129.6,62.7,0,0>'))
@@ -195,7 +194,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl.ser.write.side_effect = lambda b: len(b)
         with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_abortar', False), patch.object(m, '_job_pausado', False), patch.object(m, '_job_em_execucao', False), patch.object(m, '_operacao_manual', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0):
             self.assertTrue(m.reservar_operacao('manual_xy'))
-            grbl.home_xy_referenciado = True
+            grbl._atualizar_posicao(home_xy_referenciado=True)
             with grbl.lock:
                 self.assertTrue(grbl.cancelar_jog())
             self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
@@ -343,7 +342,7 @@ class SmartV46Tests(unittest.TestCase):
         from unittest.mock import Mock
         grbl = m.ControladorGRBL()
         grbl._serial_sincronizada = True
-        grbl.home_xy_referenciado = True
+        grbl._atualizar_posicao(home_xy_referenciado=True)
         grbl.ser = Mock()
         grbl.ser.write.side_effect = lambda b: len(b)
         def ler():
@@ -371,6 +370,66 @@ class SmartV46Tests(unittest.TestCase):
             ok,_,cfg = grbl.consultar_configuracoes_grbl()
             self.assertTrue(ok)
             self.assertEqual(cfg,{'$21':'0','$22':'0'})
+
+    def test_snapshot_imutavel_e_offset_periodico(self):
+        from dataclasses import FrozenInstanceError
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:5,15,0,0>'))
+        a = grbl.capturar_posicao()
+        self.assertEqual(a.wpos, (0,0,0))
+        self.assertEqual(a.mpos, (5,15,0))
+        with self.assertRaises(FrozenInstanceError):
+            a.estado = 'RUN'
+        copia = grbl.mpos
+        copia[0] = 999
+        self.assertEqual(grbl.capturar_posicao().mpos, (5,15,0))
+        self.assertTrue(grbl._parse_status('<Idle|MPos:129.6,62.7,0,0>'))
+        b = grbl.capturar_posicao()
+        self.assertGreater(b.revisao,a.revisao)
+        self.assertEqual(a.mpos,(5,15,0))
+        self.assertEqual(b.wco,a.wco)
+        self.assertAlmostEqual(b.wpos[0],-124.6)
+        self.assertAlmostEqual(b.wpos[1],47.7)
+        self.assertFalse(grbl._parse_status('<Idle|MPos:1,2,3|MPos:4,5,6>'))
+        self.assertFalse(grbl.capturar_posicao().status_valido)
+
+    def test_snapshot_referencia_invalidada_e_sem_wco_novo(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:5,15,0,0>'))
+        grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(5,15))
+        a = grbl.capturar_posicao()
+        self.assertTrue(grbl.posicao_trabalho_confirmada(a))
+        grbl.invalidar_home_xy('Nova sessao')
+        b = grbl.capturar_posicao()
+        self.assertTrue(a.home_xy_referenciado)
+        self.assertFalse(b.home_xy_referenciado)
+        self.assertFalse(grbl.posicao_trabalho_confirmada(a))
+        grbl._serial_epoch += 1
+        self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0>'))
+        c = grbl.capturar_posicao()
+        self.assertTrue(c.mpos_valido)
+        self.assertFalse(c.wpos_valido)
+        self.assertFalse(c.wco_valido)
+        self.assertFalse(c.home_xy_referenciado)
+
+    def test_snapshot_rejeita_idle_sem_coordenadas_e_wco_incoerente(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertFalse(grbl._parse_status('<Idle|FS:0,0>'))
+        self.assertFalse(grbl._parse_status('<Idle|MPos:5,15,0|WPos:0,0,0|WCO:0,0,0>'))
+        self.assertFalse(grbl.capturar_posicao().status_valido)
+        self.assertTrue(grbl._parse_status('<Idle|WPos:0,0,0,0>'))
+        self.assertFalse(grbl.capturar_posicao().mpos_valido)
+        self.assertFalse(grbl.posicao_trabalho_confirmada())
+
+    def test_snapshot_api_usa_leitura_unica(self):
+        import inspect
+        fonte = inspect.getsource(m.StudioRequestHandler.do_GET)
+        self.assertIn('leitura = _grbl_global.capturar_posicao()', fonte)
+        self.assertIn('"wpos": leitura.wpos if posicao_valida else None', fonte)
+        self.assertNotIn('_grbl_global.wpos', fonte)
 
 if __name__ == '__main__':
     unittest.main()

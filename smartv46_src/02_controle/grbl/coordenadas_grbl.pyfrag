@@ -1,88 +1,184 @@
-    def _invalidar_leitura_posicao(self, descartar_wco=False):
-        self.status_valido = False
-        self.mpos_valido = False
-        self.wpos_valido = False
+    def capturar_posicao(self):
+        """Retorna a mesma versao de todos os campos; seguro para leitores concorrentes."""
+        return self._posicao
+
+    def _atualizar_posicao(self, **campos):
+        with self._estado_lock:
+            self._posicao = replace(self._posicao, revisao=self._posicao.revisao+1,
+                                   sessao=self._serial_epoch, sincronizada=self._serial_sincronizada,
+                                   **campos)
+            return self._posicao
+
+    # Atributos antigos sao apenas views de leitura. Nao ha copias mutaveis
+    # de MPos/WPos/WCO mantidas em paralelo ao registro oficial.
+    @property
+    def mpos(self):
+        return list(self._posicao.mpos)
+
+    @property
+    def wpos(self):
+        return list(self._posicao.wpos)
+
+    @property
+    def wpos_grbl(self):
+        return list(self._posicao.wpos_grbl)
+
+    @property
+    def wco(self):
+        return list(self._posicao.wco)
+
+    @property
+    def estado(self):
+        return self._posicao.estado
+
+    @property
+    def pinos_pn(self):
+        return self._posicao.pinos_pn
+
+    @property
+    def ultimo_status_raw(self):
+        return self._posicao.ultimo_status_raw
+
+    @property
+    def ultimo_status_ts(self):
+        return self._posicao.ultimo_status_ts
+
+    @property
+    def status_valido(self):
+        return self._posicao.status_valido
+
+    @property
+    def mpos_valido(self):
+        return self._posicao.mpos_valido
+
+    @property
+    def wpos_valido(self):
+        return self._posicao.wpos_valido
+
+    @property
+    def wco_valido(self):
+        return self._posicao.wco_valido
+
+    @property
+    def home_xy_referenciado(self):
+        return self._posicao.home_xy_referenciado
+
+    def _invalidar_leitura_posicao(self, descartar_wco=False, estado=None):
+        campos = dict(status_valido=False, mpos_valido=False, wpos_valido=False,
+                      pinos_pn="")
         if descartar_wco:
-            self.wco_valido = False
-            self._wco_home_xy = None
-            self.wco = [0.0, 0.0, 0.0]
+            campos.update(wco_valido=False, wco_home_xy=None,
+                          home_xy_referenciado=False, wco=(0.0,0.0,0.0))
+        if estado is not None:
+            campos["estado"] = estado
+        return self._atualizar_posicao(**campos)
 
     def status_recente(self, max_idade=3.0):
-        return (self.status_valido and self.ultimo_status_ts is not None
-                and time.monotonic() - self.ultimo_status_ts <= max_idade)
+        return self.capturar_posicao().recente(max_idade=max_idade)
 
-    def posicao_trabalho_confirmada(self):
-        return (self._serial_sincronizada and self.home_xy_referenciado
-                and self.wpos_valido and self.status_recente())
+    def posicao_trabalho_confirmada(self, leitura=None):
+        leitura = self.capturar_posicao() if leitura is None else leitura
+        atual = self.capturar_posicao()
+        return (leitura is atual and self._serial_sincronizada
+                and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
+
+    def _confirmar_home_posicao(self, leitura):
+        """Home so pode confirmar a mesma leitura usada para validar G54."""
+        with self._estado_lock:
+            if (leitura is not self._posicao or operacao_cancelada()
+                    or leitura.sessao != self._serial_epoch or not self._serial_sincronizada
+                    or not leitura.recente() or not leitura.wco_valido
+                    or not leitura.mpos_valido or not leitura.wpos_valido
+                    or leitura.estado != "IDLE" or any(p in leitura.pinos_pn for p in "XY")
+                    or abs(leitura.wpos[0]) > 0.15 or abs(leitura.wpos[1]) > 0.15):
+                return False
+            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
+            return True
 
     @staticmethod
     def _vetor_status(campos, nome):
-        # Aceita GRBL de tres ou quatro eixos; A e apenas informativo.
         if nome not in campos:
             return None
         partes = campos[nome].split(",")
         if len(partes) not in (3, 4):
             raise ValueError("Quantidade de eixos invalida")
-        valores = [float(v) for v in partes]
+        valores = tuple(float(v) for v in partes)
         if not all(math.isfinite(v) for v in valores):
             raise ValueError("Coordenada nao finita")
         return valores[:3]
 
     def _parse_status(self, linha):
-        self._invalidar_leitura_posicao()
-        if not (linha.startswith("<") and linha.endswith(">")):
-            return False
-        partes = linha[1:-1].split("|")
-        estado = partes[0].split(":")[0].upper()
-        if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
-            return False
-        campos = dict(p.split(":", 1) for p in partes[1:] if ":" in p)
-        try:
-            mp = self._vetor_status(campos, "MPos")
-            wp = self._vetor_status(campos, "WPos")
-            wc = self._vetor_status(campos, "WCO")
-            if mp is not None and wp is not None:
-                derivado = [a-b for a,b in zip(mp,wp)]
-                if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
-                    return False
-                wc = derivado
-        except (ValueError, OverflowError):
-            return False
-        self.ultimo_status_raw = linha
-        self.estado = estado
-        self.pinos_pn = pinos_ativos(linha)
-        if estado in ("ALARM", "SLEEP"):
-            self.invalidar_home_xy(f"GRBL informou {partes[0]}")
-        if wc is not None:
-            if self.home_xy_referenciado and self._wco_home_xy is not None and any(
-                    abs(wc[i]-self._wco_home_xy[i])>0.02 for i in (0,1)):
-                self.invalidar_home_xy("WCO XY mudou depois do Home; refaca Home.")
-            self.wco = wc
-            self.wco_valido = True
-        if mp is not None:
-            self.mpos = mp
-            self.mpos_valido = True
-        elif wp is not None and self.wco_valido:
-            self.mpos = [a+b for a,b in zip(wp,self.wco)]
-            self.mpos_valido = True
-        if wp is not None:
-            self.wpos_grbl = wp
-            self.wpos_valido = True
-        elif mp is not None and self.wco_valido:
-            self.wpos_grbl = [a-b for a,b in zip(mp,self.wco)]
-            self.wpos_valido = True
-        if self.wpos_valido:
-            lx, ly = xy_logico_grbl(*self.wpos_grbl[:2])
-            self.wpos = [lx, ly, self.wpos_grbl[2]]
-        self.status_valido = True
-        self.ultimo_status_ts = time.monotonic()
-        m_fs = RE_FS_GRBL.search(linha)
-        if m_fs:
-            self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
-        m_ov = RE_OV_GRBL.search(linha)
-        if m_ov:
-            self.feed_override = int(m_ov.group(1))
-            self.rapid_override = int(m_ov.group(2))
-            self.spindle_override = int(m_ov.group(3))
-        return True
+        """Calcula localmente; publica uma unica vez ao terminar o report."""
+        with self._estado_lock:
+            anterior = self._posicao
+            try:
+                if not (linha.startswith("<") and linha.endswith(">")):
+                    raise ValueError("Report incompleto")
+                partes = linha[1:-1].split("|")
+                estado = partes[0].split(":")[0].upper()
+                if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
+                    raise ValueError("Estado desconhecido")
+                campos = {}
+                for p in partes[1:]:
+                    if ":" in p:
+                        nome, valor = p.split(":",1)
+                        if nome in campos:
+                            raise ValueError("Campo de status duplicado")
+                        campos[nome] = valor
+                mp = self._vetor_status(campos, "MPos")
+                wp = self._vetor_status(campos, "WPos")
+                wc = self._vetor_status(campos, "WCO")
+                if mp is not None and wp is not None:
+                    derivado = tuple(a-b for a,b in zip(mp,wp))
+                    if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
+                        raise ValueError("MPos/WPos/WCO incoerentes")
+                    wc = derivado
+                # WCO periodico so pode vir da mesma sessao.
+                cache = anterior.wco if anterior.wco_valido and anterior.sessao == self._serial_epoch else None
+                wco = wc if wc is not None else cache
+                home = anterior.home_xy_referenciado and anterior.sessao == self._serial_epoch
+                wco_home = anterior.wco_home_xy if home else None
+                motivo = None
+                if estado in ("ALARM", "SLEEP"):
+                    motivo = f"GRBL informou {partes[0]}"
+                elif home and (wco_home is None or (wc is not None and any(abs(wc[i]-wco_home[i])>0.02 for i in (0,1)))):
+                    motivo = "WCO XY mudou depois do Home; refaca Home."
+                if motivo:
+                    home, wco_home = False, None
+                    self._desarmar_referencia(motivo)
+                    if wc is None:
+                        wco = None
+                if mp is None and wp is not None and wco is not None:
+                    mp = tuple(a+b for a,b in zip(wp,wco))
+                if wp is None and mp is not None and wco is not None:
+                    wp = tuple(a-b for a,b in zip(mp,wco))
+                if wp is not None:
+                    lx, ly = xy_logico_grbl(*wp[:2])
+                    logico = (lx, ly, wp[2])
+                else:
+                    logico = (0.0,0.0,0.0)
+                # Nao aceitar um Idle sem qualquer coordenada como leitura valida.
+                if mp is None and wp is None and estado not in ("ALARM","SLEEP","DOOR"):
+                    raise ValueError("Report sem coordenadas")
+                self._atualizar_posicao(
+                    estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
+                    mpos=mp if mp is not None else (0.0,0.0,0.0),
+                    wpos_grbl=wp if wp is not None else (0.0,0.0,0.0),
+                    wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
+                    mpos_valido=mp is not None, wpos_valido=wp is not None,
+                    wco_valido=wco is not None, status_valido=True,
+                    ultimo_status_ts=time.monotonic(), home_xy_referenciado=home,
+                    wco_home_xy=wco_home)
+            except (ValueError, OverflowError):
+                self._invalidar_leitura_posicao()
+                return False
+            m_fs = RE_FS_GRBL.search(linha)
+            if m_fs:
+                self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
+            m_ov = RE_OV_GRBL.search(linha)
+            if m_ov:
+                self.feed_override = int(m_ov.group(1))
+                self.rapid_override = int(m_ov.group(2))
+                self.spindle_override = int(m_ov.group(3))
+            return True
 

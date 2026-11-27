@@ -194,7 +194,8 @@ def habilitar_z_fisico():
         if abortar_job_evento.is_set() or _job_abortar:
             return False, "Operacao abortada: Z fisico nao habilitado."
         status = ler_status_com_retentativa(grbl)
-        if not status.startswith("<Idle") or not grbl.posicao_trabalho_confirmada():
+        leitura = grbl.capturar_posicao()
+        if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
             return False, f"GRBL precisa confirmar Idle e posicao referenciada para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
             return False, "Chaves X/Y acionadas: Z fisico nao habilitado."
@@ -229,15 +230,16 @@ def validar_conexao_fisica_z(alvo_xy=None):
     if not getattr(grbl, "home_xy_referenciado", False):
         return False, "Home XY nao referenciado: Z bloqueado."
     status = ler_status_com_retentativa(grbl)
-    if not status.startswith("<Idle"):
+    leitura = grbl.capturar_posicao()
+    if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
     if modo != "simulacao" and not PINO_REF_CONFIRMADO:
         return False, "Confirme o centro de um pino na area Z primeiro."
-    if not grbl.posicao_trabalho_confirmada():
+    if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
-    x,y = grbl.wpos[:2]
+    x,y = leitura.wpos[:2]
     if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
         return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
     if not ponto_na_janela_plotagem(x,y) or desvio_centro_malha_mm(x,y)>TOL_CENTRO_PINO_MM:
