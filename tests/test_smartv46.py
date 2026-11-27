@@ -631,6 +631,19 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl._recuperar_status_parado_nolock(grbl._serial_epoch, cancelar_jog=True))
         grbl.ser.write.assert_not_called()
 
+    def test_home_aguarda_jog_transitorio_sem_novo_movimento(self):
+        import threading, time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.tipo_movimento='Jog'
+            grbl.ser.ocupado_ate=time.perf_counter()+0.20
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl._aguardar_idle_home().startswith('<Idle|'))
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertGreaterEqual(len(dados),2)
+                self.assertTrue(all(d == b'?' for d in dados))
+
     def test_home_alarm_bloqueia_antes_de_modais(self):
         import threading
         grbl=m.ControladorGRBL()
