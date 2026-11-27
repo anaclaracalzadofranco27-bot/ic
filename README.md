@@ -130,3 +130,7 @@ A interface nao possui comando para redefinir a origem da grade pela posicao atu
 Os botoes individuais GPIO 1 a 8 da aba Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. Os comandos de teste fisico `testar_z`, TESTE_Z e SEQ_Z continuam sujeitos a geometria; nenhuma flag dispensa geometria em um job de plotagem.
 
 Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo definida depois dos recuos e da liberacao das chaves. Como a origem fisica muda, confira as coordenadas da grade antes de plotar; seus valores cadastrados nao foram alterados automaticamente.
+
+### Calibracao GRBL pelo terminal
+
+O terminal integrado aceita ajustes $100/$101 (passos/mm), $110/$111 (velocidade maxima) e $120/$121 (aceleracao), com valores positivos e finitos, ponto ou virgula decimal. O comando e enviado apenas com GRBL em Idle, sem job/Home ou parada em andamento; nenhum ajuste e repetido automaticamente. A gravacao de passos/mm invalida a referencia XY, exigindo novo Home. Consulte $$ para confirmar os valores na placa. Nao ha gravacao automatica de valores calculados ao iniciar o programa. Os recuos nominais do Home sao X=2 mm e Y=6 mm, apos liberar as chaves. Confira o deslocamento fisico e a grade apos calibrar.

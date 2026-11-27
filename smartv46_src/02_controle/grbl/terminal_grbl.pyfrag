@@ -10,6 +10,8 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
             "=== COMANDOS DO TERMINAL INTEGRADO (UGS + SMART MATRIX) ===\n"
             "  [GRBL / UGS]  $$ (Consultar EEPROM) | $# (Offsets) | $G (Modais) | $I (Info) | $N (Startup)\n"
             "                $X (Destravar; requer novo Home) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
+            "  [CALIBRACAO XY] $100/$101 (passos/mm), $110/$111 (velocidade), $120/$121 (aceleracao).\n"
+            "                  Ex.: $101=38.632. Altere com a maquina parada. Passos/mm exigem novo Home.\n"
             "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
             "                ? e $# exibem dados NATIVOS GRBL; Home usa sentidos NATIVOS.\n"
             "  [PINOS Z]     PINOS (Mostra sequencia GPIO [5, 6, 16, 27, 23, 17, 24, 25] e pulsos)\n"
@@ -124,8 +126,21 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         bloquear_z_fisico("Movimento manual pelo terminal")
         ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
         return {"ok":ok,"resposta":det or st}
-    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
-        return {"ok":False,"resposta":"Terminal restrito a consultas, G21/G90/G54 e G1 X... Y... F... absolutos. Use Home para referenciar."}
+    ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
+    if ajuste:
+        codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
+        if not math.isfinite(float(valor)) or float(valor) <= 0:
+            return {"ok": False, "resposta": "Informe um valor positivo e finito."}
+        ok, resp = ctrl_grbl.gravar_parametro_grbl(codigo, valor)
+        if ok:
+            msg = f"${codigo}={valor} gravado no GRBL."
+            if codigo in ("100", "101"):
+                msg += " Passos/mm alterados: execute novo Home XY."
+            registrar_terminal("SYS", msg, "ok")
+            return {"ok": True, "resposta": msg}
+        return {"ok": False, "resposta": resp}
+    if up not in ("$","$#","$G","$I","$N","$X","G21","G90","G54"):
+        return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.

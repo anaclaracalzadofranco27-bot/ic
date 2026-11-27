@@ -159,6 +159,10 @@
         if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_limpo.upper()):
             return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
 
+        ajuste_xy = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:\.\d+)?)", cmd_limpo)
+        if re.match(r"^\$(?:100|101|110|111|120|121)\s*=", cmd_limpo) and (
+                not ajuste_xy or not math.isfinite(float(ajuste_xy[2])) or float(ajuste_xy[2]) <= 0):
+            return False, "Parametro de calibracao XY deve ser positivo e finito."
         timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
         if registrar_no_terminal:
             registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
@@ -172,8 +176,16 @@
             if not self._serial_sincronizada:
                 if not self._garantir_sessao_nolock(2.5):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
+            if ajuste_xy:
+                if _job_em_execucao or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
+                    return False, "Calibracao indisponivel durante movimento, Home ou job."
+                status = self._status_parado_nolock()
+                if (not status or not status.startswith(("<Idle|", "<Idle>"))
+                        or not self._serial_sincronizada or self._status_pendente
+                        or self._comando_pendente is not None or operacao_cancelada()):
+                    return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
             if self._status_pendente:
-                consulta = cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X")
+                consulta = cmd_limpo.upper() in ("$", "$G", "$#", "$I", "$N", "$X")
                 status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
@@ -228,8 +240,12 @@
                             self._comando_pendente = None
                             enviado = False
                             if linha == "ok":
-                                if cmd_limpo == "$$":
+                                if cmd_limpo == "$":
                                     self.config_eeprom = cfg_nova
+                                if ajuste_xy:
+                                    self.config_eeprom["$" + ajuste_xy[1]] = ajuste_xy[2]
+                                    if ajuste_xy[1] in ("100", "101"):
+                                        self.invalidar_home_xy("Passos/mm XY alterados; execute novo Home.")
                                 if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
                         if linha == "ok":

@@ -754,6 +754,29 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
+    def test_terminal_calibracao_xy_aceita_decimal_e_invalida_home(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=tuple(grbl.capturar_posicao().wco[:2]))
+            self.assertTrue(grbl.home_xy_referenciado)
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                res=m.executar_comando_terminal_integrado('$101=38,632',grbl,None)
+                self.assertTrue(res['ok'],res)
+                self.assertIn(b'$101=38.632\n',[c.args[0] for c in escrever.call_args_list])
+                self.assertFalse(grbl.home_xy_referenciado)
+                for cmd in ('$100=0','$101=-1','$110=nan','$120=inf','$102=80'):
+                    escrever.reset_mock()
+                    self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl,None)['ok'],cmd)
+                    escrever.assert_not_called()
+                with patch.object(grbl,'_status_parado_nolock',return_value='<Run|MPos:0,0,0>'):
+                    escrever.reset_mock()
+                    self.assertFalse(m.executar_comando_terminal_integrado('$110=300',grbl,None)['ok'])
+                    escrever.assert_not_called()
+                for cmd in ('$100=50.994','$110=300','$111=300','$120=10','$121=10'):
+                    self.assertTrue(m.executar_comando_terminal_integrado(cmd,grbl,None)['ok'],cmd)
+
     def test_consultas_terminal_nao_geram_polling_extra(self):
         import threading
         grbl=m.ControladorGRBL()
