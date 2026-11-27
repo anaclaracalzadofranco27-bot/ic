@@ -805,6 +805,21 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
                 self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,0.5)
 
+    def test_consulta_z_sem_campo_pn_com_status_valido(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_operacao_manual',True), patch.object(m,'_job_em_execucao',False):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.atraso_proximo_status_s=0.8
+            status,leitura=m.consultar_status_para_z(grbl)
+            self.assertTrue(status.startswith('<Idle|'))
+            self.assertNotIn('Pn:',status)
+            self.assertEqual(leitura.pinos_pn,'')
+            self.assertTrue(leitura.recente())
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                grbl.atualizar_status()
+                escrever.assert_not_called()
+
     def test_home_status_prazo_contado_apos_envio(self):
         import threading, time
         grbl=m.ControladorGRBL()

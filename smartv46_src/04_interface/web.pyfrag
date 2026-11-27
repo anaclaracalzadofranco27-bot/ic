@@ -1155,8 +1155,8 @@ async function atualizarStatus() {
       nivel_z: st.job.nivel_z || 0
     };
     document.getElementById('dro-pn').textContent = st.status_recente
-      ? 'Pn:' + (st.pinos_ativos || 'Nenhum') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
-      : 'Pn: sem leitura';
+      ? 'Chaves XY/GRBL: ' + (st.pinos_ativos || 'livres') + (posicaoValida ? (st.idx ? ' | Grade: col. '+st.idx[0].toFixed(3)+', lin. '+st.idx[1].toFixed(3) : ' | Fora dos centros extremos') : '')
+      : 'Status GRBL indisponível';
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
