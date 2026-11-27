@@ -678,5 +678,47 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl._serial_sincronizada)
             self.assertFalse(grbl.home_xy_referenciado)
 
+    def test_polling_nao_repete_espera_de_status_perdido(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.perder_proximos_status=1
+            self.assertFalse(grbl.ler_status_grbl(.05))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                for _ in range(5):
+                    grbl.atualizar_status()
+                escrever.assert_not_called()
+                self.assertTrue(grbl._serial_sincronizada)
+                self.assertFalse(grbl.capturar_posicao().status_valido)
+                ok,msg=grbl.consultar_status_diagnostico()
+                self.assertTrue(ok,msg)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(dados,[b'$G\n',b'?',b'?'])
+
+    def test_pre_home_recupera_report_perdido_parado(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','home'), patch.object(m,'_job_em_execucao',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.home_xy_estado['ativo']=True
+            grbl.ser.perder_proximos_status=1
+            self.assertFalse(grbl.ler_status_grbl(.05))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl.status_pre_home().startswith('<Idle'))
+                self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$G\n',b'?',b'?'])
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertTrue(grbl._serial_sincronizada)
+
+    def test_consultas_terminal_nao_geram_polling_extra(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                for consulta in ('$$','$G','$#'):
+                    self.assertTrue(m.executar_comando_terminal_integrado(consulta,grbl,None)['ok'])
+                self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$$\n',b'$G\n',b'$#\n'])
+
 if __name__ == '__main__':
     unittest.main()

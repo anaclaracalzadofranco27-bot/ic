@@ -471,13 +471,14 @@ class ControladorGRBL:
                     self._falha_protocolo_nolock("Tres esperas de status sem resposta atualizada.", epoch)
         return resposta
 
-    def _pode_recuperar_status_parado(self):
+    def _pode_recuperar_status_parado(self, pre_home=False):
+        # pre_home so e usado antes do primeiro comando de movimento da busca.
+        contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
+            _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
         return (not _job_em_execucao and not _paradas_em_curso
-                and _tipo_operacao in (None, "manual")
-                and not self.home_xy_estado.get("ativo")
-                and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
+                and contexto and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
-    def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False):
+    def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False, pre_home=False):
         """Recupera APENAS perda de report, nunca ACK de movimento incerto.
 
         Cancela jog se solicitado, descarta reports antigos numa janela de
@@ -490,7 +491,7 @@ class ControladorGRBL:
                 or self._exige_banner_reset or self._comando_pendente is not None
                 or not self._status_pendente or operacao_cancelada()):
             return False
-        if not cancelar_jog and not self._pode_recuperar_status_parado():
+        if not cancelar_jog and not self._pode_recuperar_status_parado(pre_home=pre_home):
             return False
         self.invalidar_home_xy("Perda de status; novo Home obrigatorio.")
         self._serial_sincronizada = False
@@ -615,6 +616,31 @@ class ControladorGRBL:
                 return False
             return self._recuperar_status_parado_nolock(self._serial_epoch, cancelar_jog=True)
 
+    def _status_parado_nolock(self, pre_home=False):
+        """Caminho unico de diagnostico/preparacao, sem tres esperas iguais.
+
+        Se houver report pendente, recupera a fronteira serial antes de
+        emitir novo comando de linha. Nao usado durante busca ou plotagem.
+        """
+        if not self.ser or operacao_cancelada():
+            return ""
+        for tentativa in range(2):
+            if (self._serial_sincronizada and self._status_pendente
+                    and self._pode_recuperar_status_parado(pre_home=pre_home)):
+                if self._recuperar_status_parado_nolock(self._serial_epoch, pre_home=pre_home):
+                    return self.ultimo_status_raw
+                return ""
+            if tentativa == 0:
+                st = self._ler_status_nolock(0.7)
+                if st:
+                    return st
+        return ""
+
+    def status_pre_home(self):
+        """Somente antes da busca; perda de report parado nao exige reset."""
+        with self.lock:
+            return self._status_parado_nolock(pre_home=True)
+
     def consultar_status_diagnostico(self):
         """Consulta explicita do terminal. Nunca revalida Home por report bruto."""
         if not self.ser:
@@ -623,13 +649,9 @@ class ControladorGRBL:
             if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
                 return False, "Diagnostico indisponivel durante movimento/parada."
             if self._serial_sincronizada or self._aguarda_banner:
-                st = self._ler_status_nolock(0.7)
+                st = self._status_parado_nolock()
                 if st:
                     return True, st
-                if (self._serial_sincronizada and self._status_pendente
-                        and self._pode_recuperar_status_parado()
-                        and self._recuperar_status_parado_nolock(self._serial_epoch)):
-                    return True, self.ultimo_status_raw
             if self._serial_sincronizada:
                 return False, "Sem status confirmado: " + (self.erro_serial or "consulta pendente; aguarde ou reinicie GRBL.")
             # Se houver ACK incerto, nao envia comandos com LF. '?' e byte
@@ -662,5 +684,17 @@ class ControladorGRBL:
                 return False, "Falha no diagnostico USB: " + str(exc) + ". Movimento bloqueado."
 
     def atualizar_status(self):
-        self.ler_status_grbl(timeout=0.5)
+        # Polling da interface e oportunista: nao disputa a porta nem
+        # transforma um report perdido em tres falhas da sessao.
+        if not self.ser or not self.lock.acquire(blocking=False):
+            return
+        try:
+            if self._serial_sincronizada and self._status_pendente:
+                # Recuperacao fica a cargo da proxima consulta explicita ou
+                # do preflight; enquanto isso a posicao continua invalida.
+                return
+            if self._serial_sincronizada or self._aguarda_banner:
+                self._ler_status_nolock(0.5)
+        finally:
+            self.lock.release()
 

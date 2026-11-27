@@ -464,7 +464,7 @@
                 raise RuntimeError("Home cancelado antes da busca.")
             # Nao enviar G21/G90/G54 nem $$ como se a falha fosse de EEPROM
             # quando a placa ainda esta em Alarm/Jog/Hold ou sem comunicacao.
-            estado_inicial = self.ler_status_grbl(timeout=0.7)
+            estado_inicial = self.status_pre_home()
             if estado_inicial.startswith(("<Alarm", "ALARM:")):
                 raise RuntimeError("GRBL em Alarm. Identifique e corrija a causa, confirme parada fisica e use Desbloquear alarme antes de novo Home.")
             if not estado_inicial.startswith("<Idle"):
@@ -477,7 +477,7 @@
                 if float(parametros_grbl[chave]) != 0:
                     raise RuntimeError(f"Home XY por software requer {chave}=0. Revise a placa; EEPROM nao alterada.")
             # Verifica novamente depois de $$; nenhum modal e enviado em Alarm.
-            estado_preparacao = self.ler_status_grbl(timeout=0.7)
+            estado_preparacao = self.status_pre_home()
             if not estado_preparacao.startswith("<Idle"):
                 raise RuntimeError("GRBL nao confirmou Idle apos consultar $$: " + (estado_preparacao or self.erro_serial or "sem status"))
             # Define unidades/modo antes dos jogs; nao altera parametros $$.
@@ -485,7 +485,7 @@
                 ok, detalhe = self.enviar_comando(comando, timeout=5.0, logar=False)
                 if not ok:
                     raise RuntimeError(f"GRBL recusou {comando}: {detalhe}")
-            self._status_home_xy()
+            # A busca ja exige Idle e sensores atuais na entrada.
             registrar_log(
                 f"Home XY CONFIG: X {'+' if direcao_x > 0 else '-'}, "
                 f"Y {'+' if direcao_y > 0 else '-'}, "

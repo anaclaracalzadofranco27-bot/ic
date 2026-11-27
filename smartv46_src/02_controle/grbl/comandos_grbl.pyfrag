@@ -163,14 +163,10 @@
                 if not self._aguardar_grbl_pronto_nolock(2.5, interromper_se_abortado=True):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if self._status_pendente:
-                status = self._ler_status_nolock(0.7)
-                if self._status_pendente and self._serial_sincronizada and self._pode_recuperar_status_parado():
-                    if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X"):
-                        self._recuperar_status_parado_nolock(self._serial_epoch)
-                if not self._serial_sincronizada or self._status_pendente:
+                consulta = cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X")
+                status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
+                if not status or not self._serial_sincronizada or self._status_pendente:
                     return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
-                if not status and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N", "$X"):
-                    return False, "Status nao confirmado; comando nao enviado."
             epoch = self._serial_epoch
             enviado = False
             cfg_nova = {}

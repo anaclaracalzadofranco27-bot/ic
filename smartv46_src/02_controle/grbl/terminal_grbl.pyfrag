@@ -128,7 +128,9 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl, ctrl_reset):
         return {"ok":False,"resposta":"Terminal restrito a consultas, G21/G90/G54 e G1 X... Y... F... absolutos. Use Home para referenciar."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
-    ctrl_grbl.atualizar_status()
+    # Consultas de linha ja tem resposta propria; nao criar outro '?'.
+    if up not in ("$$", "$#", "$G", "$I", "$N"):
+        ctrl_grbl.atualizar_status()
     return {"ok": ok, "resposta": resp}
 
 
