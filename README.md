@@ -13,6 +13,10 @@ python smartv46.py --simulado
 
 O navegador abre a interface local; o terminal informa a URL. Para hardware real, configure as dependencias da bancada (pyserial, gpiozero e demais bibliotecas opcionais), portas e protecoes antes de iniciar. O arquivo utiliza /dev/ttyACM0 por padrao e permite --porta. O modelo ONNX e dependencias de IA sao opcionais e nao estao inclusos no repositorio.
 
+## Diagnostico de simulacao
+
+Ao executar `python smartv46.py --simulado`, abra a aba **Simulacao**. Ela aparece somente quando a porta ativa e virtual. Mostra a operacao reservada, geracao, abortamento, pausa, estado GRBL, fase do Home e sensores virtuais. O historico TX/RX registra os ultimos 400 eventos reais da porta simulada; marque "Incluir consultas ?" para ver os reports periodicos. Os controles permitem forcar X/Y livre ou acionada, descartar 1 ou 3 reports e atrasar o proximo report em 1 ou 3 segundos. A telemetria ociosa tambem pode consumir uma falha de comunicacao. "Restaurar simulacao normal" restaura as chaves e cancela falhas ainda pendentes, sem alterar a referencia nem reiniciar a maquina. Se o Home for invalidado, inicie um novo Home. As falhas nao sao persistidas nem enviadas ao hardware. A simulacao nao reproduz inercia, tempo fisico, perda de passos ou comportamento eletrico da CNC.
+
 ## Estrutura de manutencao
 
 | Pasta | Arquivos | Responsabilidade |

@@ -1,3 +1,32 @@
+def obter_porta_diagnostico_virtual(grbl):
+    """Nunca entrega uma porta fisica ao painel de injecao de falhas."""
+    if grbl is None or not grbl.modo_simulacao or grbl.conexao_real:
+        return None
+    porta = grbl.ser
+    return porta if isinstance(porta, PortaSimulada) and porta.is_open else None
+
+
+def obter_diagnostico_simulacao(grbl, leitura):
+    porta = obter_porta_diagnostico_virtual(grbl)
+    if porta is None:
+        return None
+    with _job_lock:
+        estado = {
+            "operacao": _tipo_operacao,
+            "geracao": _geracao_operacao,
+            "pausado": _job_pausado,
+            "abortado": abortar_job_evento.is_set(),
+            "paradas": _paradas_em_curso,
+        }
+    return dict(porta.diagnostico(), **estado,
+                fase_home=grbl.home_xy_estado.get("fase", ""),
+                chaves_encontradas=grbl.home_xy_estado.get("chaves_encontradas", []),
+                status_raw=leitura.ultimo_status_raw,
+                erro_serial=grbl.erro_serial,
+                status_pendente=grbl._status_pendente,
+                comando_pendente=bool(grbl._comando_pendente))
+
+
 class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -83,6 +112,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
                 "job": dict(_job_progresso),
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
+                "diagnostico_simulacao": obter_diagnostico_simulacao(_grbl_global, leitura),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -104,6 +134,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": False, "erro": f"Requisicao invalida: {exc}"}, 400)
             return
         acao = dados.get("action", "")
+        if acao == "simulacao_diagnostico":
+            return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
         simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
@@ -151,6 +183,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _executar_acao_POST(self, acao, dados):
         global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
+        if acao == "simulacao_diagnostico":
+            porta = obter_porta_diagnostico_virtual(_grbl_global)
+            if porta is None:
+                self._enviar_json({"ok": False, "erro": "Disponivel somente com GRBL virtual."}, 403)
+                return
+            porta.configurar_diagnostico(dados.get("acao_diag"), dados.get("valor"), dados.get("eixo"))
+            self._enviar_json({"ok": True})
+            return
+
         if acao == "carregar_gcode":
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
@@ -191,7 +232,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if acao == "conectar_portas":
             p_grbl = dados.get("porta_grbl", _grbl_global.porta_atual)
-            p_reset = dados.get("porta_reset".porta)
             ok_grbl = _grbl_global.conectar(p_grbl)
             # Conectar() desarma e fecha SEMPRE os GPIOs fisicos antes de trocar a porta.
             self._enviar_json({"ok": bool(ok_grbl), "grbl": ok_grbl,

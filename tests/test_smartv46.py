@@ -35,6 +35,73 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(m.reles_z, [])
             grbl.parar_grbl()
 
+    def test_diagnostico_virtual_trafego_e_falhas(self):
+        porta = m.PortaSimulada()
+        porta.readline()  # banner
+        porta.configurar_diagnostico("chave", "acionada", "X")
+        porta.write(b"?")
+        self.assertIn(b"Pn:X", porta.readline())
+        porta.configurar_diagnostico("chave", "livre", "X")
+        porta.mpos[0] = -10.0
+        porta.write(b"?")
+        self.assertNotIn(b"Pn:X", porta.readline())
+        porta.configurar_diagnostico("perder_status", 1)
+        porta.write(b"?")
+        self.assertEqual(len(porta.fila), 0)
+        self.assertEqual(porta.diagnostico()["perder_status"], 0)
+        porta.configurar_diagnostico("atrasar_status", 1)
+        porta.write(b"?")
+        self.assertGreater(porta.fila[0][1], m.time.perf_counter())
+        self.assertEqual(porta.diagnostico()["atraso_status_s"], 0)
+        porta.configurar_diagnostico("normalizar")
+        self.assertIn("X", porta.pinos_virtuais())
+        eventos = porta.diagnostico()["trafego"]
+        self.assertTrue(any(e["direcao"] == "TX" for e in eventos))
+        self.assertTrue(any(e["direcao"] == "RX" for e in eventos))
+        self.assertTrue(any(e["direcao"] == "SIM" for e in eventos))
+        for _ in range(450):
+            porta._diag_registrar("TX", "?")
+        self.assertEqual(len(porta.diagnostico()["trafego"]), 400)
+        porta.configurar_diagnostico("limpar")
+        self.assertEqual(porta.diagnostico()["trafego"], [])
+        with self.assertRaises(ValueError):
+            porta.configurar_diagnostico("chave", "invalida", "X")
+
+    def test_diagnostico_exclusivo_da_porta_virtual(self):
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        grbl.conexao_real = True
+        grbl.modo_simulacao = False
+        self.assertIsNone(m.obter_diagnostico_simulacao(grbl, grbl.capturar_posicao()))
+        handler = Mock()
+        with patch.object(m, "_grbl_global", grbl):
+            m.StudioRequestHandler._executar_acao_POST(handler, "simulacao_diagnostico", {"acao_diag": "chave", "eixo": "X", "valor": "acionada"})
+        self.assertEqual(handler._enviar_json.call_args.args[1], 403)
+        grbl.ser.write.assert_not_called()
+        grbl.ser = m.PortaSimulada()
+        grbl.conexao_real = False
+        grbl.modo_simulacao = True
+        diag = m.obter_diagnostico_simulacao(grbl, grbl.capturar_posicao())
+        self.assertEqual(diag["chaves"], {"X":"normal", "Y":"normal"})
+        self.assertIn("operacao", diag)
+        with patch.object(m, "_grbl_global", grbl):
+            m.StudioRequestHandler._executar_acao_POST(handler, "simulacao_diagnostico", {"acao_diag": "chave", "eixo": "Y", "valor": "acionada"})
+        self.assertEqual(grbl.ser.diagnostico()["chaves"]["Y"], "acionada")
+        self.assertEqual(len(grbl.ser.fila), 1)  # nenhuma consulta adicional
+        self.assertIn('id="tab-simulacao"', m.HTML_CONCEITUAL)
+        self.assertIn('#tab-simulacao[hidden]', m.HTML_CONCEITUAL)
+
+    def test_conectar_portas_sem_prensa(self):
+        from unittest.mock import Mock
+        handler = Mock()
+        grbl = Mock()
+        grbl.conectar.return_value = True
+        with patch.object(m, "_grbl_global", grbl), patch.object(m, "obter_estado_modo_z", return_value={}):
+            m.StudioRequestHandler._executar_acao_POST(handler, "conectar_portas", {"porta_grbl": "SIMULADO"})
+        grbl.conectar.assert_called_once_with("SIMULADO")
+        self.assertTrue(handler._enviar_json.call_args.args[0]["ok"])
+
     def test_interface(self):
         self.assertIn('<html lang="pt-BR">', m.HTML_CONCEITUAL)
         self.assertIn('DOMContentLoaded', m.HTML_CONCEITUAL)

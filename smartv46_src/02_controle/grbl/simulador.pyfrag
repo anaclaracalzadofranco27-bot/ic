@@ -11,6 +11,11 @@ class PortaSimulada:
         self.estado = "Idle"
         self.perder_proximos_status = 0
         self.atraso_proximo_status_s = 0.0
+        self._diag_lock = threading.Lock()
+        self._diag_trafego = deque(maxlen=400)
+        self._diag_seq = 0
+        self._diag_inicio = time.monotonic()
+        self._diag_chaves = {"X": "normal", "Y": "normal"}
         self.mpos = [0.0, 0.0, 0.0]
         self.wco = [0.0, 0.0, 0.0]
         self.g28_pos = [0.0, 0.0, 0.0]
@@ -89,11 +94,79 @@ class PortaSimulada:
             self.home_simulado_y + float(recuo) + float(extensao_y) + 5.0
         )
 
+    def _diag_registrar(self, direcao, mensagem):
+        with self._diag_lock:
+            self._diag_seq += 1
+            self._diag_trafego.append({
+                "seq": self._diag_seq,
+                "t": round(time.monotonic() - self._diag_inicio, 3),
+                "direcao": direcao, "texto": str(mensagem)[:500],
+            })
+
+    def pinos_virtuais(self):
+        y_chave_ativa = (
+            self.mpos[1] <= self.home_simulado_y
+            if self.home_simulado_y_sentido < 0
+            else self.mpos[1] >= self.home_simulado_y
+        )
+        y_oposto_ativo = (
+            self.home_simulado_y_oposto is not None and
+            (self.mpos[1] <= self.home_simulado_y_oposto
+             if self.home_simulado_y_sentido > 0
+             else self.mpos[1] >= self.home_simulado_y_oposto)
+        )
+        natural = (
+            ("X" if (self.mpos[0] <= self.home_simulado_x if getattr(self,"home_simulado_x_sentido",-1)<0 else self.mpos[0] >= self.home_simulado_x) else "") +
+            ("Y" if (y_chave_ativa or y_oposto_ativo) else "")
+        )
+        with self._diag_lock:
+            modos = dict(self._diag_chaves)
+        return "".join(e for e in ("X", "Y") if
+                       modos[e] == "acionada" or
+                       (modos[e] == "normal" and e in natural))
+
+    def diagnostico(self):
+        pinos = self.pinos_virtuais()
+        with self._diag_lock:
+            return {
+                "chaves": dict(self._diag_chaves),
+                "pinos_virtuais": pinos,
+                "perder_status": self.perder_proximos_status,
+                "atraso_status_s": self.atraso_proximo_status_s,
+                "trafego": list(self._diag_trafego),
+            }
+
+    def configurar_diagnostico(self, acao, valor=None, eixo=None):
+        """Injeta falhas somente nesta instancia de porta virtual."""
+        with self._diag_lock:
+            if acao == "chave" and eixo in ("X", "Y") and valor in ("normal", "livre", "acionada"):
+                self._diag_chaves[eixo] = valor
+            elif acao == "perder_status" and type(valor) is int and 1 <= valor <= 5:
+                self.perder_proximos_status = valor
+            elif acao == "atrasar_status" and type(valor) in (int, float) and 0.1 <= valor <= 3:
+                self.atraso_proximo_status_s = float(valor)
+            elif acao == "normalizar":
+                self._diag_chaves = {"X": "normal", "Y": "normal"}
+                self.perder_proximos_status = 0
+                self.atraso_proximo_status_s = 0.0
+            elif acao == "limpar":
+                self._diag_trafego.clear()
+                return
+            else:
+                raise ValueError("Falha virtual desconhecida ou valor invalido.")
+        self._diag_registrar("SIM", f"{acao}: {eixo or ''} {valor if valor is not None else ''}".strip())
+
     def write(self, dados):
         agora = time.perf_counter()
+        rotulo = {b"\x18": "Ctrl+X", b"\x85": "0x85 (cancelar Jog)"}.get(dados)
+        self._diag_registrar("TX", rotulo or dados.decode("ascii", errors="backslashreplace").strip())
         if dados == b"?":
-            if self.perder_proximos_status > 0:
-                self.perder_proximos_status -= 1
+            with self._diag_lock:
+                perder = self.perder_proximos_status > 0
+                if perder:
+                    self.perder_proximos_status -= 1
+            if perder:
+                self._diag_registrar("SIM", "Resposta ? descartada (falha virtual)")
                 return
             if self.check_mode:
                 self.estado = "Check"
@@ -103,29 +176,18 @@ class PortaSimulada:
             wy = self.mpos[1] - self.wco[1]
             wz = self.mpos[2] - self.wco[2]
             fs = int(self.feed_atual * self.override_pct / 100.0) if self.estado in ("Run", "Jog") else 0
-            y_chave_ativa = (
-                self.mpos[1] <= self.home_simulado_y
-                if self.home_simulado_y_sentido < 0
-                else self.mpos[1] >= self.home_simulado_y
-            )
-            y_oposto_ativo = (
-                self.home_simulado_y_oposto is not None and
-                (self.mpos[1] <= self.home_simulado_y_oposto
-                 if self.home_simulado_y_sentido > 0
-                 else self.mpos[1] >= self.home_simulado_y_oposto)
-            )
-            pn_simulado = (
-                ("X" if (self.mpos[0] <= self.home_simulado_x if getattr(self,"home_simulado_x_sentido",-1)<0 else self.mpos[0] >= self.home_simulado_x) else "") +
-                ("Y" if (y_chave_ativa or y_oposto_ativo) else "")
-            )
+            pn_simulado = self.pinos_virtuais()
             campo_pn = f"|Pn:{pn_simulado}" if pn_simulado else ""
             status = (
                 f"<{self.estado}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
                 f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
                 f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
             )
-            atraso = self.atraso_proximo_status_s
-            self.atraso_proximo_status_s = 0.0
+            with self._diag_lock:
+                atraso = self.atraso_proximo_status_s
+                self.atraso_proximo_status_s = 0.0
+            if atraso:
+                self._diag_registrar("SIM", f"Resposta ? atrasada em {atraso:g} s")
             self.fila.append((status, agora+atraso if atraso else 0.0))
             return
         if dados == b"!":
@@ -351,6 +413,7 @@ class PortaSimulada:
             if espera > 0:
                 time.sleep(espera)
             self.fila.popleft()
+            self._diag_registrar("RX", texto)
             return (texto + "\r\n").encode()
         time.sleep(TIMEOUT_LEITURA_SERIAL_S)
         return b""
