@@ -12,7 +12,8 @@
                 and time.monotonic() - self.ultimo_status_ts <= max_idade)
 
     def posicao_trabalho_confirmada(self):
-        return self.home_xy_referenciado and self.wpos_valido and self.status_recente()
+        return (self._serial_sincronizada and self.home_xy_referenciado
+                and self.wpos_valido and self.status_recente())
 
     @staticmethod
     def _vetor_status(campos, nome):

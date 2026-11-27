@@ -21,9 +21,12 @@
             return False
         try:
             with self._write_lock:
-                if operacao_cancelada():
+                # Cancelamento interno de $J permanece permitido em falha.
+                if operacao_cancelada() or (not self._serial_sincronizada and byte_cmd != b"\x85"):
                     return False
-                self.ser.write(byte_cmd)
+                enviados = self.ser.write(byte_cmd)
+                if enviados is not None and enviados != len(byte_cmd):
+                    raise OSError("Escrita parcial realtime")
             if descricao:
                 registrar_log(descricao, "info")
                 registrar_terminal("RT", descricao, "info")
@@ -105,6 +108,14 @@
             self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
             falhas = []
             with self._write_lock:
+                self._serial_epoch += 1
+                self._serial_sincronizada = False
+                self._aguarda_banner = False
+                self._comando_pendente = None
+                self._status_pendente = False
+                self._faltas_status = 0
+                self.erro_serial = "Parada solicitada; aguardando novo banner GRBL."
+                self.invalidar_home_xy("Abortar/Reset GRBL: nova sessao serial")
                 porta = self.ser
                 if porta is None:
                     falhas.append("GRBL desconectado")
@@ -114,6 +125,8 @@
                             enviados = porta.write(dado)
                             if enviados is not None and enviados != len(dado):
                                 falhas.append("escrita parcial")
+                            elif dado == b"\x18":
+                                self._aguarda_banner = True
                         except Exception as exc:
                             falhas.append(str(exc))
             if falhas:
@@ -142,77 +155,104 @@
 
         linhas_resposta = []
         with self.lock:
+            if operacao_cancelada():
+                return False, "Comando cancelado antes do envio."
+            if not self._serial_sincronizada:
+                if not self._aguardar_grbl_pronto_nolock(2.5, interromper_se_abortado=True):
+                    return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
+            if self._status_pendente:
+                if not self._ler_status_nolock(0.7) or not self._serial_sincronizada or self._status_pendente:
+                    return False, "Status pendente sem confirmacao; comando nao enviado."
+            epoch = self._serial_epoch
+            enviado = False
+            cfg_nova = {}
+            if cmd_limpo == "$$":
+                self.config_eeprom = {}
             try:
-                # Gate de escrita: pause e abort podem entrar enquanto
-                # aguardamos; nenhuma linha nova passa apos cancelamento.
                 while True:
                     with self._write_lock:
-                        if operacao_cancelada():
-                            return False, "Comando cancelado antes do envio."
+                        if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
+                            return False, "Comando cancelado ou sessao serial alterada."
+                        if self._comando_pendente is not None:
+                            return False, "Ja existe comando serial pendente."
                         if not _job_pausado:
                             dados = (cmd_limpo + "\n").encode()
-                            enviados = self.ser.write(dados)
-                            if enviados is not None and enviados != len(dados):
-                                return False, "Escrita serial parcial; comando nao confirmado."
+                            self._comando_pendente = cmd_limpo
+                            enviado = True
+                            n = self.ser.write(dados)
+                            if n is not None and n != len(dados):
+                                raise OSError("Escrita serial parcial")
                             break
                     abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout
-                while sistema_ativo.is_set() and not operacao_cancelada():
-                    if time.perf_counter() > limite:
-                        msg_to = f"TIMEOUT esperando 'ok' do GRBL para '{cmd_limpo}'"
-                        if registrar_no_terminal:
-                            registrar_terminal("RX", msg_to, "erro")
-                        return False, msg_to
+                while sistema_ativo.is_set() and not operacao_cancelada() and epoch == self._serial_epoch:
                     linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
-                    if operacao_cancelada():
-                        return False, "Comando interrompido pelo abortamento."
+                    if operacao_cancelada() or epoch != self._serial_epoch:
+                        return False, "Comando interrompido; confirmacao descartada."
                     if not linha:
-                        continue
+                        break
                     if linha.startswith("Grbl "):
-                        self.invalidar_home_xy("GRBL reiniciou durante comando")
+                        self._registrar_banner_nolock(linha, epoch)
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
-                        self._parse_status(linha)
+                        if linha.startswith(("<Alarm", "<Door", "<Sleep")):
+                            self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
+                            return False, linha
+                        registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
-                    if linha == "ok":
-                        if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
-                            self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
-                        if registrar_no_terminal:
-                            registrar_terminal("RX", "ok", "ok")
-                        if logar:
-                            registrar_log(f"Comando {cmd_limpo} executado (ok).", "ok")
-                        return True, "\n".join(linhas_resposta)
-                    if linha.startswith("ALARM"):
-                        self.invalidar_home_xy(f"GRBL retornou {linha}")
-                        msg = f"GRBL retornou {explicar_alarme(linha)}"
-                        registrar_log(msg, "erro")
-                        if registrar_no_terminal:
-                            registrar_terminal("RX", msg, "erro")
-                        return False, msg
-                    if linha.startswith("error"):
+                    if linha == "ok" or linha.startswith("error:"):
+                        with self._write_lock:
+                            if (epoch != self._serial_epoch or operacao_cancelada()
+                                    or not self._serial_sincronizada or self._comando_pendente != cmd_limpo):
+                                return False, "Confirmacao de sessao anterior descartada."
+                            self._comando_pendente = None
+                            enviado = False
+                            if linha == "ok":
+                                if cmd_limpo == "$$":
+                                    self.config_eeprom = cfg_nova
+                                if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
+                                    self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
+                        if linha == "ok":
+                            if registrar_no_terminal:
+                                registrar_terminal("RX", "ok", "ok")
+                            if logar:
+                                registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
+                            return True, "\n".join(linhas_resposta)
                         msg = explicar_erro_grbl(linha)
                         registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
                         if registrar_no_terminal:
                             registrar_terminal("RX", msg, "erro")
                         return False, msg
-
+                    if linha.startswith("ALARM:"):
+                        msg = explicar_alarme(linha)
+                        self._falha_protocolo_nolock(msg, epoch)
+                        return False, msg
                     linhas_resposta.append(linha)
                     if registrar_no_terminal:
                         registrar_terminal("RX", linha, "info")
-                    m_cfg = re.match(r"^\$(\d+)=([-\d.]+)", linha)
-                    if m_cfg:
-                        self.config_eeprom[f"${m_cfg.group(1)}"] = m_cfg.group(2)
+                    if cmd_limpo == "$$":
+                        m_cfg = re.match(r"^\$(\d+)=([+-]?\d+(?:\.\d+)?)\s*(?:\(.*\))?$", linha)
+                        if m_cfg:
+                            cfg_nova["$" + m_cfg.group(1)] = m_cfg.group(2)
                     if linha.startswith("[GC:"):
                         self.estado_parser = linha.strip("[]")[3:]
-            except Exception as e:
+                return False, f"Sem confirmacao de '{cmd_limpo}'; nao reenviar automaticamente."
+            except Exception as exc:
                 if registrar_no_terminal:
-                    registrar_terminal("RX", f"Erro serial: {e}", "erro")
-                return False, str(e)
-        return False, "interrompido"
+                    registrar_terminal("RX", f"Erro serial: {exc}", "erro")
+                return False, str(exc)
+            finally:
+                if enviado and epoch == self._serial_epoch and self._serial_sincronizada:
+                    self._falha_protocolo_nolock(
+                        f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
     def consultar_configuracoes_grbl(self):
         ok, resp = self.enviar_comando("$$", timeout=5.0, logar=True)
-        return ok, resp, dict(self.config_eeprom)
+        if not ok:
+            return False, resp, {}
+        if not self.config_eeprom:
+            return False, "GRBL nao retornou parametros $$ validos.", {}
+        return True, resp, dict(self.config_eeprom)
 
     def gravar_parametro_grbl(self, codigo, valor):
         chave = str(codigo).strip()

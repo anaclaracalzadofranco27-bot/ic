@@ -1236,9 +1236,10 @@ async function atualizarStatus() {
     document.getElementById('dro-gx').textContent = st.wpos_valido ? st.wpos_grbl[0].toFixed(2)+' mm (bruto)' : '—';
     document.getElementById('dro-my').textContent = st.mpos_valido ? st.mpos[1].toFixed(2)+' mm' : '—';
     const estado = document.getElementById('grbl-state-badge');
-    estado.textContent = !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
+    estado.textContent = !st.serial_sincronizada ? 'Serial não sincronizada' : !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
-    document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'}`;
+    estado.title = st.erro_serial || '';
+    document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
     primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
     document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
     if (st.modo_z) {

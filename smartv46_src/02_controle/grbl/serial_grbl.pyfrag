@@ -5,6 +5,14 @@ class ControladorGRBL:
         self.ser = None
         self.lock = threading.Lock()
         self._write_lock = threading.Lock()  # nao aguarda respostas seriais
+        self._rx_buffer = bytearray()
+        self._serial_epoch = 0
+        self._serial_sincronizada = False
+        self._aguarda_banner = False
+        self._comando_pendente = None
+        self._status_pendente = False
+        self._faltas_status = 0
+        self.erro_serial = "Conecte ao GRBL."
         self.estado = "IDLE"
         self.mpos = [0.0, 0.0, 0.0]
         self.wpos = [0.0, 0.0, 0.0]  # valores brutos; nunca usar sem validacao
@@ -59,6 +67,16 @@ class ControladorGRBL:
         self.ultimo_status_raw = ""
         self.pinos_pn = ""
         with self.lock:
+            with self._write_lock:
+                self._serial_epoch += 1
+                self._serial_sincronizada = False
+                self._aguarda_banner = True
+                self._comando_pendente = None
+                self._status_pendente = False
+                self._faltas_status = 0
+                self.erro_serial = "Aguardando banner de inicializacao GRBL."
+                self._rx_buffer.clear()
+                self.config_eeprom = {}
             if self.ser and getattr(self.ser, "is_open", False):
                 try:
                     self.ser.close()
@@ -110,13 +128,12 @@ class ControladorGRBL:
                     return False
 
             t0 = time.perf_counter()
-            if self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S):
-                registrar_log(f"GRBL respondeu em {time.perf_counter() - t0:.2f}s.", "ok")
+            if self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=True):
+                registrar_log(f"GRBL sincronizado em {time.perf_counter() - t0:.2f}s.", "ok")
             else:
-                registrar_log("Aviso: GRBL nao mandou banner nem respondeu '?'. Tentando acordar...", "aviso")
-                self.ser.write(b"\r\n\r\n")
-                time.sleep(0.5)
-            self.ser.reset_input_buffer()
+                self.erro_serial = "Sem banner GRBL: use Reiniciar GRBL, confira alimentacao/USB e refaca Home."
+                registrar_log(self.erro_serial, "aviso")
+                return False
 
         status_grbl = self.preparar_grbl()
         registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
@@ -128,34 +145,78 @@ class ControladorGRBL:
         return bool(pronto and status_grbl.startswith("<Idle"))
 
     def _ler_linha_nolock(self, limite, interromper_se_abortado=False):
-        pedaco = b""
-        while sistema_ativo.is_set():
+        """Preserva bytes parciais e separa todas as linhas LF/CRLF."""
+        while sistema_ativo.is_set() and time.perf_counter() < limite:
             if interromper_se_abortado and operacao_cancelada():
                 return ""
+            separador = self._rx_buffer.find(b"\n")
+            if separador >= 0:
+                dados = bytes(self._rx_buffer[:separador])
+                del self._rx_buffer[:separador+1]
+                linha = dados.decode("utf-8", errors="strict").strip()
+                if linha:
+                    return linha
+                continue
             dados = self.ser.readline()
             if dados:
-                pedaco += dados
-                if pedaco.endswith(b"\n"):
-                    return pedaco.decode(errors="ignore").strip()
-            elif time.perf_counter() >= limite:
-                break
+                self._rx_buffer.extend(dados)
+                if len(self._rx_buffer) > 16384:
+                    self._rx_buffer.clear()
+                    raise ValueError("Buffer serial excedeu 16 KiB sem processamento.")
         return ""
 
-    def _aguardar_grbl_pronto_nolock(self, timeout=TIMEOUT_BOOT_GRBL_S):
-        inicio = time.perf_counter()
-        limite = inicio + timeout
-        prox_sonda = inicio + 0.2
-        while sistema_ativo.is_set() and time.perf_counter() < limite:
-            linha = self._ler_linha_nolock(min(limite, prox_sonda))
-            if "Grbl" in linha or linha.startswith("<"):
-                if "Grbl" in linha:
-                    registrar_terminal("RX", linha, "ok")
-                if linha.startswith("<"):
-                    self._parse_status(linha)
-                return True
-            if time.perf_counter() >= prox_sonda:
-                self.ser.write(b"?")
-                prox_sonda = time.perf_counter() + 0.25
+    def _falha_protocolo_nolock(self, motivo, epoch=None):
+        """Confirmacao incerta bloqueia novos comandos ate reset/banner."""
+        with self._write_lock:
+            if epoch is not None and epoch != self._serial_epoch:
+                return
+            self._serial_sincronizada = False
+            self._aguarda_banner = False
+            self._comando_pendente = None
+            self._status_pendente = False
+            self.erro_serial = str(motivo)
+            self.invalidar_home_xy(self.erro_serial)
+            self.estado = "SERIAL DESSINCRONIZADA"
+        registrar_log(self.erro_serial + " Use Reiniciar GRBL e refaca Home.", "erro")
+
+    def _registrar_banner_nolock(self, linha, epoch):
+        with self._write_lock:
+            if epoch != self._serial_epoch or not (self._aguarda_banner or self._serial_sincronizada):
+                return False
+            self._serial_epoch += 1
+            self._serial_sincronizada = True
+            self._aguarda_banner = False
+            self._comando_pendente = None
+            self._status_pendente = False
+            self._faltas_status = 0
+            self.config_eeprom = {}
+            self.estado_parser = ""
+            self.erro_serial = ""
+            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.")
+            self.estado = "RESET"
+        registrar_terminal("RX", linha, "ok")
+        return True
+
+    def _aguardar_grbl_pronto_nolock(self, timeout=TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=False):
+        """Banner delimita nova sessao, sem comandos de teste."""
+        if self._serial_sincronizada:
+            return True
+        if not self._aguarda_banner or not self.ser:
+            return False
+        epoch = self._serial_epoch
+        limite = time.perf_counter() + timeout
+        try:
+            while sistema_ativo.is_set() and time.perf_counter() < limite:
+                if epoch != self._serial_epoch or (interromper_se_abortado and operacao_cancelada()):
+                    return False
+                linha = self._ler_linha_nolock(limite, interromper_se_abortado=interromper_se_abortado)
+                if not linha:
+                    break
+                if linha.startswith("Grbl "):
+                    return self._registrar_banner_nolock(linha, epoch)
+                registrar_terminal("RX", "Antes do banner (ignorado): " + linha, "aviso")
+        except Exception as exc:
+            self._falha_protocolo_nolock("Falha ao aguardar banner: " + str(exc), epoch)
         return False
 
     def ler_status_grbl(self, timeout=1.2):
@@ -165,37 +226,83 @@ class ControladorGRBL:
         with self.lock:
             return self._ler_status_nolock(timeout)
 
-    def _ler_status_nolock(self, timeout=0.5):
-        try:
-            self.ser.write(b"?")
-            limite = time.perf_counter() + timeout
-            while sistema_ativo.is_set() and time.perf_counter() < limite:
-                linha = self._ler_linha_nolock(limite)
-                if linha.startswith("Grbl "):
-                    self.invalidar_home_xy("GRBL reiniciou durante consulta de status")
-                    self.estado = "RESET"
-                    return "<Alarm:Reset>"
-                if linha.startswith("<"):
-                    if self._parse_status(linha):
-                        return linha
-                    continue
-                if linha.startswith("ALARM"):
-                    self.invalidar_home_xy(f"GRBL informou {linha}")
-                    self.estado = "ALARM"
-                    msg = explicar_alarme(linha)
-                    registrar_log(f"GRBL avisou: {msg}", "erro")
-                    registrar_terminal("RX", msg, "erro")
+    def _receber_status_nolock(self, limite, epoch, publicar):
+        """Report atrasado e drenado sem publicar coordenadas."""
+        while sistema_ativo.is_set() and time.perf_counter() < limite:
+            if epoch != self._serial_epoch:
+                return ""
+            linha = self._ler_linha_nolock(limite)
+            if not linha:
+                break
+            if linha.startswith("Grbl "):
+                self._registrar_banner_nolock(linha, epoch)
+                return "<Alarm:Reset>"
+            if epoch != self._serial_epoch:
+                return ""
+            if linha.startswith("ALARM:"):
+                self.invalidar_home_xy(f"GRBL informou {linha}")
+                self.estado = "ALARM"
+                registrar_terminal("RX", explicar_alarme(linha), "erro")
+                return linha
+            if linha == "ok" or linha.startswith("error:"):
+                self._falha_protocolo_nolock("Resposta de comando sem transacao pendente: " + linha, epoch)
+                return ""
+            if linha.startswith("<") and linha.endswith(">"):
+                with self._write_lock:
+                    if epoch != self._serial_epoch or not self._serial_sincronizada:
+                        return ""
+                    if publicar:
+                        if not self._parse_status(linha):
+                            continue
+                    elif linha.startswith(("<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(linha) for p in "XY"):
+                        self.invalidar_home_xy("Status atrasado indicou alarme, porta ou fim de curso.")
+                        self._status_pendente = False
+                        return "<Alarm:StatusAtrasado>"
+                    self._status_pendente = False
                     return linha
-        except Exception as e:
-            if "readiness to read" in str(e) or "Input/output error" in str(e) or "Errno 5" in str(e):
-                self.invalidar_home_xy(f"Falha de comunicacao USB: {e}")
-                self.estado = "DESCONECTADO"
-                try:
-                    self.ser.close()
-                except Exception:
-                    pass
-        self._invalidar_leitura_posicao()
         return ""
+
+    def _ler_status_nolock(self, timeout=0.5):
+        self._invalidar_leitura_posicao()
+        limite = time.perf_counter() + timeout
+        if not self._serial_sincronizada:
+            if not self._aguardar_grbl_pronto_nolock(max(0.0, limite-time.perf_counter())):
+                return ""
+        epoch = self._serial_epoch
+        try:
+            if self._status_pendente:
+                anterior = self._receber_status_nolock(limite, epoch, publicar=False)
+                if not anterior or anterior.startswith(("ALARM", "<Alarm")):
+                    return self._status_sem_resposta_nolock(epoch, anterior)
+            with self._write_lock:
+                if (epoch != self._serial_epoch or not self._serial_sincronizada
+                        or _paradas_em_curso or self._comando_pendente is not None):
+                    return ""
+                if time.perf_counter() >= limite:
+                    return ""
+                self._status_pendente = True
+                enviados = self.ser.write(b"?")
+                if enviados is not None and enviados != 1:
+                    raise OSError("Escrita parcial de consulta '?'")
+            linha = self._receber_status_nolock(limite, epoch, publicar=True)
+            if not linha:
+                return self._status_sem_resposta_nolock(epoch)
+            if linha.startswith(("ALARM", "<Alarm")):
+                return linha
+            if epoch == self._serial_epoch:
+                self._faltas_status = 0
+                return linha
+        except Exception as exc:
+            self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
+        return ""
+
+    def _status_sem_resposta_nolock(self, epoch, resposta=""):
+        if epoch == self._serial_epoch and self._serial_sincronizada:
+            self._faltas_status += 1
+            self._invalidar_leitura_posicao()
+            if self._faltas_status >= 3:
+                self._falha_protocolo_nolock("Tres consultas de status sem resposta atualizada.", epoch)
+        return resposta
 
     def atualizar_status(self):
         self.ler_status_grbl(timeout=0.25)

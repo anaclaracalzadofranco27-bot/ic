@@ -57,6 +57,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             posicao_valida = (_grbl_global.posicao_trabalho_confirmada()
                               and not fora_dos_limites(*_grbl_global.wpos[:2]))
             self._enviar_json({
+                "serial_sincronizada": _grbl_global._serial_sincronizada,
+                "erro_serial": _grbl_global.erro_serial,
                 "status_recente": _grbl_global.status_recente(),
                 "mpos_valido": _grbl_global.mpos_valido and _grbl_global.status_recente(),
                 "wpos_valido": _grbl_global.wpos_valido and _grbl_global.status_recente(),
@@ -503,9 +505,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "ler_settings_grbl":
-            _, _, cfg = _grbl_global.consultar_configuracoes_grbl()
+            ok, detalhe, cfg = _grbl_global.consultar_configuracoes_grbl()
             linhas = [f"{k}={v}" for k, v in cfg.items()]
-            self._enviar_json({"ok": True, "linhas": linhas})
+            self._enviar_json({"ok": ok, "linhas": linhas, "erro": None if ok else detalhe}, 200 if ok else 409)
             return
 
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)

@@ -121,6 +121,7 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_status_quatro_eixos_e_offset_antigo(self):
         grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
         self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0|WCO:-703.573,-728.323,0,0>'))
         self.assertAlmostEqual(grbl.wpos[0], -703.573)
         self.assertAlmostEqual(grbl.wpos[1], 728.323)
@@ -247,6 +248,129 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
             self.assertTrue(m.abortar_job_evento.is_set())
             self.assertEqual(m._paradas_em_curso, 0)
+
+    def test_buffer_preserva_fragmentos_e_varias_linhas(self):
+        import time
+        from collections import deque
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        fila = deque([b'<Idle|MPos:124.600,'])
+        grbl.ser = Mock()
+        def ler():
+            if fila:
+                return fila.popleft()
+            time.sleep(0.001)
+            return b''
+        grbl.ser.readline.side_effect = ler
+        with grbl.lock:
+            self.assertEqual(grbl._ler_linha_nolock(time.perf_counter()+0.015), '')
+            self.assertEqual(bytes(grbl._rx_buffer), b'<Idle|MPos:124.600,')
+            fila.append(b'47.700,0,0>\r\nok\r\n')
+            self.assertEqual(grbl._ler_linha_nolock(time.perf_counter()+0.1), '<Idle|MPos:124.600,47.700,0,0>')
+            self.assertEqual(grbl._ler_linha_nolock(time.perf_counter()+0.1), 'ok')
+            self.assertEqual(bytes(grbl._rx_buffer), b'')
+
+    def test_timeout_ack_nao_aceita_ok_antigo_e_exige_banner(self):
+        import time, threading
+        from collections import deque
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        fila, escritos = deque(), []
+        grbl.ser = Mock()
+        def ler():
+            if fila:
+                return fila.popleft()
+            time.sleep(0.001)
+            return b''
+        def escrever(dados):
+            escritos.append(dados)
+            if dados == b'\x18':
+                fila.append(b"Grbl 1.1h ['$' for help]\r\n")
+            elif dados == b'G21\n':
+                fila.append(b'ok\r\n')
+            return len(dados)
+        grbl.ser.readline.side_effect = ler
+        grbl.ser.write.side_effect = escrever
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_job_em_execucao',False), patch.object(m,'_operacao_manual',False), patch.object(m,'_tipo_operacao',None):
+            self.assertFalse(grbl.enviar_comando('G1 X1 Y1',timeout=0.015)[0])
+            self.assertFalse(grbl._serial_sincronizada)
+            fila.append(b'ok\r\n')
+            self.assertFalse(grbl.enviar_comando('G1 X2 Y2',timeout=0.015)[0])
+            self.assertEqual(escritos,[b'G1 X1 Y1\n'])
+            self.assertTrue(grbl.parar_grbl())
+            self.assertTrue(m.reservar_operacao('home'))
+            try:
+                self.assertTrue(grbl.enviar_comando('G21',timeout=0.1)[0])
+                self.assertEqual(escritos,[b'G1 X1 Y1\n',b'!',b'\x18',b'G21\n'])
+                self.assertTrue(grbl._serial_sincronizada)
+                self.assertFalse(grbl.home_xy_referenciado)
+            finally:
+                m.liberar_operacao()
+
+    def test_status_atrasado_nao_confirma_nova_posicao(self):
+        import time
+        from collections import deque
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        fila, escritos = deque(), []
+        grbl.ser = Mock()
+        def ler():
+            if fila:
+                return fila.popleft()
+            time.sleep(0.001)
+            return b''
+        def escrever(dados):
+            escritos.append(dados)
+            if len(escritos) == 2:
+                fila.append(b'<Idle|MPos:5,15,0,0|WCO:5,15,0,0>\r\n')
+            return len(dados)
+        grbl.ser.readline.side_effect = ler
+        grbl.ser.write.side_effect = escrever
+        with patch.object(m,'_paradas_em_curso',0):
+            self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
+            self.assertTrue(grbl._status_pendente)
+            fila.append(b'<Idle|MPos:700,728,0,0|WCO:0,0,0,0>\r\n')
+            self.assertIn('MPos:5,15',grbl.ler_status_grbl(timeout=0.1))
+            self.assertEqual(escritos,[b'?',b'?'])
+            self.assertEqual(grbl.mpos[:2],[5,15])
+            self.assertEqual(grbl.wpos[:2],[0,0])
+            self.assertFalse(grbl._status_pendente)
+
+    def test_status_sem_resposta_bloqueia_reenvios_e_home(self):
+        import time
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        grbl.home_xy_referenciado = True
+        grbl.ser = Mock()
+        grbl.ser.write.side_effect = lambda b: len(b)
+        def ler():
+            time.sleep(0.001)
+            return b''
+        grbl.ser.readline.side_effect = ler
+        with patch.object(m,'_paradas_em_curso',0):
+            for _ in range(3):
+                self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
+            self.assertEqual(grbl.ser.write.call_count,1)
+            self.assertFalse(grbl._serial_sincronizada)
+            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.status_recente())
+
+    def test_configuracao_consulta_nao_reutiliza_cache(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        grbl.config_eeprom = {'$21':'1','$22':'1','$130':'1500'}
+        grbl.ser = Mock()
+        grbl.ser.write.side_effect = lambda b: len(b)
+        grbl.ser.readline.side_effect = [b'$21=0\r\n$22=0\r\nok\r\n']
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_abortar',False), patch.object(m,'_job_pausado',False):
+            ok,_,cfg = grbl.consultar_configuracoes_grbl()
+            self.assertTrue(ok)
+            self.assertEqual(cfg,{'$21':'0','$22':'0'})
 
 if __name__ == '__main__':
     unittest.main()
