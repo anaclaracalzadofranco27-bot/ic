@@ -722,9 +722,13 @@ class ControladorGRBL:
     def atualizar_status(self):
         # Polling da interface e oportunista: nao disputa a porta nem
         # transforma um report perdido em tres falhas da sessao.
-        if not self.ser or not self.lock.acquire(blocking=False):
+        if (_job_em_execucao or _tipo_operacao not in (None,"manual")
+                or _paradas_em_curso or not self.ser
+                or not self.lock.acquire(blocking=False)):
             return
         try:
+            if _job_em_execucao or _tipo_operacao not in (None,"manual") or _paradas_em_curso:
+                return
             if self._serial_sincronizada and self._status_pendente:
                 # Recuperacao fica a cargo da proxima consulta explicita ou
                 # do preflight; enquanto isso a posicao continua invalida.
