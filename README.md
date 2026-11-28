@@ -80,7 +80,7 @@ O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada prese
 
 ## Abas laterais
 
-A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cabecote Z e Configuracoes. Posicao, estado Z, Home XY e comandos de plotagem permanecem acessiveis em todas as abas. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
+A navegacao lateral tem duas abas: Operacao, que reune teste XY, posicionamento XY, area de plotagem, cabecote Z e configuracoes em uma lista de secoes com rolagem, e Simulacao, que aparece somente com a porta virtual. Posicao, Home XY e comandos de plotagem ficam no painel fixo compartilhado, inclusive durante diagnosticos virtuais. O bloco de simulacao e separado do painel de operacao. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
 
 ## Referencia de posicao
 
@@ -128,13 +128,13 @@ Os testes manuais Z1 a Z8 e a sequencia de reles, assim como a plotagem automati
 
 ### Teste direto de Z sem preparar o modo de plotagem
 
-O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Nao existem botoes de permissao na aba Z. A plotagem completa prepara Z automaticamente quando o programa contem pulsos; o teste de trajetoria XY continua separado. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.
+O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Nao existem botoes de permissao na secao Cabecote Z. A plotagem completa prepara Z automaticamente quando o programa contem pulsos; o teste de trajetoria XY continua separado. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.
 
 A interface nao possui comando para redefinir a origem da grade pela posicao atual. A grade tem origem unica no Home. Os GPIOs sao preparados pelo comando direto de teste ou pelo inicio de uma plotagem com Z e liberados ao final da operacao. A referencia da grade e estabelecida automaticamente ao concluir o Home XY, sem depender da visao do usuario.
 
 ### Diagnostico eletrico isolado dos GPIOs
 
-Os botoes individuais GPIO 1 a 8 da aba Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. Os comandos de teste fisico `testar_z`, TESTE_Z e SEQ_Z continuam sujeitos a geometria; nenhuma flag dispensa geometria em um job de plotagem.
+Os botoes individuais GPIO 1 a 8 da secao Cabecote Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. Os comandos de teste fisico `testar_z`, TESTE_Z e SEQ_Z continuam sujeitos a geometria; nenhuma flag dispensa geometria em um job de plotagem.
 
 Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo definida depois dos recuos e da liberacao das chaves. Na calibracao da bancada, ajuste os recuos para centralizar o primeiro pino.
 

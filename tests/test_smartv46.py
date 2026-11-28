@@ -240,13 +240,13 @@ class SmartV46Tests(unittest.TestCase):
     def test_cabecote_z_compacto_e_feed_20000(self):
         from unittest.mock import Mock
         html = m.HTML_CONCEITUAL
-        z = html.split('<div id="aba-z"',1)[1].split('<div id="aba-simulacao"',1)[0]
+        z = html.split('id="sec-z"',1)[1].split('</section>',1)[0]
         for nivel in range(1,9):
             self.assertIn(f'onclick="testarNivelZ({nivel})">Z{nivel}</button>', z)
             self.assertIn(f'id="p-nv-{nivel}"', z)
         for antigo in ('inp-feed','inp-pulsos-fixo','Todos=N','preencherPulsos','Acionamento protegido',"Teste 't'"):
             self.assertNotIn(antigo,z)
-        config = html.split('<div id="aba-config"',1)[1]
+        config = html.split('id="sec-config"',1)[1].split('</section>',1)[0]
         self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',config)
         self.assertIn('salvarFeedXY()',config)
         self.assertIn('Testar sequência Z1–Z8',z)
@@ -274,9 +274,18 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
-        for aba in ('operacao', 'posicionamento', 'area', 'z', 'config'):
+        for aba in ('operacao', 'simulacao'):
             self.assertIn(f'id="tab-{aba}"', html)
             self.assertIn(f'id="aba-{aba}"', html)
+        self.assertEqual(html.count('role="tab" aria-selected='), 2)
+        self.assertEqual(html.count('role="tabpanel"'), 2)
+        principal = html.split('<div id="aba-operacao"',1)[1].split('<div id="aba-simulacao"',1)[0]
+        for secao in ('posicionamento', 'area', 'z', 'config'):
+            self.assertNotIn(f'id="tab-{secao}"', html)
+            self.assertNotIn(f'id="aba-{secao}"', html)
+            self.assertEqual(principal.count(f'id="sec-{secao}"'), 1)
+        self.assertNotIn('id="diag-op"', principal)
+        self.assertIn('id="diag-op"', html.split('<div id="aba-simulacao"',1)[1])
         self.assertIn('class="controles-fixos"', html)
         for funcao in ('iniciarJob()', 'homeAutomatico()', 'alternarVista()', "acaoUGS('ir_zero_trabalho')", "abrirModal('modal-terminal')"):
             self.assertEqual(html.count(f'onclick="{funcao}"'), 1)
