@@ -156,6 +156,32 @@ class ComandoXYRevalidar(ComandoXYNaoEnviado):
     """A leitura precisa ser refeita antes de qualquer escrita de G1."""
 
 
+class ComandoXYFalhaProtocolo(str):
+    """Transacao incerta ou estado inseguro; exige parada, nunca reenvio."""
+
+
+class ComandoXYRecusado(str):
+    """Resposta error explicita do GRBL; politica conservadora de parada."""
+
+
+@dataclass(frozen=True)
+class EstadoPausaXY:
+    geracao: int = -1
+    ciclo: int = 0
+    inicio: object = None
+    retomada: object = None
+    acumulado: float = 0.0
+
+    def tempo_pausado(self, agora):
+        return self.acumulado + (max(0.0, agora-self.inicio) if self.inicio is not None else 0.0)
+
+    def iniciar(self, agora):
+        return replace(self, ciclo=self.ciclo+1, inicio=agora, retomada=None)
+
+    def retomar(self, agora):
+        return replace(self, acumulado=self.tempo_pausado(agora), inicio=None, retomada=agora)
+
+
 class HomeStatusRecuperado(RuntimeError):
     """Jog cancelado e repouso confirmado pelo diagnostico; Home nao concluido."""
 
@@ -1260,8 +1286,9 @@ class PortaSimulada:
             fs = int(self.feed_atual * self.override_pct / 100.0) if self.estado in ("Run", "Jog") else 0
             pn_simulado = self.pinos_virtuais()
             campo_pn = f"|Pn:{pn_simulado}" if pn_simulado else ""
+            estado_report = "Hold:0" if self.estado == "Hold" else self.estado
             status = (
-                f"<{self.estado}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
+                f"<{estado_report}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
                 f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
                 f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
             )
@@ -1570,8 +1597,7 @@ class ControladorGRBL:
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
         self._assinatura_home_xy = None
-        self._xy_pausa_ts = None
-        self._xy_retomada_ts = None
+        self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -1710,6 +1736,7 @@ class ControladorGRBL:
         Cada chamador conserva seu tratamento de banner, buffers e Home.
         """
         self._serial_epoch += 1
+        self._pausa_xy = EstadoPausaXY()
         self._serial_sincronizada = sincronizada
         self._aguarda_banner = aguarda_banner
         self._exige_banner_reset = exige_banner
@@ -2451,7 +2478,12 @@ class ControladorGRBL:
                         return False, "Operacao interrompida; retomada bloqueada."
                     if not pausar and not _job_pausado:
                         return False, "Operacao nao esta pausada."
+                    if pausar and _job_pausado:
+                        return True, "Pausa ja solicitada."
+                    if self._pausa_xy.geracao != geracao:
+                        self._pausa_xy = EstadoPausaXY(geracao=geracao)
                     if pausar:
+                        self._pausa_xy = self._pausa_xy.iniciar(time.monotonic())
                         _job_pausado = True
                 if not self.ser:
                     raise RuntimeError("GRBL desconectado")
@@ -2462,11 +2494,8 @@ class ControladorGRBL:
                 with _job_lock:
                     if operacao_interrompida():
                         return False, "Operacao interrompida durante a solicitacao."
-                    if pausar:
-                        self._xy_pausa_ts = time.monotonic()
-                        self._xy_retomada_ts = None
-                    else:
-                        self._xy_retomada_ts = time.monotonic()
+                    if not pausar:
+                        self._pausa_xy = self._pausa_xy.retomar(time.monotonic())
                         _job_pausado = False
             msg = "Feed Hold (!) enviado." if pausar else "Cycle Start (~) enviado."
             registrar_terminal("RT", msg, "info")
@@ -2518,17 +2547,20 @@ class ControladorGRBL:
             finalizar_solicitacao_parada()
 
     def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None):
+        def falha(msg, tipo=ComandoXYFalhaProtocolo):
+            return False, tipo(msg) if leitura_xy is not None else msg
+
         if not self.ser:
-            return False, "Desconectado"
+            return falha("Desconectado")
         cmd_limpo = comando.strip()
         if not cmd_limpo:
             return True, ""
         cmd_upper = cmd_limpo.upper()
         if cmd_upper == "$H":
-            return False, "Homing $H exige eixo Z nesse firmware. Use Home XY por chaves no SmartV46."
+            return falha("Homing $H exige eixo Z nesse firmware. Use Home XY por chaves no SmartV46.", ComandoXYNaoEnviado)
         # Todas as entradas GRBL (inclusive terminal e jog) obedecem a separacao do Z GPIO.
         if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_upper):
-            return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
+            return falha("GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8.", ComandoXYNaoEnviado)
 
         consulta_somente_leitura = cmd_upper in CONSULTAS_GRBL_LEITURA
         consulta_eeprom = cmd_upper == "$$"
@@ -2536,32 +2568,32 @@ class ControladorGRBL:
         if ajuste_xy:
             valor = ajuste_xy[2]
             if not re.fullmatch(r"\d+(?:\.\d+)?", valor) or not 0 < float(valor) < math.inf:
-                return False, "Parametro de calibracao XY deve ser positivo e finito."
+                return falha("Parametro de calibracao XY deve ser positivo e finito.", ComandoXYNaoEnviado)
         timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
 
         linhas_resposta = []
         with self.lock:
             if z_em_execucao.is_set() and not consulta_somente_leitura:
                 msg = "Comando GRBL bloqueado enquanto Z esta em acionamento."
-                return False, ComandoXYNaoEnviado(msg) if leitura_xy is not None else msg
+                return falha(msg, ComandoXYNaoEnviado)
             if operacao_cancelada():
-                return False, "Comando cancelado antes do envio."
+                return falha("Comando cancelado antes do envio.", ComandoXYNaoEnviado)
             if not self._serial_sincronizada:
                 if not self._garantir_sessao_nolock(2.5):
-                    return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
+                    return falha(self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home.")
             if ajuste_xy:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
-                    return False, "Calibracao indisponivel durante movimento, Home ou job."
+                    return falha("Calibracao indisponivel durante movimento, Home ou job.", ComandoXYNaoEnviado)
                 status = self._status_parado_nolock()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
                         or not self._serial_sincronizada or self._status_pendente
                         or self._comando_pendente is not None or operacao_cancelada()):
-                    return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
+                    return falha("Aguarde GRBL em Idle para alterar a calibracao XY.")
             if self._status_pendente:
                 consulta_parado = consulta_somente_leitura or cmd_upper == "$X"
                 status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(0.7)
                 if not status or not self._serial_sincronizada or self._status_pendente:
-                    return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
+                    return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch
             enviado = False
             cfg_nova = {}
@@ -2571,16 +2603,16 @@ class ControladorGRBL:
                 while True:
                     with self._write_lock:
                         if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
-                            return False, "Comando cancelado ou sessao serial alterada."
+                            return falha("Comando cancelado ou sessao serial alterada.")
                         if self._comando_pendente is not None:
-                            return False, "Ja existe comando serial pendente."
+                            return falha("Ja existe comando serial pendente.")
                         if leitura_xy is not None and _job_pausado:
-                            return False, ComandoXYRevalidar("Pausa antes do envio; releia a posicao apos retomar.")
+                            return falha("Pausa antes do envio; releia a posicao apos retomar.", ComandoXYRevalidar)
                         if not _job_pausado:
                             # Revalida o snapshot sob o lock de escrita; nenhum G1 foi enviado.
                             if leitura_xy is not None and (not self.posicao_trabalho_confirmada(leitura_xy)
                                     or leitura_xy.estado != "IDLE" or any(p in leitura_xy.pinos_pn for p in "XY")):
-                                return False, ComandoXYRevalidar("Posicao inicial mudou antes do envio; releia a posicao.")
+                                return falha("Posicao inicial mudou antes do envio; releia a posicao.", ComandoXYRevalidar)
                             dados = (cmd_limpo + "\n").encode()
                             self._comando_pendente = cmd_limpo
                             enviado = True
@@ -2597,22 +2629,22 @@ class ControladorGRBL:
                 while not operacao_cancelada() and epoch == self._serial_epoch:
                     linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
                     if operacao_cancelada() or epoch != self._serial_epoch:
-                        return False, "Comando interrompido; confirmacao descartada."
+                        return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
                         break
                     if linha.startswith("Grbl "):
                         self._registrar_banner_nolock(linha, epoch)
-                        return False, "GRBL reiniciou durante comando; refaca Home."
+                        return falha("GRBL reiniciou durante comando; refaca Home.")
                     if linha.startswith("<"):
                         if leitura_xy is not None and any(p in pinos_ativos(linha) for p in "XY"):
                             self._falha_protocolo_nolock("Fim de curso XY durante ACK de movimento: " + linha, epoch)
-                            return False, linha
+                            return falha(linha)
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
                             if consulta_somente_leitura and linha.startswith("<Alarm"):
                                 self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")
                             else:
                                 self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
-                                return False, linha
+                                return falha(linha)
                         registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
                     ack_ok = linha == "ok"
@@ -2620,7 +2652,7 @@ class ControladorGRBL:
                         with self._write_lock:
                             if (epoch != self._serial_epoch or operacao_cancelada()
                                     or not self._serial_sincronizada or self._comando_pendente != cmd_limpo):
-                                return False, "Confirmacao de sessao anterior descartada."
+                                return falha("Confirmacao de sessao anterior descartada.")
                             self._comando_pendente = None
                             enviado = False
                             if ack_ok:
@@ -2640,21 +2672,21 @@ class ControladorGRBL:
                         msg = explicar_erro_grbl(linha)
                         registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
                         registrar_terminal("RX", msg, "erro")
-                        return False, msg
+                        return falha(msg, ComandoXYRecusado)
                     if linha.startswith("ALARM:"):
                         msg = explicar_alarme(linha)
                         self._falha_protocolo_nolock(msg, epoch)
-                        return False, msg
+                        return falha(msg)
                     linhas_resposta.append(linha)
                     registrar_terminal("RX", linha, "info")
                     if consulta_eeprom:
                         m_cfg = re.match(r"^\$(\d+)=([+-]?\d+(?:\.\d+)?)\s*(?:\(.*\))?$", linha)
                         if m_cfg:
                             cfg_nova["$" + m_cfg.group(1)] = m_cfg.group(2)
-                return False, f"Sem confirmacao de '{cmd_limpo}'; nao reenviar automaticamente."
+                return falha(f"Sem confirmacao de '{cmd_limpo}'; nao reenviar automaticamente.")
             except Exception as exc:
                 registrar_terminal("RX", f"Erro serial: {exc}", "erro")
-                return False, str(exc)
+                return falha(str(exc))
             finally:
                 if enviado and epoch == self._serial_epoch and self._serial_sincronizada:
                     self._falha_protocolo_nolock(
@@ -2701,8 +2733,90 @@ class ControladorGRBL:
                               2.0 * math.sqrt(desloc / acel))
         return max(TIMEOUT_IDLE_GRBL, tempo_s * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
 
+    def _sessao_xy_valida(self, epoch):
+        return self._serial_sincronizada and epoch == self._serial_epoch
+
+    @staticmethod
+    def _posicao_xy_no_envelope(leitura):
+        wx, wy = leitura.wpos[:2]
+        tol = TOL_ENVELOPE_ATUAL_XY_MM
+        return XY_X_MIN-tol <= wx <= XY_X_MAX+tol and XY_Y_MIN-tol <= wy <= XY_Y_MAX+tol
+
+    def _falha_movimento_xy(self, estado, detalhe):
+        if not operacao_cancelada() and not self.parar_grbl():
+            detalhe += " Falha ao enviar parada; acione a parada eletrica."
+        return False, estado, detalhe
+
+    def _capturar_pausa_xy(self):
+        with _job_lock:
+            pausa = self._pausa_xy
+            if pausa.geracao != _geracao_operacao:
+                pausa = EstadoPausaXY(geracao=_geracao_operacao)
+            return _job_pausado, pausa
+
+    @staticmethod
+    def _repouso_xy_confirmado(leitura, status):
+        # Hold:1 = desacelerando; Hold sem subestado nao confirma repouso.
+        return leitura.estado == "IDLE" or (leitura.estado == "HOLD" and status[1:].split("|", 1)[0].rstrip(">") == "Hold:0")
+
+    @staticmethod
+    def _retomada_xy_recente(pausa, inicio):
+        ts = pausa.retomada
+        return ts is not None and ts >= inicio and time.monotonic()-ts <= TIMEOUT_TRANSICAO_HOLD_XY_S
+
+    def _preparar_movimento_xy(self, x_mm, y_mm, vel, timeout, relativo, epoch, inicio):
+        """Retorna plano com snapshot ou falha, sem enviar G1."""
+        while True:
+            if operacao_cancelada():
+                return None, (False, "interrompido", "Movimento cancelado.")
+            if not self._sessao_xy_valida(epoch):
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+            status = ler_status_com_retentativa(self)
+            leitura = self.capturar_posicao()
+            pausado, pausa = self._capturar_pausa_xy()
+            if operacao_cancelada():
+                return None, (False, "interrompido", "Movimento cancelado.")
+            if not self._sessao_xy_valida(epoch) or leitura.sessao != epoch:
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+            if (not status or leitura.ultimo_status_raw != status
+                    or not self.posicao_trabalho_confirmada(leitura)):
+                erro = "Sem coordenadas de trabalho confirmadas."
+                return None, (self._falha_movimento_xy("GRBL nao pronto", erro) if pausado else (False, "GRBL nao pronto", erro))
+            if any(p in pinos_ativos(status) for p in "XY") or not self._posicao_xy_no_envelope(leitura):
+                erro = "Fim de curso ativo ou posicao atual fora dos limites."
+                return None, (self._falha_movimento_xy("GRBL nao pronto", erro) if pausado else (False, "GRBL nao pronto", erro))
+            if pausado:
+                if leitura.estado not in ("IDLE", "HOLD"):
+                    return None, self._falha_movimento_xy("movimento inesperado", status)
+                if not self._repouso_xy_confirmado(leitura, status) and (pausa.inicio is None or time.monotonic()-pausa.inicio > TIMEOUT_TRANSICAO_HOLD_XY_S):
+                    return None, self._falha_movimento_xy("pausa nao confirmada", status)
+                continue
+            if leitura.estado == "HOLD" and self._retomada_xy_recente(pausa, inicio):
+                continue
+            pronto, motivo = avaliar_status_para_mover(status)
+            if not pronto:
+                return None, (False, "GRBL nao pronto", motivo)
+            break
+
+        wx, wy = leitura.wpos[:2]
+        alvo_x, alvo_y = (wx+x_mm, wy+y_mm) if relativo else (x_mm, y_mm)
+        if fora_dos_limites(alvo_x, alvo_y):
+            return None, (False, "alvo/feed invalido", f"Alvo X{alvo_x:.3f} Y{alvo_y:.3f} fora do envelope.")
+        gx, gy = xy_logico_grbl(alvo_x, alvo_y)
+        gx, gy = float(f"{gx:.3f}"), float(f"{gy:.3f}")
+        alvo_x, alvo_y = xy_logico_grbl(gx, gy)
+        if fora_dos_limites(alvo_x, alvo_y):
+            return None, (False, "alvo/feed invalido", "Alvo fora do envelope apos arredondamento.")
+        if relativo:
+            bloquear_z_fisico("Jog manual XY")
+        prazo = timeout if timeout is not None else self.estimar_timeout_xy(alvo_x-wx, alvo_y-wy, vel)
+        if not math.isfinite(prazo) or prazo <= 0:
+            return None, (False, "timeout invalido", "Prazo de deslocamento calculado nao e finito/positivo.")
+        comando = f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
+        return (leitura, comando, alvo_x, alvo_y, prazo), None
+
     def mover_xy_e_aguardar(self, x_mm, y_mm, timeout=None, feed=None, *, relativo=False):
-        """Executor unico: um G1, leitura inicial atual e monitoramento ate a chegada."""
+        """Orquestra preparacao, uma transmissao G1 e monitoramento."""
         if not self.capturar_posicao().home_xy_referenciado:
             return False, "sem referencia XY", "Execute Home pelas chaves."
         sentido_ok, motivo = self.validar_sentido_home_plotagem()
@@ -2729,137 +2843,73 @@ class ControladorGRBL:
             return False, "alvo/feed invalido", "Feed invalido apos arredondamento para o GRBL."
 
         epoch = self._serial_epoch
-        inicio_operacao = time.monotonic()
-        tol = TOL_ENVELOPE_ATUAL_XY_MM
-
-        def sessao_valida():
-            return self._serial_sincronizada and epoch == self._serial_epoch
-
-        def dentro_envelope(leitura):
-            wx, wy = leitura.wpos[:2]
-            return XY_X_MIN-tol <= wx <= XY_X_MAX+tol and XY_Y_MIN-tol <= wy <= XY_Y_MAX+tol
-
-        def falha_movimento(estado, detalhe):
-            if not operacao_cancelada():
-                if not self.parar_grbl():
-                    detalhe += " Falha ao enviar parada; acione a parada eletrica."
-            return False, estado, detalhe
-
-        def instante_pausa():
-            ts = self._xy_pausa_ts
-            return ts if ts is not None and ts >= inicio_operacao else time.monotonic()
-
-        def retomada_recente():
-            ts = self._xy_retomada_ts
-            return ts is not None and ts >= inicio_operacao and time.monotonic()-ts <= TIMEOUT_TRANSICAO_HOLD_XY_S
-
-        # Antes do G1, uma pausa ou snapshot expirado exige nova leitura, nao reset.
-        # Nao repetir nenhuma escrita cujo resultado seja incerto.
+        inicio = time.monotonic()
         for tentativa in range(MAX_REVALIDACOES_XY + 1):
-            while True:
-                if operacao_cancelada():
-                    return False, "interrompido", "Movimento cancelado."
-                if not sessao_valida():
-                    return False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home."
-                status = ler_status_com_retentativa(self)
-                leitura = self.capturar_posicao()
-                if operacao_cancelada():
-                    return False, "interrompido", "Movimento cancelado."
-                if not sessao_valida() or leitura.sessao != epoch:
-                    return False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home."
-                if (not status or leitura.ultimo_status_raw != status
-                        or not self.posicao_trabalho_confirmada(leitura)):
-                    return False, "GRBL nao pronto", "Sem coordenadas de trabalho confirmadas."
-                if any(p in pinos_ativos(status) for p in "XY") or not dentro_envelope(leitura):
-                    return False, "GRBL nao pronto", "Fim de curso ativo ou posicao atual fora dos limites."
-                if _job_pausado:
-                    if leitura.estado not in ("IDLE", "HOLD"):
-                        return falha_movimento("movimento inesperado", status)
-                    continue
-                if leitura.estado == "HOLD" and retomada_recente():
-                    continue
-                pronto, motivo = avaliar_status_para_mover(status)
-                if not pronto:
-                    return False, "GRBL nao pronto", motivo
-                break
-
-            wx, wy = leitura.wpos[:2]
-            alvo_x, alvo_y = (wx+x_mm, wy+y_mm) if relativo else (x_mm, y_mm)
-            if fora_dos_limites(alvo_x, alvo_y):
-                return False, "alvo/feed invalido", f"Alvo X{alvo_x:.3f} Y{alvo_y:.3f} fora do envelope."
-            gx, gy = xy_logico_grbl(alvo_x, alvo_y)
-            gx, gy = float(f"{gx:.3f}"), float(f"{gy:.3f}")
-            alvo_x, alvo_y = xy_logico_grbl(gx, gy)
-            if fora_dos_limites(alvo_x, alvo_y):
-                return False, "alvo/feed invalido", "Alvo fora do envelope apos arredondamento."
-            if relativo:
-                bloquear_z_fisico("Jog manual XY")
-            prazo_mov = timeout if timeout is not None else self.estimar_timeout_xy(alvo_x-wx, alvo_y-wy, vel)
-            if not math.isfinite(prazo_mov) or prazo_mov <= 0:
-                return False, "timeout invalido", "Prazo de deslocamento calculado nao e finito/positivo."
-            comando = f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
+            plano, erro = self._preparar_movimento_xy(x_mm, y_mm, vel, timeout, relativo, epoch, inicio)
+            if erro is not None:
+                return erro
+            leitura, comando, alvo_x, alvo_y, prazo = plano
             ok, resp = self.enviar_comando(comando, timeout=TIMEOUT_OK_GRBL, logar=False,
                                            leitura_xy=leitura)
             if ok:
-                break
+                return self._monitorar_movimento_xy(comando, alvo_x, alvo_y, prazo, epoch, inicio)
             if isinstance(resp, ComandoXYRevalidar) and tentativa < MAX_REVALIDACOES_XY:
                 continue
             if isinstance(resp, ComandoXYNaoEnviado):
                 return False, "movimento nao enviado", str(resp)
-            return falha_movimento("movimento nao aceito", resp)
+            # Recusa explicita e falha incerta preservam a politica de parada.
+            return self._falha_movimento_xy("movimento nao aceito", resp)
 
-        limite = time.monotonic() + prazo_mov
+    def _monitorar_movimento_xy(self, comando, alvo_x, alvo_y, prazo, epoch, inicio):
+        inicio_monitor = time.monotonic()
+        _, pausa = self._capturar_pausa_xy()
+        base_pausa = pausa.tempo_pausado(inicio_monitor)
         divergencias_idle = 0
-        inicio_pausa = None
-        pausa_confirmada = False
+        ciclo_confirmado = None
         while not operacao_cancelada():
-            if not sessao_valida():
-                return falha_movimento("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+            if not self._sessao_xy_valida(epoch):
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
             agora = time.monotonic()
-            if _job_pausado:
-                if inicio_pausa is None:
-                    inicio_pausa = instante_pausa()
-                    pausa_confirmada = False
-            else:
-                if inicio_pausa is not None:
-                    fim_pausa = self._xy_retomada_ts
-                    if fim_pausa is None or fim_pausa < inicio_pausa:
-                        fim_pausa = agora
-                    limite += fim_pausa - inicio_pausa
-                    inicio_pausa = None
-                if agora > limite:
-                    return falha_movimento("timeout", f"GRBL nao concluiu {comando}")
+            pausado, pausa = self._capturar_pausa_xy()
+            tempo_ativo = agora-inicio_monitor-max(0.0, pausa.tempo_pausado(agora)-base_pausa)
+            if not pausado and tempo_ativo > prazo:
+                return self._falha_movimento_xy("timeout", f"GRBL nao concluiu {comando}")
             st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
             if operacao_cancelada():
                 break
-            if not sessao_valida():
-                return falha_movimento("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+            if not self._sessao_xy_valida(epoch):
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
             if not st:
-                return falha_movimento("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada, refaca Home.")
+                return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada, refaca Home.")
             leitura = self.capturar_posicao()
             if any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD"):
-                return falha_movimento("movimento interrompido", st)
+                return self._falha_movimento_xy("movimento interrompido", st)
             if (leitura.ultimo_status_raw != st or leitura.sessao != epoch
                     or not self.posicao_trabalho_confirmada(leitura)):
-                return falha_movimento("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; refaca Home.")
-            if not dentro_envelope(leitura):
-                return falha_movimento("fora do envelope", f"Posicao reportada fora do envelope: {leitura.wpos[:2]}.")
-            if _job_pausado:
-                if inicio_pausa is None:
-                    inicio_pausa = instante_pausa()
-                    pausa_confirmada = False
-                parada_confirmada = leitura.estado == "IDLE" or (leitura.estado == "HOLD" and not st.startswith("<Hold:1"))
-                if parada_confirmada:
-                    if not pausa_confirmada:
+                return self._falha_movimento_xy("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; refaca Home.")
+            if not self._posicao_xy_no_envelope(leitura):
+                return self._falha_movimento_xy("fora do envelope", f"Posicao reportada fora do envelope: {leitura.wpos[:2]}.")
+            pausado, pausa_atual = self._capturar_pausa_xy()
+            if pausado:
+                # Uma nova pausa apos a consulta exige report posterior a ela.
+                if pausa_atual != pausa:
+                    continue
+                if self._repouso_xy_confirmado(leitura, st):
+                    if ciclo_confirmado != pausa_atual.ciclo:
                         registrar_log("Pausa XY confirmada por status GRBL.", "info")
-                    pausa_confirmada = True
-                elif pausa_confirmada or time.monotonic() - inicio_pausa > TIMEOUT_TRANSICAO_HOLD_XY_S:
-                    return falha_movimento("pausa nao confirmada", "GRBL nao permaneceu em repouso apos Feed Hold.")
+                    ciclo_confirmado = pausa_atual.ciclo
+                elif (ciclo_confirmado == pausa_atual.ciclo or pausa_atual.inicio is None
+                      or time.monotonic()-pausa_atual.inicio > TIMEOUT_TRANSICAO_HOLD_XY_S):
+                    return self._falha_movimento_xy("pausa nao confirmada", "GRBL nao permaneceu em repouso apos Feed Hold.")
                 divergencias_idle = 0
                 continue
             if leitura.estado == "HOLD":
-                if not retomada_recente():
-                    return falha_movimento("hold inesperado", "GRBL em Hold sem retomada recente; verifique a controladora.")
+                if not self._retomada_xy_recente(pausa_atual, inicio):
+                    return self._falha_movimento_xy("hold inesperado", "GRBL em Hold sem retomada recente; verifique a controladora.")
+                divergencias_idle = 0
+                continue
+            if pausa_atual != pausa:
+                # Nao concluir chegada com report que precede transicao de pausa.
                 divergencias_idle = 0
                 continue
             if leitura.estado == "IDLE":
@@ -2868,20 +2918,19 @@ class ControladorGRBL:
                     with _job_lock:
                         if operacao_cancelada():
                             break
-                        if _job_pausado:
+                        if _job_pausado or self._pausa_xy != pausa_atual and self._pausa_xy.geracao == _geracao_operacao:
                             continue
-                        if sessao_valida() and self.posicao_trabalho_confirmada(leitura):
+                        if self._sessao_xy_valida(epoch) and self.posicao_trabalho_confirmada(leitura):
                             return True, "ok", ""
-                    return falha_movimento("posicao invalida", "Posicao ou sessao alterada antes de confirmar chegada.")
+                    return self._falha_movimento_xy("posicao invalida", "Posicao ou sessao alterada antes de confirmar chegada.")
                 divergencias_idle += 1
                 if divergencias_idle >= MAX_DIVERGENCIAS_IDLE_XY:
                     detalhe = (f"Alvo ({alvo_x:.3f},{alvo_y:.3f}); GRBL convertido para coordenadas logicas "
                                f"({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; "
                                f"limite={TOL_POSICAO_XY_MM:.2f} mm.")
-                    return falha_movimento("posicao divergente", detalhe)
+                    return self._falha_movimento_xy("posicao divergente", detalhe)
             else:
                 divergencias_idle = 0
-            # Cadencia das consultas centralizada no leitor serial.
         return False, "interrompido", "Movimento cancelado."
 
     def voltar_origem(self):
