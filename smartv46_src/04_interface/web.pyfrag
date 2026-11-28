@@ -266,7 +266,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-emerald" onclick="iniciarJob()">▶ Iniciar</button>
         <button class="btn btn-amber" onclick="acaoUGS('hold')">❚❚ Pausar</button>
         <button class="btn btn-sky" onclick="acaoUGS('resume')">▶‖ Retomar</button>
-        <button class="btn btn-rose" onclick="acaoUGS('abort')">■ Abortar</button>
+        <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; requer novo Home após a parada.">■ Abortar</button>
       </div>
 
       <div class="grid-2" style="margin:6px 0">
@@ -284,7 +284,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div class="card-title">Operação</div>
       <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
 
-          <div style="font-size:11px;color:var(--muted);line-height:1.5;">Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar. Use o teste somente XY para percorrer sem pulsos.</div>
         </div>
       </div>
       <div id="aba-posicionamento" class="painel-aba" role="tabpanel" aria-labelledby="tab-posicionamento" hidden>
@@ -296,7 +295,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">
         <span>Movimentação manual</span>
-        <button class="btn btn-rose" style="padding:2px 7px;font-size:10px;" onclick="acaoUGS('jog_cancel')" title="Interrompe XY com reset GRBL; requer novo Home">■ Parar Jog</button>
       </div>
       <div class="row" style="font-size:11px;margin-bottom:7px;">
         <span>Passo (mm):</span>
@@ -352,16 +350,15 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div class="card-title">Cabeçote Z</div>
       <div id="estado-modo-z" style="font-size:10px;color:var(--accent);margin-bottom:6px;">Cabeçote Z em repouso</div>
       <div style="font-size:11px;font-weight:600;margin:6px 0;">Teste elétrico individual</div>
-      <div style="font-size:10px;color:var(--muted);margin-bottom:6px;">Isole a alimentação dos atuadores antes dos testes individuais.</div>
       <div class="gpio-grid">
-        <button class="gpio-btn" title="GPIO 5 — teste elétrico isolado" onclick="testarNivelZ(1)">Z1</button>
-        <button class="gpio-btn" title="GPIO 6 — teste elétrico isolado" onclick="testarNivelZ(2)">Z2</button>
-        <button class="gpio-btn" title="GPIO 16 — teste elétrico isolado" onclick="testarNivelZ(3)">Z3</button>
-        <button class="gpio-btn" title="GPIO 27 — teste elétrico isolado" onclick="testarNivelZ(4)">Z4</button>
-        <button class="gpio-btn" title="GPIO 23 — teste elétrico isolado" onclick="testarNivelZ(5)">Z5</button>
-        <button class="gpio-btn" title="GPIO 17 — teste elétrico isolado" onclick="testarNivelZ(6)">Z6</button>
-        <button class="gpio-btn" title="GPIO 24 — teste elétrico isolado" onclick="testarNivelZ(7)">Z7</button>
-        <button class="gpio-btn" title="GPIO 25 — teste elétrico isolado" onclick="testarNivelZ(8)">Z8</button>
+        <button class="gpio-btn" title="GPIO 5 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(1)">Z1</button>
+        <button class="gpio-btn" title="GPIO 6 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(2)">Z2</button>
+        <button class="gpio-btn" title="GPIO 16 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(3)">Z3</button>
+        <button class="gpio-btn" title="GPIO 27 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(4)">Z4</button>
+        <button class="gpio-btn" title="GPIO 23 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(5)">Z5</button>
+        <button class="gpio-btn" title="GPIO 17 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(6)">Z6</button>
+        <button class="gpio-btn" title="GPIO 24 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(7)">Z7</button>
+        <button class="gpio-btn" title="GPIO 25 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(8)">Z8</button>
       </div>
       <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico na área Z, usando os pulsos configurados">Testar sequência Z1–Z8</button>
       <div style="font-size:11px;font-weight:600;margin:12px 0 6px;">Tempos de acionamento</div>

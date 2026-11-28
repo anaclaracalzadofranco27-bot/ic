@@ -214,7 +214,11 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('Encaixe automático na área definida.', html)
         self.assertNotIn('Área ativa (', html)
         self.assertIn('Abrir Terminal G-CODE', html)
-        self.assertIn('Parar Jog', html)
+        self.assertNotIn('Parar Jog', html)
+        self.assertIn('■ Abortar', html)
+        self.assertNotIn('Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar.', html)
+        self.assertNotIn('Isole a alimentação dos atuadores antes dos testes individuais.', html)
+        self.assertIn('Desligue fisicamente a alimentação dos atuadores antes de testar.', html)
         for el in ('v44-ref', 'lbl-avisos', 'estado-modo-z', 'lbl-status-janela'):
             self.assertEqual(html.count(f'id="{el}"'), 1)
 

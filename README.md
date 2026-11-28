@@ -90,7 +90,7 @@ A posicao XY reportada nao e arredondada para um pino: o indice da grade e conti
 
 ## Parada e retomada
 
-Abortar, Parar Jog e Reiniciar GRBL solicitam a mesma parada: ativam o evento de interrupcao, invalidam Home e enviam Hold + Ctrl+X sem esperar pelo lock de leitura serial. O Jog manual usa G1, portanto 0x85 sozinho nao o cancela; 0x85 permanece interno ao Home por $J. A nova operacao so limpa o abortamento apos o worker anterior e o envio da parada terminarem. O preflight ja ocorre com reserva. Pausar/Retomar e terminal compartilham o estado; Hold durante Home interrompe a referencia. Retomada apos abortamento nao e permitida. Escritas GRBL possuem timeout de 0,3 s. A parada por software nao confirma parada fisica. Use E-stop eletrico independente.
+Abortar (inclusive durante jog) e Reiniciar GRBL solicitam a mesma parada: ativam o evento de interrupcao, invalidam Home e enviam Hold + Ctrl+X sem esperar pelo lock de leitura serial. O Jog manual usa G1, portanto 0x85 sozinho nao o cancela; 0x85 permanece interno ao Home por $J. A nova operacao so limpa o abortamento apos o worker anterior e o envio da parada terminarem. O preflight ja ocorre com reserva. Pausar/Retomar e terminal compartilham o estado; Hold durante Home interrompe a referencia. Retomada apos abortamento nao e permitida. Escritas GRBL possuem timeout de 0,3 s. A parada por software nao confirma parada fisica. Use E-stop eletrico independente.
 
 ## Protocolo serial GRBL
 
