@@ -929,7 +929,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertEqual(escritos[:2],[b'?',b'$G\n'])
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
-            self.assertTrue(all(v in (b'?',b'$G\n',b'$\n',b'G21 G90 G54\n') for v in escritos),escritos)
+            self.assertTrue(all(v in (b'?',b'$G\n',b'$$\n',b'G21 G90 G54\n') for v in escritos),escritos)
 
     def test_inicio_sem_banner_rejeita_ack_antigo(self):
         import threading
