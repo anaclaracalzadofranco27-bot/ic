@@ -555,9 +555,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <button class="btn btn-rose" onclick="fecharModais()">✕ Fechar</button>
     </div>
     <div class="modal-body">
-      <div style="font-size:11px;color:var(--muted);">
-        Comandos: <code>$</code>, <code>$X</code>, <code>?</code>, <code>Home XY via interface</code>, <code>ORIGEM_DIREITA</code>, <code>ORIGEM_ESQUERDA</code>, <code>SINAL_X=-1</code>, <code>SINAL_X=1</code>, <code>MS=12,10,15</code>, <code>PULSOS_NIVEL=1,2,3,4,5,6,7,8</code>, <code>T</code>, <code>SEQ_Z</code>, <code>Z1..Z8</code>.
-      </div>
       <div class="log-box" id="term-historico" style="height:280px;font-size:11.5px;"></div>
       <div class="row">
         <input type="text" id="inp-cmd-term" placeholder="Digite qualquer comando G-Code, GRBL ($3=1, $100=80) ou comando interno..." onkeydown="if(event.key==='Enter') enviarCmdTerminal()">
