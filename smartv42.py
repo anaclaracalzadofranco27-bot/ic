@@ -145,7 +145,6 @@ JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
 
 VOLTAR_ORIGEM = True
-IGNORAR_FIM_DE_CURSO = False
 
 RELE_ATIVO_ALTO = False
 NIVEIS_MAX = 8
@@ -1049,7 +1048,7 @@ def avaliar_status_para_mover(status):
     if not status.startswith("<Idle"):
         return False, f"GRBL nao esta Idle para movimento: {status}"
     fins_xy = "/".join(p for p in pinos_ativos(status) if p in "XY")
-    if fins_xy and not IGNORAR_FIM_DE_CURSO:
+    if fins_xy:
         return False, f"fim de curso {fins_xy} acionado com a maquina parada"
     return True, ""
 
