@@ -4682,6 +4682,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   }
   .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
   .row:last-child { margin-bottom: 0; }
+  .home-acoes { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px; align-items:end; }
+  .home-acoes .btn { white-space:normal; min-height:30px; }
+  .home-feed { display:flex; gap:5px; align-items:center; min-width:0; }
+  .home-feed input { min-width:0; flex:1; }
+  .home-feed label { font-size:10px; color:var(--muted); }
+  .home-feed .btn { flex-shrink:0; }
+  .home-feed { grid-column:1 / -1; }
   select, input[type="text"], input[type="number"] {
     background: #0d1428; color: var(--text); border: 1px solid var(--border);
     border-radius: 5px; padding: 5px 7px; font-size: 11.5px; width: 100%;
@@ -4830,17 +4837,20 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="2" style="width:100%" /></label>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
-      <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button></div>
+      <div class="home-acoes">
+        <button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button>
+        <button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button>
+        <div class="home-feed">
+          <label for="inp-feed">Velocidade XY<br>(mm/min)</label>
+          <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
+          <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
+        </div>
+      </div>
 
     </div>
     </div>
     <div class="conteudo-abas">
       <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-operacao">
-        <div class="card">
-          <div class="card-title">Operação</div>
-      <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
-
-        </div>
         <section class="secao-operacao" id="sec-posicionamento" aria-label="Posicionamento XY">
     <div class="card" style="border-color:#10b981;">
       <div class="card-title">Mover para coordenadas XY</div>
@@ -4955,14 +4965,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
 
 
-        <div class="card">
-          <div class="card-title">Velocidade XY</div>
-          <div class="row">
-            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
-            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
-            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
-          </div>
-        </div>
         <div class="card">
           <div class="card-title">Diagnóstico GRBL</div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
