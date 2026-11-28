@@ -3591,8 +3591,8 @@ class ConfiguracaoHomeXY:
             raise ValueError("Home requer segmento 0,1..10 mm e feed 20..600 mm/min.")
         if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
             raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
-        if not (0.1 <= cfg.recuo <= 20.0 and 0.1 <= cfg.recuo_y <= 20.0):
-            raise ValueError("Recuos X/Y devem estar entre 0,1 e 20 mm por eixo.")
+        if not (0.1 <= cfg.recuo <= 100.0 and 0.1 <= cfg.recuo_y <= 100.0):
+            raise ValueError("Recuos X/Y devem estar entre 0,1 e 100 mm por eixo.")
         return cfg
 
 
@@ -4913,8 +4913,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
 
       <div class="grid-2" style="margin:6px 0">
-        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="20" step="0.1" value="2" style="width:100%" /></label>
-        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="20" step="0.1" value="6" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="2" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
       <div style="font-size:10px;color:var(--muted);margin:4px 0">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado.</div>
       <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home XY</button></div>
@@ -5425,7 +5425,7 @@ function carregarRecuosHome() {
   try {
     const cfg = JSON.parse(localStorage.getItem('smartv46.home.recuos') || '{}');
     for (const e of ['x','y']) {
-      if (Number.isFinite(cfg[e]) && cfg[e] >= 0.1 && cfg[e] <= 20)
+      if (Number.isFinite(cfg[e]) && cfg[e] >= 0.1 && cfg[e] <= 100)
         document.getElementById('home-recuo-' + e).value = cfg[e];
     }
   } catch(e) { /* sem armazenamento, usa os valores padrao */ }
@@ -5434,8 +5434,8 @@ async function homeAutomatico() {
   if (homePedidoEmCurso) return;
   const x = document.getElementById('home-recuo-x').valueAsNumber;
   const y = document.getElementById('home-recuo-y').valueAsNumber;
-  if (![x,y].every(v => Number.isFinite(v) && v >= 0.1 && v <= 20)) {
-    alert('Informe recuos X e Y entre 0,1 e 20 mm.');
+  if (![x,y].every(v => Number.isFinite(v) && v >= 0.1 && v <= 100)) {
+    alert('Informe recuos X e Y entre 0,1 e 100 mm.');
     return;
   }
   homePedidoEmCurso = true;
