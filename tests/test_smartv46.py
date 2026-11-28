@@ -246,9 +246,12 @@ class SmartV46Tests(unittest.TestCase):
             self.assertIn(f'id="p-nv-{nivel}"', z)
         for antigo in ('inp-feed','inp-pulsos-fixo','Todos=N','preencherPulsos','Acionamento protegido',"Teste 't'"):
             self.assertNotIn(antigo,z)
-        config = html.split('id="sec-config"',1)[1].split('</section>',1)[0]
-        self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',config)
-        self.assertIn('salvarFeedXY()',config)
+        fixos = html.split('<div class="controles-fixos">',1)[1].split('<div class="conteudo-abas">',1)[0]
+        self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',fixos)
+        self.assertIn('salvarFeedXY()',fixos)
+        self.assertIn('onclick="testarXY44()"',fixos)
+        self.assertEqual(html.count('id="inp-feed"'),1)
+        self.assertEqual(html.count('onclick="testarXY44()"'),1)
         self.assertIn('Testar sequência Z1–Z8',z)
         handler = Mock()
         with patch.object(m,'FEED_RATE',900.0), patch.object(m,'_matriz_atual',None), patch.object(m,'configurar_parametros_pulsos_z') as configurar:
