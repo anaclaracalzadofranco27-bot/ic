@@ -419,6 +419,37 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(previa['pontos_z_continuos'][0][2],3)
         self.assertIn("projetar(posCabecote.x_mm,posCabecote.y_mm)",m.HTML_CONCEITUAL)
 
+    def test_preparacao_grbl_rejeita_status_inapto(self):
+        grbl = m.ControladorGRBL()
+        grbl.ser = object()
+        grbl.conexao_real = True
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'ler_status_com_retentativa', return_value='<Alarm|MPos:0,0,0>'), patch.object(grbl, 'enviar_comando') as enviar:
+            self.assertEqual(grbl.preparar_grbl(), "")
+            enviar.assert_not_called()
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'ler_status_com_retentativa', side_effect=['<Idle|MPos:0,0,0>', '<Idle|MPos:0,0,0>']), patch.object(grbl, 'enviar_comando', return_value=(True, "")) as enviar:
+            self.assertEqual(grbl.preparar_grbl(), '<Idle|MPos:0,0,0>')
+            enviar.assert_called_once_with("G21 G90 G54", logar=False)
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'ler_status_com_retentativa', side_effect=['<Idle|MPos:0,0,0>', '<Idle|MPos:0,0,0|Pn:X>']), patch.object(grbl, 'enviar_comando', return_value=(True, "")):
+            self.assertEqual(grbl.preparar_grbl(), "")
+
+    def test_nova_sessao_serial_preserva_politica_de_banner(self):
+        grbl = m.ControladorGRBL()
+        grbl._comando_pendente = "G1 X1"
+        grbl._status_pendente = True
+        grbl._faltas_status = 2
+        epoch = grbl._serial_epoch
+        with grbl._write_lock:
+            grbl._nova_sessao_serial_nolock(sincronizada=False, aguarda_banner=True, exige_banner=True)
+        self.assertEqual(grbl._serial_epoch, epoch + 1)
+        self.assertFalse(grbl._serial_sincronizada)
+        self.assertTrue(grbl._aguarda_banner)
+        self.assertTrue(grbl._exige_banner_reset)
+        self.assertFalse(grbl._inicio_sem_banner_permitido)
+        self.assertFalse(grbl._reset_sem_banner_permitido)
+        self.assertIsNone(grbl._comando_pendente)
+        self.assertFalse(grbl._status_pendente)
+        self.assertEqual(grbl._faltas_status, 0)
+
     def test_parar_jog_aborta_g1_sem_lock_de_leitura(self):
         import threading
         from unittest.mock import Mock
@@ -429,7 +460,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(m.reservar_operacao('manual_xy'))
             grbl._atualizar_posicao(home_xy_referenciado=True)
             with grbl.lock:
-                self.assertTrue(grbl.cancelar_jog())
+                self.assertTrue(grbl.parar_grbl())
             self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
             self.assertTrue(m.abortar_job_evento.is_set())
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
@@ -898,7 +929,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertEqual(escritos[:2],[b'?',b'$G\n'])
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
-            self.assertTrue(all(v in (b'?',b'$G\n',b'$$\n',b'G21\n',b'G90\n',b'G54\n') for v in escritos),escritos)
+            self.assertTrue(all(v in (b'?',b'$G\n',b'$\n',b'G21 G90 G54\n') for v in escritos),escritos)
 
     def test_inicio_sem_banner_rejeita_ack_antigo(self):
         import threading

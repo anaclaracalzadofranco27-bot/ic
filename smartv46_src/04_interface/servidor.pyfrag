@@ -454,11 +454,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
-        if acao == "ler_settings_grbl":
-            ok, detalhe, cfg = _grbl_global.consultar_configuracoes_grbl()
-            linhas = [f"{k}={v}" for k, v in cfg.items()]
-            self._enviar_json({"ok": ok, "linhas": linhas, "erro": None if ok else detalhe}, 200 if ok else 409)
-            return
 
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 

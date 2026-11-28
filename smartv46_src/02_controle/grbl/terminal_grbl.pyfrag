@@ -104,7 +104,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         return {"ok": True, "resposta": "Tabela de pulsos por nivel atualizada.", "config_z": cfg, "atualizar_matriz": True}
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
-        ok = ctrl_grbl.soft_reset()
+        ok = ctrl_grbl.parar_grbl()
         return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
@@ -129,9 +129,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
     if ajuste:
         codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
-        if not math.isfinite(float(valor)) or float(valor) <= 0:
-            return {"ok": False, "resposta": "Informe um valor positivo e finito."}
-        ok, resp = ctrl_grbl.gravar_parametro_grbl(codigo, valor)
+        ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=5.0, logar=True)
         if ok:
             msg = f"${codigo}={valor} gravado no GRBL."
             if codigo in ("100", "101"):
@@ -142,7 +140,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
-    ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
+    ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
     if up not in ("$$", "$#", "$G", "$I", "$N"):
         ctrl_grbl.atualizar_status()

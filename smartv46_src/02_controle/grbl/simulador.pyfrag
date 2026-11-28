@@ -308,9 +308,18 @@ class PortaSimulada:
                 self.fila.append(("ok", 0.0))
                 continue
 
-            if up in ("G54", "G55", "G56", "G57", "G58", "G59"):
-                self.wcs_ativo = up
-                self.wco = list(self.wcs_offsets[up])
+            # Modais de preparacao podem compartilhar uma unica linha.
+            # Selecionar o WCS tambem quando G21/G90 acompanham G54.
+            modais = up.split()
+            if all(m in ("G20", "G21", "G90", "G91", "G54", "G55", "G56", "G57", "G58", "G59") for m in modais):
+                for modal in modais:
+                    if modal in self.wcs_offsets:
+                        self.wcs_ativo = modal
+                        self.wco = list(self.wcs_offsets[modal])
+                    elif modal in ("G20", "G21"):
+                        self.unidades = modal
+                    else:
+                        self.modo_distancia = modal
                 self.fila.append(("ok", 0.0))
                 continue
 
