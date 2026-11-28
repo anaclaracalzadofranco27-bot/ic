@@ -111,6 +111,8 @@ AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 TOL_POSICAO_XY_MM = 0.20
 TOL_ENVELOPE_ATUAL_XY_MM = 0.20  # tolerancia da posicao inicial, nao amplia o alvo
 MAX_DIVERGENCIAS_IDLE_XY = 3
+TIMEOUT_TRANSICAO_HOLD_XY_S = 2.0  # transicao de pausa/retomada, com reports atuais
+MAX_REVALIDACOES_XY = 1
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
 
@@ -144,6 +146,14 @@ TIMEOUT_STATUS_XY_MOV_S = 0.5  # prazo apos envio de consulta em movimento XY
 TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
+
+
+class ComandoXYNaoEnviado(str):
+    """Falha confirmada antes da escrita do G1, sem ACK incerto."""
+
+
+class ComandoXYRevalidar(ComandoXYNaoEnviado):
+    """A leitura precisa ser refeita antes de qualquer escrita de G1."""
 
 
 class HomeStatusRecuperado(RuntimeError):

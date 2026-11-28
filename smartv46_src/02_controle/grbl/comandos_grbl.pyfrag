@@ -73,7 +73,11 @@
                 with _job_lock:
                     if operacao_interrompida():
                         return False, "Operacao interrompida durante a solicitacao."
-                    if not pausar:
+                    if pausar:
+                        self._xy_pausa_ts = time.monotonic()
+                        self._xy_retomada_ts = None
+                    else:
+                        self._xy_retomada_ts = time.monotonic()
                         _job_pausado = False
             msg = "Feed Hold (!) enviado." if pausar else "Cycle Start (~) enviado."
             registrar_terminal("RT", msg, "info")
@@ -149,7 +153,8 @@
         linhas_resposta = []
         with self.lock:
             if z_em_execucao.is_set() and not consulta_somente_leitura:
-                return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
+                msg = "Comando GRBL bloqueado enquanto Z esta em acionamento."
+                return False, ComandoXYNaoEnviado(msg) if leitura_xy is not None else msg
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
             if not self._serial_sincronizada:
@@ -180,11 +185,13 @@
                             return False, "Comando cancelado ou sessao serial alterada."
                         if self._comando_pendente is not None:
                             return False, "Ja existe comando serial pendente."
+                        if leitura_xy is not None and _job_pausado:
+                            return False, ComandoXYRevalidar("Pausa antes do envio; releia a posicao apos retomar.")
                         if not _job_pausado:
-                            # Revalida a leitura usada para calcular o alvo, sem nova consulta.
+                            # Revalida o snapshot sob o lock de escrita; nenhum G1 foi enviado.
                             if leitura_xy is not None and (not self.posicao_trabalho_confirmada(leitura_xy)
                                     or leitura_xy.estado != "IDLE" or any(p in leitura_xy.pinos_pn for p in "XY")):
-                                return False, "Posicao inicial mudou antes do envio; movimento bloqueado."
+                                return False, ComandoXYRevalidar("Posicao inicial mudou antes do envio; releia a posicao.")
                             dados = (cmd_limpo + "\n").encode()
                             self._comando_pendente = cmd_limpo
                             enviado = True
@@ -208,6 +215,9 @@
                         self._registrar_banner_nolock(linha, epoch)
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
+                        if leitura_xy is not None and any(p in pinos_ativos(linha) for p in "XY"):
+                            self._falha_protocolo_nolock("Fim de curso XY durante ACK de movimento: " + linha, epoch)
+                            return False, linha
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
                             if consulta_somente_leitura and linha.startswith("<Alarm"):
                                 self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")

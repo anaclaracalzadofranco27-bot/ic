@@ -337,19 +337,21 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
                 ok, detalhe = grbl.enviar_comando("G21 G90 G54 G1 X3 Y3 F300", leitura_xy=leitura)
                 self.assertFalse(ok, detalhe)
+                self.assertIsInstance(detalhe, m.ComandoXYRevalidar)
                 escrever.assert_not_called()
 
     def test_xy_distingue_posicao_invalida_e_divergente(self):
         import threading
-        for cenario, esperado in (("invalida", "posicao invalida"), ("divergente", "posicao divergente"), ("sessao", "sessao alterada"), ("estado", "movimento interrompido")):
+        for cenario, esperado in (("invalida", "posicao invalida"), ("divergente", "posicao divergente"), ("sessao", "sessao alterada"), ("estado", "movimento interrompido"), ("hold", "hold inesperado"), ("envelope", "fora do envelope")):
             with self.subTest(cenario=cenario), patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
                 grbl = self._grbl_xy_confirmado()
                 inicial = grbl.capturar_posicao().ultimo_status_raw
                 def ler(**kwargs):
                     if cenario == "sessao":
                         grbl._serial_epoch += 1
-                    estado = "Jog" if cenario == "estado" else "Idle"
-                    report = f"<{estado}|MPos:0,0,0|WCO:0,0,0>"
+                    estado = "Jog" if cenario == "estado" else "Hold:0" if cenario == "hold" else "Idle"
+                    mp = "999,0,0" if cenario == "envelope" else "0,0,0"
+                    report = f"<{estado}|MPos:{mp}|WCO:0,0,0>"
                     self.assertTrue(grbl._parse_status(report))
                     if cenario == "invalida":
                         grbl.invalidar_home_xy("Teste")
@@ -361,6 +363,108 @@ class SmartV46Tests(unittest.TestCase):
                     parar.assert_called_once()
                     self.assertEqual(status.call_count, m.MAX_DIVERGENCIAS_IDLE_XY if cenario == "divergente" else 1)
                     status.assert_called_with(timeout=m.TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+
+    def test_xy_revalidacao_sem_reset_e_sem_reenviar_g1(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01), patch.object(m, 'bloquear_z_fisico'):
+            grbl = self._grbl_xy_confirmado()
+            original = grbl.enviar_comando
+            chamadas = []
+            def enviar(*args, **kwargs):
+                chamadas.append(args[0])
+                if len(chamadas) == 1:
+                    grbl._atualizar_posicao()
+                return original(*args, **kwargs)
+            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
+                ok, msg = grbl.executar_jog_ugs(-3, 3, feed=300)
+                self.assertTrue(ok, msg)
+                self.assertEqual(len(chamadas), 2)
+                dados = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(sum(b'G1 X' in v for v in dados), 1)
+                parar.assert_not_called()
+
+    def test_xy_pausa_antes_do_envio_rele_posicao(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            original = grbl.enviar_comando
+            ler = grbl.ler_status_grbl
+            chamadas = []
+            reports_pausados = []
+            def enviar(*args, **kwargs):
+                chamadas.append(args[0])
+                if len(chamadas) == 1:
+                    self.assertTrue(grbl.controlar_pausa(True)[0])
+                    grbl._atualizar_posicao(ultimo_status_ts=0.0)
+                return original(*args, **kwargs)
+            def status(*args, **kwargs):
+                report = ler(*args, **kwargs)
+                if m._job_pausado:
+                    reports_pausados.append(report)
+                    self.assertTrue(grbl.controlar_pausa(False)[0])
+                return report
+            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
+                ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
+                self.assertTrue(ok, detalhe)
+                self.assertTrue(reports_pausados)
+                dados = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(sum(b'G1 X' in v for v in dados), 1)
+                self.assertIn(b'!', dados)
+                self.assertIn(b'~', dados)
+                parar.assert_not_called()
+
+    def test_xy_pausa_em_movimento_monitora_e_retoma(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            original = grbl.enviar_comando
+            ler = grbl.ler_status_grbl
+            reports_pausados = []
+            def enviar(*args, **kwargs):
+                res = original(*args, **kwargs)
+                self.assertTrue(res[0], res[1])
+                self.assertTrue(grbl.controlar_pausa(True)[0])
+                return res
+            def status(*args, **kwargs):
+                report = ler(*args, **kwargs)
+                if m._job_pausado:
+                    reports_pausados.append(report)
+                    if len(reports_pausados) == 2:
+                        self.assertTrue(grbl.controlar_pausa(False)[0])
+                return report
+            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
+                ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
+                self.assertTrue(ok, detalhe)
+                self.assertEqual(len(reports_pausados), 2)
+                dados = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(sum(b'G1 X' in v for v in dados), 1)
+                parar.assert_not_called()
+
+    def test_xy_fim_de_curso_durante_ack(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            original = grbl._ler_linha_nolock
+            def ler(*args, **kwargs):
+                if grbl._comando_pendente is not None and "G1 X" in grbl._comando_pendente:
+                    return "<Run|MPos:0,0,0|Pn:X>"
+                return original(*args, **kwargs)
+            with patch.object(grbl, '_ler_linha_nolock', side_effect=ler), patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+                ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
+                self.assertFalse(ok)
+                self.assertIn("Pn:X", detalhe)
+                self.assertFalse(grbl._serial_sincronizada)
+                parar.assert_called_once()
+
+    def test_xy_feed_arredondado_e_timeout_infinito_nao_movem(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            with patch.object(grbl, 'enviar_comando') as enviar:
+                self.assertFalse(grbl.mover_xy_e_aguardar(-3, 3, feed=0.0001)[0])
+                with patch.object(grbl, 'estimar_timeout_xy', return_value=float('inf')):
+                    self.assertFalse(grbl.mover_xy_e_aguardar(-3, 3)[0])
+                enviar.assert_not_called()
 
     def test_xy_manual_usa_feed_configurado(self):
         from unittest.mock import Mock
