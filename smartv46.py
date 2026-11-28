@@ -100,13 +100,14 @@ def ponto_home_xy():
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
-# Area de testes fisica informada pelo operador; mesma janela no simulador.
+# Janela inicial de testes informada pelo operador; editavel nos dois modos.
 PLOT_X_MIN, PLOT_X_MAX = -211.6, -124.0
 PLOT_Y_MIN, PLOT_Y_MAX = 44.7, 177.7
 # Envelope de transito anterior preservado; nao autoriza curso de 297 mm.
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
-AREA_Z_MAXIMA = (PLOT_X_MIN, PLOT_X_MAX, PLOT_Y_MIN, PLOT_Y_MAX)
+# A janela ativa determina onde Z pode atuar; o envelope limita sua edicao.
+AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
@@ -5904,7 +5905,7 @@ def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
     x0,x1,y0,y1=map(float,(x_min,x_max,y_min,y_max))
     a,b,c,d=AREA_Z_MAXIMA
     if not (a<=x0<x1<=b and c<=y0<y1<=d):
-        raise ValueError("Area deve estar dentro dos limites Z informados.")
+        raise ValueError("Area de plotagem deve estar dentro do envelope XY da maquina.")
     anterior=(PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX)
     PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX=x0,x1,y0,y1
     if obter_indices_janela_plotagem() is None:
