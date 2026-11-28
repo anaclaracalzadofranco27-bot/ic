@@ -2781,7 +2781,7 @@ class ControladorGRBL:
             return False,"sentido Home incompativel",motivo_sentido
         if not self.ser or self.conexao_real==self.modo_simulacao or (SIMULADO and self.conexao_real):
             return False,"Desconectado","Conexao GRBL inconsistente."
-        if abortar_job_evento.is_set() or _job_abortar:
+        if abortar_job_evento.is_set():
             return False,"abortado","Movimento bloqueado pelo abortamento."
         x_mm,y_mm=float(x_mm),float(y_mm)
         vel=float(FEED_RATE if feed is None else feed)
@@ -3591,8 +3591,8 @@ class ConfiguracaoHomeXY:
             raise ValueError("Home requer segmento 0,1..10 mm e feed 20..600 mm/min.")
         if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
             raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
-        if (cfg.recuo,cfg.recuo_y) != (HOME_AUTO_RECUO_X_MM,HOME_AUTO_RECUO_Y_MM):
-            raise ValueError(f"Recuos desta bancada: X{HOME_AUTO_RECUO_X_MM:g} e Y{HOME_AUTO_RECUO_Y_MM:g} mm.")
+        if not (0.1 <= cfg.recuo <= 20.0 and 0.1 <= cfg.recuo_y <= 20.0):
+            raise ValueError("Recuos X/Y devem estar entre 0,1 e 20 mm por eixo.")
         return cfg
 
 
@@ -4912,7 +4912,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-rose" onclick="acaoUGS('abort')">■ Abortar</button>
       </div>
 
-      <div class="row"><button class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home XY</button></div>
+      <div class="grid-2" style="margin:6px 0">
+        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="20" step="0.1" value="2" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="20" step="0.1" value="6" style="width:100%" /></label>
+      </div>
+      <div style="font-size:10px;color:var(--muted);margin:4px 0">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado.</div>
+      <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Busca somente chaves X/Y e define G54 (0,0)">⌂ Home XY</button></div>
       <div id="v44-ref" style="font-size:10px;color:var(--muted);">Origem da grade</div>
       <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
       <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
@@ -5114,7 +5119,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
-      <div style="font-size:10px;">Recuos X2 / Y6 mm. Home (0,0) independente da grade.</div>
+      <div style="font-size:10px;">Ajuste os recuos nos campos ao lado do botão Home XY. G54 (0,0) é definido após liberar as chaves; confira a referência da grade ao alterar os recuos.</div>
 
         </div>
         <div class="card">
@@ -5415,11 +5420,31 @@ async function acaoUGS(tipo) {
   atualizarStatus();
 }
 
+let homePedidoEmCurso = false;
+function carregarRecuosHome() {
+  try {
+    const cfg = JSON.parse(localStorage.getItem('smartv46.home.recuos') || '{}');
+    for (const e of ['x','y']) {
+      if (Number.isFinite(cfg[e]) && cfg[e] >= 0.1 && cfg[e] <= 20)
+        document.getElementById('home-recuo-' + e).value = cfg[e];
+    }
+  } catch(e) { /* sem armazenamento, usa os valores padrao */ }
+}
 async function homeAutomatico() {
-  if (!confirm('Home XY: busca nativa X−/Y−, recuos X2/Y6 mm. Confirme drivers alimentados, percurso livre, chaves de origem identificadas (inclusive Y) e parada elétrica independente. Z fica desligado.')) return;
-  const resp=await apiPost('iniciar_home_xy',{seguranca_confirmada:true});
-  if(!resp.ok) alert(resp.erro || 'Home nao iniciado.');
-  atualizarStatus();
+  if (homePedidoEmCurso) return;
+  const x = document.getElementById('home-recuo-x').valueAsNumber;
+  const y = document.getElementById('home-recuo-y').valueAsNumber;
+  if (![x,y].every(v => Number.isFinite(v) && v >= 0.1 && v <= 20)) {
+    alert('Informe recuos X e Y entre 0,1 e 20 mm.');
+    return;
+  }
+  homePedidoEmCurso = true;
+  try {
+    const resp = await apiPost('iniciar_home_xy',{seguranca_confirmada:true,recuo_x:x,recuo_y:y});
+    if (!resp.ok) { alert(resp.erro || 'Home nao iniciado.'); return; }
+    try { localStorage.setItem('smartv46.home.recuos', JSON.stringify({x,y})); } catch(e) {}
+  } catch(e) { alert('Falha de comunicação ao solicitar Home. Verifique o estado antes de tentar novamente.'); }
+  finally { homePedidoEmCurso = false; atualizarStatus(); }
 }
 async function irXY44(){
   const x=Number.parseFloat(document.getElementById('v44-x').value),y=Number.parseFloat(document.getElementById('v44-y').value);
@@ -5876,6 +5901,7 @@ async function atualizarStatus() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  carregarRecuosHome();
   await carregarEstadoInicial();
   await atualizarStatus();
   setInterval(atualizarStatus, 650);
