@@ -218,27 +218,24 @@ class SmartV46Tests(unittest.TestCase):
         for el in ('v44-ref', 'lbl-avisos', 'estado-modo-z', 'lbl-status-janela'):
             self.assertEqual(html.count(f'id="{el}"'), 1)
 
-    def test_cabecote_z_compacto_e_feed_independente(self):
+    def test_cabecote_z_compacto_sem_ajuste_feed(self):
         from unittest.mock import Mock
         html = m.HTML_CONCEITUAL
         z = html.split('<div id="aba-z"',1)[1].split('<div id="aba-simulacao"',1)[0]
-        config = html.split('<div id="aba-config"',1)[1]
         for nivel in range(1,9):
             self.assertIn(f'onclick="testarNivelZ({nivel})">Z{nivel}</button>', z)
             self.assertIn(f'id="p-nv-{nivel}"', z)
         for antigo in ('inp-feed','inp-pulsos-fixo','Todos=N','preencherPulsos','Acionamento protegido',"Teste 't'"):
             self.assertNotIn(antigo,z)
-        self.assertIn('id="inp-feed"',config)
-        self.assertIn('salvarFeedXY()',config)
+        for antigo in ('inp-feed', 'salvarFeedXY', 'config_feed_xy'):
+            self.assertNotIn(antigo, html)
         self.assertIn('Testar sequência Z1–Z8',z)
         handler = Mock()
         with patch.object(m,'FEED_RATE',900.0), patch.object(m,'_matriz_atual',None), patch.object(m,'configurar_parametros_pulsos_z') as configurar:
             m.StudioRequestHandler._executar_acao_POST(handler,'config_cabecote',{'on_ms':10,'off_ms':0,'pausa_ms':5,'pulsos_por_nivel':list(range(1,9))})
             self.assertEqual(m.FEED_RATE,900.0)
             configurar.assert_called_once()
-            m.StudioRequestHandler._executar_acao_POST(handler,'config_feed_xy',{'feed':450})
-            self.assertEqual(m.FEED_RATE,450)
-            configurar.assert_called_once()
+            self.assertEqual(m.FEED_RATE, 900.0)
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL

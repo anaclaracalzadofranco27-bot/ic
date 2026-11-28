@@ -144,4 +144,4 @@ O terminal integrado aceita ajustes $100/$101 (passos/mm), $110/$111 (velocidade
 
 ### Painel Cabeçote Z
 
-Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e sequência física Z1–Z8, tempos ligado/desligado/pausa e pulsos por nível. O Feed XY fica em Configurações > Velocidade XY, com aplicação independente; não altera o feed de Home nem os parâmetros EEPROM da placa. Movimentos manuais usam o feed aplicado. G-code importado conserva feeds explícitos.
+Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e sequência física Z1–Z8, tempos ligado/desligado/pausa e pulsos por nível. O ajuste de Feed foi removido da interface. O feed nominal de movimento permanece 900 mm/min no Python; o Home permanece em 300 mm/min e o teste XY conserva seu feed próprio. No terminal, $$ consulta a configuração GRBL; $110/$111 definem os limites máximos de velocidade X/Y e $120/$121 as acelerações. Esses limites não substituem o F dos comandos de movimento. G-code importado conserva feeds explícitos. Nenhum parâmetro EEPROM é alterado automaticamente.
