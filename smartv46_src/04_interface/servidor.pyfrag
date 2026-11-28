@@ -253,10 +253,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "feed": float(dados.get("feed", HOME_AUTO_FEED)),
                     "recuo": float(dados.get("recuo_x", HOME_AUTO_RECUO_X_MM)),
                     "recuo_y": float(dados.get("recuo_y", HOME_AUTO_RECUO_Y_MM)),
-                    "coord_x": float(dados.get("coord_x", 0.0)),
-                    "coord_y": float(dados.get("coord_y", 0.0)),
                     "seguranca_confirmada": True,
                 }
+                if any(float(dados.get(e, 0.0)) != 0.0 for e in ("coord_x", "coord_y")):
+                    raise ValueError("Home fisico e G54 (0,0).")
                 # Os sentidos sao inteiros apos validacao sem truncar sinais invalidos.
                 if (parametros["direcao_x"], parametros["direcao_y"]) != HOME_DIRECOES_GRBL:
                     raise ValueError("Home exige busca nativa X- e Y-.")

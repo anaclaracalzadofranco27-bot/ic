@@ -52,6 +52,7 @@ class ControladorGRBL:
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
         self._assinatura_home_xy = None
+        self._home_epoch = None
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
@@ -59,7 +60,7 @@ class ControladorGRBL:
         # Referencia XY eh valida somente ate reset, alarme ou reconexao da USB.
         self.home_xy_estado = {
             "ativo": False, "concluido": False, "fase": "Nao referenciado",
-            "eixo": "", "erro": "", "passos": 0,
+            "eixo": "", "erro": "", "chaves_encontradas": [],
         }
         self.config_eeprom = {}
 

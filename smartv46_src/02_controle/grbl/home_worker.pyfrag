@@ -4,8 +4,6 @@ class ConfiguracaoHomeXY:
     direcao_y: int = HOME_DIRECOES_GRBL[1]
     curso_x: float = HOME_AUTO_CURSO_MAX_MM
     curso_y: float = HOME_AUTO_CURSO_MAX_MM
-    coord_x: float = 0.0
-    coord_y: float = 0.0
     passo: float = HOME_AUTO_TRECHO_MM
     feed: float = HOME_AUTO_FEED
     recuo: float = HOME_AUTO_RECUO_X_MM
@@ -14,20 +12,22 @@ class ConfiguracaoHomeXY:
 
     @classmethod
     def validar(cls, **parametros):
+        # Compatibilidade da entrada: origem fixa; nunca aceita offset arbitrario.
+        for chave in ("coord_x", "coord_y"):
+            if parametros.pop(chave, 0.0) != 0.0:
+                raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
         cfg = cls(**parametros)
         if cfg.seguranca_confirmada is not True:
             raise ValueError("Confirme percurso livre, alimentacao dos drivers e parada eletrica independente.")
         if (cfg.direcao_x, cfg.direcao_y) != HOME_DIRECOES_GRBL:
             raise ValueError("Home desta bancada exige busca nativa X- e Y-. Nenhum movimento enviado.")
         if not all(isinstance(v, (int,float)) and not isinstance(v,bool) and math.isfinite(v)
-                   for v in (cfg.curso_x,cfg.curso_y,cfg.coord_x,cfg.coord_y,cfg.passo,cfg.feed,cfg.recuo,cfg.recuo_y)):
+                   for v in (cfg.curso_x,cfg.curso_y,cfg.passo,cfg.feed,cfg.recuo,cfg.recuo_y)):
             raise ValueError("Parametros Home devem ser numeros finitos.")
         if not (1.0 <= cfg.curso_x <= HOME_AUTO_CURSO_MAX_MM and 1.0 <= cfg.curso_y <= HOME_AUTO_CURSO_MAX_MM):
             raise ValueError("Limite de busca X/Y deve estar entre 1 e 300 mm.")
         if not (0.1 <= cfg.passo <= 10.0 and 20.0 <= cfg.feed <= 600.0):
             raise ValueError("Home requer segmento 0,1..10 mm e feed 20..600 mm/min.")
-        if (cfg.coord_x,cfg.coord_y) != (0.0,0.0):
-            raise ValueError("Home fisico e G54 (0,0); nao depende da grade.")
         if not (0.1 <= cfg.recuo <= 100.0 and 0.1 <= cfg.recuo_y <= 100.0):
             raise ValueError("Recuos X/Y devem estar entre 0,1 e 100 mm por eixo.")
         return cfg
@@ -43,20 +43,17 @@ def iniciar_home_xy_em_background(grbl, **parametros):
         return False, "Conecte GRBL fisico ou simulador antes de iniciar Home XY."
     if not reservar_operacao("home"):
         return False, "Maquina ocupada com job, comando manual ou parada."
-    bloquear_z_fisico("Home XY reservado: somente motores X/Y autorizados")
-    grbl.invalidar_home_xy("Home XY solicitado")
-    grbl.home_xy_estado.update({"ativo": True, "concluido": False, "fase": "Preparando Home XY",
-                                "eixo": "", "erro": "", "passos": 0})
     def _worker():
         try:
             if not operacao_cancelada():
-                grbl.executar_home_xy_chaves(**vars(cfg))
+                grbl._executar_home_configurado(cfg)
             else:
                 grbl.home_xy_estado.update({"fase": "Home cancelado antes do inicio", "erro": "Abortado"})
         finally:
             grbl.home_xy_estado["ativo"] = False
             liberar_operacao()
     try:
+        grbl._preparar_estado_home()
         threading.Thread(target=_worker, daemon=True, name="home-xy-chaves").start()
     except Exception as exc:
         grbl.home_xy_estado.update({"ativo": False, "concluido": False, "erro": str(exc),

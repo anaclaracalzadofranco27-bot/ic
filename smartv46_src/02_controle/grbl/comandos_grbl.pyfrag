@@ -130,7 +130,7 @@
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None):
+    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None):
         def falha(msg, tipo=ComandoXYFalhaProtocolo):
             return False, tipo(msg) if leitura_xy is not None else msg
 
@@ -157,6 +157,8 @@
 
         linhas_resposta = []
         with self.lock:
+            if home_epoch is not None and (home_epoch != self._serial_epoch or not self._serial_sincronizada):
+                return falha("Sessao serial do Home mudou antes do comando.")
             if z_em_execucao.is_set() and not consulta_somente_leitura:
                 msg = "Comando GRBL bloqueado enquanto Z esta em acionamento."
                 return falha(msg, ComandoXYNaoEnviado)
@@ -188,6 +190,11 @@
                     with self._write_lock:
                         if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                             return falha("Comando cancelado ou sessao serial alterada.")
+                        if home_epoch is not None and (home_epoch != self._serial_epoch or _job_pausado):
+                            return falha("Sessao do Home alterada ou operacao interrompida.")
+                        if leitura_home is not None and (leitura_home is not self.capturar_posicao()
+                                or leitura_home.sessao != epoch or not leitura_home.mpos_valido or not leitura_home.recente()):
+                            return falha("Leitura inicial do Home mudou antes do Jog.")
                         if self._comando_pendente is not None:
                             return falha("Ja existe comando serial pendente.")
                         if leitura_xy is not None and _job_pausado:
@@ -229,6 +236,9 @@
                             else:
                                 self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
                                 return falha(linha)
+                        if contato_home is not None and linha.endswith(">"):
+                            # A callback pode cancelar Jog em tempo real; ainda exige ACK da linha.
+                            contato_home(linha)
                         registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
                     ack_ok = linha == "ok"
@@ -276,8 +286,8 @@
                     self._falha_protocolo_nolock(
                         f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
-    def consultar_configuracoes_grbl(self):
-        ok, resp = self.enviar_comando("$$", timeout=5.0, logar=True)
+    def consultar_configuracoes_grbl(self, *, home_epoch=None):
+        ok, resp = self.enviar_comando("$$", timeout=5.0, logar=True, home_epoch=home_epoch)
         if not ok:
             return False, resp, {}
         if not self.config_eeprom:

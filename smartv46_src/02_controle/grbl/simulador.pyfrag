@@ -7,6 +7,7 @@ class PortaSimulada:
         self.fila = deque([("Grbl 1.1h ['$' for help]", 0.0)])
         self.is_open = True
         self.ocupado_ate = 0.0
+        self._jogs = deque()
         self.tipo_movimento = "Run"
         self.estado = "Idle"
         self.perder_proximos_status = 0
@@ -156,8 +157,21 @@ class PortaSimulada:
                 raise ValueError("Falha virtual desconhecida ou valor invalido.")
         self._diag_registrar("SIM", f"{acao}: {eixo or ''} {valor if valor is not None else ''}".strip())
 
+    def _atualizar_jogs(self, agora):
+        """Interpolacao acelerada para testes, nao modelo de dinamica/encoder."""
+        while self._jogs:
+            inicio, fim, origem, destino = self._jogs[0]
+            if agora >= fim:
+                self.mpos[:] = destino
+                self._jogs.popleft()
+            else:
+                fracao = max(0.0, min(1.0, (agora-inicio)/(fim-inicio)))
+                self.mpos[:] = [a+(b-a)*fracao for a,b in zip(origem,destino)]
+                break
+
     def write(self, dados):
         agora = time.perf_counter()
+        self._atualizar_jogs(agora)
         rotulo = {b"\x18": "Ctrl+X", b"\x85": "0x85 (cancelar Jog)"}.get(dados)
         self._diag_registrar("TX", rotulo or dados.decode("ascii", errors="backslashreplace").strip())
         if dados == b"?":
@@ -192,6 +206,8 @@ class PortaSimulada:
             self.fila.append((status, agora+atraso if atraso else 0.0))
             return
         if dados == b"!":
+            # Home usa parada/reset, nao retoma fila de Jog apos Hold.
+            self._jogs.clear()
             self.estado = "Hold"
             self.ocupado_ate = 0.0
             return
@@ -199,6 +215,7 @@ class PortaSimulada:
             self.estado = "Check" if self.check_mode else "Idle"
             return
         if dados == b"\x85":
+            self._jogs.clear()
             self.ocupado_ate = 0.0
             if self.estado == "Jog":
                 self.estado = "Idle"
@@ -228,6 +245,7 @@ class PortaSimulada:
             self.rapid_override_pct = 25
             return
         if dados == b"\x18":
+            self._jogs.clear()
             self.fila.clear()
             self.check_mode = False
             self.estado = "Idle"
@@ -376,16 +394,18 @@ class PortaSimulada:
                 mf = re.search(r"F([\d.]+)", corpo_jog)
                 if mf:
                     self.feed_atual = float(mf.group(1))
-                if mx:
-                    v = float(mx.group(1))
-                    self.mpos[0] = (self.mpos[0] + v) if inc else (v + self.wco[0])
-                if my:
-                    v = float(my.group(1))
-                    self.mpos[1] = (self.mpos[1] + v) if inc else (v + self.wco[1])
-                if mz:
-                    v = float(mz.group(1))
-                    self.mpos[2] = (self.mpos[2] + v) if inc else (v + self.wco[2])
-                self.ocupado_ate = max(agora, self.ocupado_ate) + self.TEMPO_MOVIMENTO_S
+                origem = tuple(self._jogs[-1][3]) if self._jogs else tuple(self.mpos)
+                destino = list(origem)
+                for indice, match in enumerate((mx,my,mz)):
+                    if match:
+                        v = float(match.group(1))
+                        destino[indice] = origem[indice]+v if inc else v+self.wco[indice]
+                inicio = max(agora, self._jogs[-1][1]) if self._jogs else agora
+                # Duracao acelerada, proporcional ao deslocamento; permite testar cancelamento parcial.
+                duracao = max(self.TEMPO_MOVIMENTO_S, math.dist(origem,destino)*60.0/max(self.feed_atual, 1.0)/12.0)
+                self.ocupado_ate = inicio+duracao
+                self._jogs.append((inicio,self.ocupado_ate,origem,tuple(destino)))
+                self.estado = "Jog"
                 self.fila.append(("ok", 0.0))
                 continue
 
