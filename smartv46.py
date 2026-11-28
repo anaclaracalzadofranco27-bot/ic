@@ -53,7 +53,7 @@ except ImportError:
 # =============================================================================
 # CONFIGURAÇÕES E CONSTANTES GLOBAIS (SINCRONIZADAS COM A FOTO / SMARTV13)
 # =============================================================================
-PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
+PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM1")
 BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
@@ -1663,7 +1663,7 @@ class ControladorGRBL:
         self.config_eeprom = {}
 
     def listar_portas_disponiveis(self):
-        portas = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "SIMULADO"]
+        portas = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "SIMULADO"]
         if serial is not None and hasattr(serial, "tools"):
             try:
                 for p in serial.tools.list_ports.comports():
@@ -1713,7 +1713,7 @@ class ControladorGRBL:
                 return False
             else:
                 candidatas = [porta]
-                for p_alt in ("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
                     if p_alt not in candidatas and os.path.exists(p_alt):
                         candidatas.append(p_alt)
                 conectou_real = False
@@ -5208,8 +5208,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label for="sel-porta-grbl">Conexões USB</label>
         <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
         <select id="sel-porta-grbl">
+          <option value="/dev/ttyACM1" selected>GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
-          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
           <option value="SIMULADO">GRBL: SIMULADO</option>
         </select>
