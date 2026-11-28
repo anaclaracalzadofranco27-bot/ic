@@ -170,7 +170,7 @@ def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
     x0,x1,y0,y1=map(float,(x_min,x_max,y_min,y_max))
     a,b,c,d=AREA_Z_MAXIMA
     if not (a<=x0<x1<=b and c<=y0<y1<=d):
-        raise ValueError("Area deve estar dentro dos limites Z informados.")
+        raise ValueError("Area de plotagem deve estar dentro do envelope XY da maquina.")
     anterior=(PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX)
     PLOT_X_MIN,PLOT_X_MAX,PLOT_Y_MIN,PLOT_Y_MAX=x0,x1,y0,y1
     if obter_indices_janela_plotagem() is None:

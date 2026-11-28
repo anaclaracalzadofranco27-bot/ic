@@ -110,7 +110,7 @@ Foram removidos os dois fragmentos de compatibilidade, a calibracao ABCD/Y2, esp
 
 ## Coordenadas e protecoes
 
-X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A area Z de testes informada pelo operador e X -211,6 a -124 e Y 44,7 a 177,7 mm, tanto na maquina real como no simulador. O passo dos pinos e 3 mm. Home pelas chaves, grade com origem no Home, GPIOs em repouso fora de operacao e verificacoes de chegada permanecem. Nao envie o G-code hibrido diretamente ao GRBL.
+X logico negativo corresponde a X nativo GRBL positivo; Y nao muda. O envelope XY vai de X -211,6 a 0 e Y 0 a 177,7 mm. A janela inicial Z de testes informada pelo operador e X -211,6 a -124 e Y 44,7 a 177,7 mm, tanto na maquina real como no simulador. Os quatro valores sao editaveis na interface em Area de plotagem > Aplicar, dentro do envelope XY. A nova janela determina onde os acionamentos normais de Z sao permitidos e recompila a matriz carregada. A mudanca vale na sessao atual; ao reiniciar, voltam os valores iniciais. Antes de mudar a janela na maquina real, confirme a area de pinos e o percurso fisico com Z desligado. O passo dos pinos e 3 mm. Home pelas chaves, grade com origem no Home, GPIOs em repouso fora de operacao e verificacoes de chegada permanecem. Nao envie o G-code hibrido diretamente ao GRBL.
 
 A reorganizacao nao altera firmware nem parametros de movimento, e nao constitui validacao de seguranca mecanica. Teste primeiro em simulacao e valide a bancada com protecoes fisicas independentes antes da operacao real.
 

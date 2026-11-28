@@ -15,18 +15,29 @@ class SmartV46Tests(unittest.TestCase):
         self.assertFalse(m.fora_dos_limites(-124, 44.7))
         self.assertTrue(m.fora_dos_limites(124, 44.7))
 
-    def test_area_de_testes_compartilhada(self):
-        from unittest.mock import patch
+    def test_area_de_testes_compartilhada_e_editavel(self):
         limites = (-211.6,-124.0,44.7,177.7)
+        nova = (-87.6,0.0,0.0,133.0)
+        envelope = (m.XY_X_MIN,m.XY_X_MAX,m.XY_Y_MIN,m.XY_Y_MAX)
         for simulado in (False, True):
-            with patch.object(m, 'SIMULADO', simulado):
-                self.assertEqual(m.AREA_Z_MAXIMA, limites)
+            with patch.multiple(m, SIMULADO=simulado, PLOT_X_MIN=limites[0],
+                                PLOT_X_MAX=limites[1], PLOT_Y_MIN=limites[2],
+                                PLOT_Y_MAX=limites[3], _matriz_bruta=None):
+                self.assertEqual(m.AREA_Z_MAXIMA, envelope)
                 self.assertEqual((m.PLOT_X_MIN,m.PLOT_X_MAX,m.PLOT_Y_MIN,m.PLOT_Y_MAX), limites)
                 self.assertEqual(m.ponto_home_xy(), (0.0,0.0))
                 self.assertFalse(m.ponto_na_janela_plotagem(0,0))
                 self.assertTrue(m.ponto_na_janela_plotagem(-150,48))
-                with self.assertRaises(ValueError):
-                    m.configurar_janela_plotagem(True, "encaixar", -211.6, 0, 44.7, 177.7)
+                estado = m.configurar_janela_plotagem(True, "encaixar", *nova)
+                self.assertEqual(tuple(estado[k] for k in ('plot_x_min','plot_x_max','plot_y_min','plot_y_max')), nova)
+                self.assertTrue(m.ponto_na_janela_plotagem(0,0))
+                self.assertFalse(m.ponto_na_janela_plotagem(-150,48))
+                self.assertEqual(m.obter_indices_janela_plotagem()[-1], 1350)
+                for invalida in ((-212,0,0,133),(-87.6,1,0,133),(-87.6,0,-1,133),
+                                 (-87.6,0,0,178),(-10,-20,0,30),(-1.2,-1,1,1.2)):
+                    with self.assertRaises(ValueError):
+                        m.configurar_janela_plotagem(True, "encaixar", *invalida)
+                    self.assertEqual((m.PLOT_X_MIN,m.PLOT_X_MAX,m.PLOT_Y_MIN,m.PLOT_Y_MAX),nova)
 
     def test_home_fora_da_area_e_pino_ativo_gera_z(self):
         mat = np.zeros(m.TAMANHO_MATRIZ, dtype=np.uint8)
