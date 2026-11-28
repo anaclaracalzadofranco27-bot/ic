@@ -275,6 +275,14 @@ class SmartV46Tests(unittest.TestCase):
         grbl.config_eeprom = {"$110":"150","$111":"2000"}
         self.assertGreaterEqual(grbl.estimar_timeout_xy(200, 0, 20000), 80.0 * m.FATOR_TIMEOUT_MOV + m.MARGEM_TIMEOUT_MOV_S)
 
+    def test_conexao_usb_abaixo_seletor_ia(self):
+        html = m.HTML_CONCEITUAL
+        painel = html.split('<section class="right-panel">',1)[1].split('<div id="trabalho-atual"',1)[0]
+        self.assertLess(painel.index('id="sel-profundidade"'), painel.index('id="sel-porta-grbl"'))
+        self.assertEqual(html.count('id="sel-porta-grbl"'),1)
+        self.assertEqual(html.count('id="status-porta-pill"'),1)
+        self.assertEqual(html.count('onclick="conectarPortas()"'),1)
+
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
         for aba in ('operacao', 'simulacao'):

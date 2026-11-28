@@ -172,6 +172,9 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     display: flex; flex-direction: column; padding: 10px; gap: 8px; min-height: 0; min-width: 0; overflow: hidden;
   }
   .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .conexoes-usb { width:min(100%, 420px); align-self:flex-end; flex-shrink:0; }
+  .conexoes-usb .card-title { flex-wrap:wrap; gap:4px; }
+  .conexoes-usb select { min-width:0; }
   .viz-split {
     display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 23%, 250px); gap: 10px; flex: 1; min-height: 0;
   }
@@ -387,24 +390,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
         </section>
         <section class="secao-operacao" id="sec-config" aria-label="Configurações">
-    <!-- PORTAS USB -->
-    <div class="card">
-      <div class="card-title">
-        <span>Conexões USB</span>
-        <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
-      </div>
-      <div class="row">
-        <select id="sel-porta-grbl">
-          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
-          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
-          <option value="SIMULADO">GRBL: SIMULADO</option>
-        </select>
-        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
-      </div>
-    </div>
-
-
         <div class="card">
           <div class="card-title">Diagnóstico GRBL</div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
@@ -497,6 +482,22 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
             <option value="binario">Binário (Z8)</option>
           </select>
         </label>
+      </div>
+    </div>
+    <!-- PORTAS USB -->
+    <div class="card conexoes-usb">
+      <div class="card-title">
+        <span>Conexões USB</span>
+        <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
+      </div>
+      <div class="row">
+        <select id="sel-porta-grbl">
+          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
+          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
+          <option value="SIMULADO">GRBL: SIMULADO</option>
+        </select>
+        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
       </div>
     </div>
     <div id="trabalho-atual" role="status" style="font-size:11px;color:#cbd5e1;margin:4px 2px 8px;overflow-wrap:anywhere;">Nenhum trabalho carregado</div>
