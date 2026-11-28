@@ -1370,9 +1370,18 @@ class PortaSimulada:
                 self.fila.append(("ok", 0.0))
                 continue
 
-            if up in ("G54", "G55", "G56", "G57", "G58", "G59"):
-                self.wcs_ativo = up
-                self.wco = list(self.wcs_offsets[up])
+            # Modais de preparacao podem compartilhar uma unica linha.
+            # Selecionar o WCS tambem quando G21/G90 acompanham G54.
+            modais = up.split()
+            if all(m in ("G20", "G21", "G90", "G91", "G54", "G55", "G56", "G57", "G58", "G59") for m in modais):
+                for modal in modais:
+                    if modal in self.wcs_offsets:
+                        self.wcs_ativo = modal
+                        self.wco = list(self.wcs_offsets[modal])
+                    elif modal in ("G20", "G21"):
+                        self.unidades = modal
+                    else:
+                        self.modo_distancia = modal
                 self.fila.append(("ok", 0.0))
                 continue
 
@@ -1540,7 +1549,6 @@ class ControladorGRBL:
         self.erro_serial = "Conecte ao GRBL."
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
-        self.wcs_ativo = "G54"
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -1550,7 +1558,6 @@ class ControladorGRBL:
             "eixo": "", "erro": "", "passos": 0,
         }
         self.config_eeprom = {}
-        self.estado_parser = "G0 G54 G17 G21 G90 G94"
 
     def listar_portas_disponiveis(self):
         portas = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "SIMULADO"]
@@ -1574,16 +1581,11 @@ class ControladorGRBL:
         with self.lock:
             with self._write_lock:
                 # Nao perder a informacao de uma transacao incerta ao reconectar.
-                self._exige_banner_reset = (self._exige_banner_reset
+                incerto = (self._exige_banner_reset
                     or self._comando_pendente is not None or self._status_pendente)
-                self._inicio_sem_banner_permitido = not self._exige_banner_reset
-                self._reset_sem_banner_permitido = False
-                self._serial_epoch += 1
-                self._serial_sincronizada = False
-                self._aguarda_banner = True
-                self._comando_pendente = None
-                self._status_pendente = False
-                self._faltas_status = 0
+                self._nova_sessao_serial_nolock(
+                    sincronizada=False, aguarda_banner=True,
+                    exige_banner=incerto, inicio_sem_banner=not incerto)
                 self.erro_serial = "Aguardando banner de inicializacao GRBL."
                 self._rx_buffer.clear()
                 self.config_eeprom = {}
@@ -1653,12 +1655,9 @@ class ControladorGRBL:
 
         status_grbl = self.preparar_grbl()
         registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
-        pronto, motivo = avaliar_status_para_mover(status_grbl)
-        if not pronto:
-            registrar_log(f"ATENCAO: {motivo}. Do jeito que esta, a trajetoria nao vai comecar.", "aviso")
-            if "fim de curso" in motivo:
-                registrar_log(DICA_FIM_DE_CURSO, "aviso")
-        return bool(pronto and status_grbl.startswith("<Idle"))
+        if not status_grbl:
+            registrar_log("GRBL nao preparado; consulte o motivo acima.", "aviso")
+        return bool(status_grbl)
 
     def _ler_linha_nolock(self, limite, interromper_se_abortado=False):
         """Preserva bytes parciais e separa todas as linhas LF/CRLF."""
@@ -1681,6 +1680,22 @@ class ControladorGRBL:
                     raise ValueError("Buffer serial excedeu 16 KiB sem processamento.")
         return ""
 
+    def _nova_sessao_serial_nolock(self, *, sincronizada, aguarda_banner=False,
+                                    exige_banner=False, inicio_sem_banner=False):
+        """Redefine os campos comuns de uma nova sessao, sob _write_lock.
+
+        Cada chamador conserva seu tratamento de banner, buffers e Home.
+        """
+        self._serial_epoch += 1
+        self._serial_sincronizada = sincronizada
+        self._aguarda_banner = aguarda_banner
+        self._exige_banner_reset = exige_banner
+        self._inicio_sem_banner_permitido = inicio_sem_banner
+        self._reset_sem_banner_permitido = False
+        self._comando_pendente = None
+        self._status_pendente = False
+        self._faltas_status = 0
+
     def _falha_protocolo_nolock(self, motivo, epoch=None):
         """Confirmacao incerta bloqueia novos comandos ate reset/banner."""
         with self._write_lock:
@@ -1701,17 +1716,8 @@ class ControladorGRBL:
         with self._write_lock:
             if epoch != self._serial_epoch or not (self._aguarda_banner or self._serial_sincronizada):
                 return False
-            self._serial_epoch += 1
-            self._serial_sincronizada = True
-            self._aguarda_banner = False
-            self._exige_banner_reset = False
-            self._inicio_sem_banner_permitido = False
-            self._reset_sem_banner_permitido = False
-            self._comando_pendente = None
-            self._status_pendente = False
-            self._faltas_status = 0
+            self._nova_sessao_serial_nolock(sincronizada=True)
             self.config_eeprom = {}
-            self.estado_parser = ""
             self.erro_serial = ""
             self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.", estado_grbl="RESET")
         registrar_terminal("RX", linha, "ok")
@@ -1915,15 +1921,7 @@ class ControladorGRBL:
                 amostra = b
             with self._write_lock:
                 verificar()
-                self._serial_epoch += 1
-                self._serial_sincronizada = True
-                self._aguarda_banner = False
-                self._inicio_sem_banner_permitido = False
-                self._reset_sem_banner_permitido = False
-                self._exige_banner_reset = False
-                self._status_pendente = False
-                self._faltas_status = 0
-                self.estado_parser = modal
+                self._nova_sessao_serial_nolock(sincronizada=True)
                 self.erro_serial = ""
                 self.invalidar_home_xy("Comunicacao confirmada; novo Home necessario.",estado_grbl=amostra[0])
                 if not self._parse_status(ultimo):
@@ -2374,14 +2372,22 @@ class ControladorGRBL:
         pronto, motivo = avaliar_status_para_mover(status)
         if not pronto:
             registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
-            return status
-        for comando in ("G21", "G90", "G54"):
-            ok, msg = self.enviar_comando(comando, logar=False)
-            if not ok:
-                registrar_log(f"GRBL recusou {comando}: {msg}", "erro")
-                return ""
+            if "fim de curso" in motivo:
+                registrar_log(DICA_FIM_DE_CURSO, "aviso")
+            return ""
+        comando = "G21 G90 G54"
+        ok, msg = self.enviar_comando(comando, logar=False)
+        if not ok:
+            registrar_log(f"GRBL recusou {comando}: {msg}", "erro")
+            return ""
         status = ler_status_com_retentativa(self)
-        return status if avaliar_status_para_mover(status)[0] else ""
+        pronto, motivo = avaliar_status_para_mover(status)
+        if not pronto:
+            registrar_log(f"GRBL nao esta pronto apos preparacao: {motivo}", "erro")
+            if "fim de curso" in motivo:
+                registrar_log(DICA_FIM_DE_CURSO, "aviso")
+            return ""
+        return status
 
     def enviar_byte_tempo_real(self, byte_cmd, descricao=""):
         if not self.ser:
@@ -2401,32 +2407,6 @@ class ControladorGRBL:
         except Exception:
             return False
 
-    def enviar_override_tempo_real(self, tipo):
-        mapa = {
-            "feed_100": (b"\x90", "Feed Override: 100% (0x90)"),
-            "feed_+10": (b"\x91", "Feed Override: +10% (0x91)"),
-            "feed_-10": (b"\x92", "Feed Override: -10% (0x92)"),
-            "feed_+1": (b"\x93", "Feed Override: +1% (0x93)"),
-            "feed_-1": (b"\x94", "Feed Override: -1% (0x94)"),
-            "rapid_100": (b"\x95", "Rapid Override: 100% (0x95)"),
-            "rapid_50": (b"\x96", "Rapid Override: 50% (0x96)"),
-            "rapid_25": (b"\x97", "Rapid Override: 25% (0x97)"),
-            "jog_cancel": (b"\x85", "Jog Cancel em Tempo Real (0x85)"),
-        }
-        if tipo in mapa:
-            b_cmd, desc = mapa[tipo]
-            ok = self.enviar_byte_tempo_real(b_cmd, desc)
-            self.atualizar_status()
-            return ok
-        return False
-
-    def cancelar_jog(self):
-        # Jog manual usa G1; 0x85 sozinho cancela somente $J.
-        return self.parar_grbl()
-
-    def soft_reset(self):
-        return self.parar_grbl()
-
     def controlar_pausa(self, pausar):
         global _job_pausado
         with _job_lock:
@@ -2437,10 +2417,15 @@ class ControladorGRBL:
             return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
         if tipo not in ("job", "manual_xy"):
             return False, "Nenhum movimento XY ou job ativo para pausar/retomar."
+        def operacao_interrompida():
+            # Chamado somente sob _job_lock, antes e depois da escrita.
+            return (operacao_cancelada() or _paradas_em_curso
+                    or _geracao_operacao != geracao or _tipo_operacao != tipo)
+
         try:
             with self._write_lock:
                 with _job_lock:
-                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                    if operacao_interrompida():
                         return False, "Operacao interrompida; retomada bloqueada."
                     if not pausar and not _job_pausado:
                         return False, "Operacao nao esta pausada."
@@ -2453,7 +2438,7 @@ class ControladorGRBL:
                 if enviados is not None and enviados != len(dado):
                     raise RuntimeError("Escrita parcial")
                 with _job_lock:
-                    if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao or _tipo_operacao != tipo:
+                    if operacao_interrompida():
                         return False, "Operacao interrompida durante a solicitacao."
                     if not pausar:
                         _job_pausado = False
@@ -2478,15 +2463,7 @@ class ControladorGRBL:
                 # Diferencia reset apos report perdido de reset com ACK
                 # de linha incerto. Neste ultimo caso banner continua obrigatorio.
                 incerto = self._exige_banner_reset or self._comando_pendente is not None
-                self._serial_epoch += 1
-                self._serial_sincronizada = False
-                self._aguarda_banner = False
-                self._exige_banner_reset = incerto
-                self._inicio_sem_banner_permitido = False
-                self._reset_sem_banner_permitido = False
-                self._comando_pendente = None
-                self._status_pendente = False
-                self._faltas_status = 0
+                self._nova_sessao_serial_nolock(sincronizada=False, exige_banner=incerto)
                 self.erro_serial = "Parada solicitada; aguardando novo banner GRBL."
                 self.invalidar_home_xy("Abortar/Reset GRBL: nova sessao serial")
                 porta = self.ser
@@ -2514,29 +2491,29 @@ class ControladorGRBL:
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True, registrar_no_terminal=True):
+    def enviar_comando(self, comando, timeout=None, logar=True):
         if not self.ser:
             return False, "Desconectado"
         cmd_limpo = comando.strip()
         if not cmd_limpo:
             return True, ""
-        if cmd_limpo.upper() == "$H":
-            return False, "Homing $H exige eixo Z nesse firmware. Use Home XY por chaves no SmartV42."
+        cmd_upper = cmd_limpo.upper()
+        if cmd_upper == "$H":
+            return False, "Homing $H exige eixo Z nesse firmware. Use Home XY por chaves no SmartV46."
         # Todas as entradas GRBL (inclusive terminal e jog) obedecem a separacao do Z GPIO.
-        if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_limpo.upper()):
+        if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_upper):
             return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
 
         ajuste_xy = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:\.\d+)?)", cmd_limpo)
         if re.match(r"^\$(?:100|101|110|111|120|121)\s*=", cmd_limpo) and (
-                not ajuste_xy or not math.isfinite(float(ajuste_xy[2])) or float(ajuste_xy[2]) <= 0):
+                not ajuste_xy or not 0 < float(ajuste_xy[2]) < math.inf):
             return False, "Parametro de calibracao XY deve ser positivo e finito."
         timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
-        if registrar_no_terminal:
-            registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
+        registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
 
         linhas_resposta = []
         with self.lock:
-            if z_em_execucao.is_set() and cmd_limpo.upper() not in ("$$", "$G", "$#", "$I", "$N"):
+            if z_em_execucao.is_set() and cmd_upper not in ("$$", "$G", "$#", "$I", "$N"):
                 return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
@@ -2544,7 +2521,7 @@ class ControladorGRBL:
                 if not self._garantir_sessao_nolock(2.5):
                     return False, self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home."
             if ajuste_xy:
-                if (_tipo_operacao == "job") or _tipo_operacao not in (None, "manual") or _paradas_em_curso:
+                if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return False, "Calibracao indisponivel durante movimento, Home ou job."
                 status = self._status_parado_nolock()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
@@ -2552,7 +2529,7 @@ class ControladorGRBL:
                         or self._comando_pendente is not None or operacao_cancelada()):
                     return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
             if self._status_pendente:
-                consulta = cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N", "$X")
+                consulta = cmd_upper in ("$$", "$G", "$#", "$I", "$N", "$X")
                 status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
@@ -2575,8 +2552,8 @@ class ControladorGRBL:
                             n = self.ser.write(dados)
                             if n is not None and n != len(dados):
                                 raise OSError("Escrita serial parcial")
-                            if (cmd_limpo.upper().startswith("$J=")
-                                    or re.search(r"\bG0?[01](?![\d.])", cmd_limpo.upper())):
+                            if (cmd_upper.startswith("$J=")
+                                    or re.search(r"\bG0?[01](?![\d.])", cmd_upper)):
                                 self._invalidar_leitura_posicao()
                             break
                     abortar_job_evento.wait(0.05)
@@ -2592,7 +2569,7 @@ class ControladorGRBL:
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
-                            if cmd_limpo.upper() in ("$$", "$G", "$#", "$I", "$N") and linha.startswith("<Alarm"):
+                            if cmd_upper in ("$$", "$G", "$#", "$I", "$N") and linha.startswith("<Alarm"):
                                 self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")
                             else:
                                 self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
@@ -2616,33 +2593,27 @@ class ControladorGRBL:
                                 if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
                         if linha == "ok":
-                            if registrar_no_terminal:
-                                registrar_terminal("RX", "ok", "ok")
+                            registrar_terminal("RX", "ok", "ok")
                             if logar:
                                 registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
                             return True, "\n".join(linhas_resposta)
                         msg = explicar_erro_grbl(linha)
                         registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
-                        if registrar_no_terminal:
-                            registrar_terminal("RX", msg, "erro")
+                        registrar_terminal("RX", msg, "erro")
                         return False, msg
                     if linha.startswith("ALARM:"):
                         msg = explicar_alarme(linha)
                         self._falha_protocolo_nolock(msg, epoch)
                         return False, msg
                     linhas_resposta.append(linha)
-                    if registrar_no_terminal:
-                        registrar_terminal("RX", linha, "info")
+                    registrar_terminal("RX", linha, "info")
                     if cmd_limpo == "$$":
                         m_cfg = re.match(r"^\$(\d+)=([+-]?\d+(?:\.\d+)?)\s*(?:\(.*\))?$", linha)
                         if m_cfg:
                             cfg_nova["$" + m_cfg.group(1)] = m_cfg.group(2)
-                    if linha.startswith("[GC:"):
-                        self.estado_parser = linha.strip("[]")[3:]
                 return False, f"Sem confirmacao de '{cmd_limpo}'; nao reenviar automaticamente."
             except Exception as exc:
-                if registrar_no_terminal:
-                    registrar_terminal("RX", f"Erro serial: {exc}", "erro")
+                registrar_terminal("RX", f"Erro serial: {exc}", "erro")
                 return False, str(exc)
             finally:
                 if enviado and epoch == self._serial_epoch and self._serial_sincronizada:
@@ -2657,15 +2628,6 @@ class ControladorGRBL:
             return False, "GRBL nao retornou parametros $$ validos.", {}
         return True, resp, dict(self.config_eeprom)
 
-    def gravar_parametro_grbl(self, codigo, valor):
-        chave = str(codigo).strip()
-        if not chave.startswith("$"):
-            chave = f"${chave}"
-        cmd = f"{chave}={valor}"
-        ok, resp = self.enviar_comando(cmd, timeout=5.0, logar=True)
-        if ok:
-            self.config_eeprom[chave] = str(valor)
-        return ok, resp
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, dz=0.0, feed=None):
         if dz or not all(math.isfinite(v) for v in (dx,dy)):
@@ -3451,7 +3413,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         return {"ok": True, "resposta": "Tabela de pulsos por nivel atualizada.", "config_z": cfg, "atualizar_matriz": True}
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
-        ok = ctrl_grbl.soft_reset()
+        ok = ctrl_grbl.parar_grbl()
         return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
@@ -3476,9 +3438,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
     if ajuste:
         codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
-        if not math.isfinite(float(valor)) or float(valor) <= 0:
-            return {"ok": False, "resposta": "Informe um valor positivo e finito."}
-        ok, resp = ctrl_grbl.gravar_parametro_grbl(codigo, valor)
+        ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=5.0, logar=True)
         if ok:
             msg = f"${codigo}={valor} gravado no GRBL."
             if codigo in ("100", "101"):
@@ -3489,7 +3449,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
-    ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True, registrar_no_terminal=True)
+    ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
     if up not in ("$$", "$#", "$G", "$I", "$N"):
         ctrl_grbl.atualizar_status()
@@ -6327,11 +6287,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
-        if acao == "ler_settings_grbl":
-            ok, detalhe, cfg = _grbl_global.consultar_configuracoes_grbl()
-            linhas = [f"{k}={v}" for k, v in cfg.items()]
-            self._enviar_json({"ok": ok, "linhas": linhas, "erro": None if ok else detalhe}, 200 if ok else 409)
-            return
 
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
