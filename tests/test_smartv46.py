@@ -305,6 +305,13 @@ class SmartV46Tests(unittest.TestCase):
             self.assertNotIn(f'id="tab-{secao}"', html)
             self.assertNotIn(f'id="aba-{secao}"', html)
             self.assertEqual(principal.count(f'id="sec-{secao}"'), 1)
+        ordem = ('id="sec-area"', 'Movimentação manual', 'Mover para coordenadas XY', 'onclick="testarXY44()"', 'id="inp-feed"', 'id="sec-z"', 'Diagnóstico GRBL')
+        indices = [principal.index(item) for item in ordem]
+        self.assertEqual(indices, sorted(indices))
+        linha_xy = principal.split('class="card teste-feed-xy"',1)[1].split('</section>',1)[0]
+        self.assertIn('onclick="testarXY44()"', linha_xy)
+        self.assertIn('id="inp-feed"', linha_xy)
+        self.assertIn('onclick="salvarFeedXY()"', linha_xy)
         self.assertNotIn('id="diag-op"', principal)
         self.assertIn('id="diag-op"', html.split('<div id="aba-simulacao"',1)[1])
         self.assertIn('class="controles-fixos"', html)
