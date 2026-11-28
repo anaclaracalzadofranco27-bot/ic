@@ -5055,14 +5055,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
 
         <div class="card">
-          <div class="card-title">Velocidade XY</div>
-          <div class="row">
-            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
-            <input type="number" id="inp-feed" value="900" step="50" min="50" max="5000">
-            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
-          </div>
-        </div>
-        <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
       <div style="font-size:10px;">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado. G54 é definido após liberar as chaves.</div>
@@ -5434,14 +5426,6 @@ async function salvarConfigCabecote() {
   await carregarEstadoInicial();
 }
 
-async function salvarFeedXY() {
-  const feed = document.getElementById('inp-feed').valueAsNumber;
-  if (!Number.isFinite(feed)||feed<50||feed>5000) { alert('Informe o Feed entre 50 e 5000 mm/min.'); return; }
-  const resp = await apiPost('config_feed_xy', {feed});
-  if (!resp.ok) { alert(resp.erro || 'Feed invalido'); return; }
-  await carregarEstadoInicial();
-}
-
 async function iniciarJob() {
   if (revisaoProjeto === null) { alert('Atualize o estado antes de iniciar uma plotagem.'); return; }
   if (!descricaoTrabalho) { alert('Carregue uma imagem ou um G-code antes de iniciar.'); return; }
@@ -5703,7 +5687,6 @@ function desenharPrimeiroDeslocamento(ctx, projetar) {
 async function carregarEstadoInicial() {
   const res = await fetch('/api/matrix');
   const d = await res.json();
-  if (Number.isFinite(d.feed_rate)) document.getElementById('inp-feed').value = d.feed_rate;
   if (d.config_z) {
     const z = d.config_z;
     document.getElementById('inp-on-ms').value = z.z_on_ms;
@@ -6160,7 +6143,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 primeiro_deslocamento = (gcode_preview["primeiro_deslocamento"] if gcode_preview is not None else
                     [list(partida), [_trajetoria_atual[0]["x_mm"], _trajetoria_atual[0]["y_mm"]]] if _trajetoria_atual else None)
             self._enviar_json({
-                "feed_rate": FEED_RATE, "config_z": obter_estado_config_z(),
+                "config_z": obter_estado_config_z(),
                 "primeiro_deslocamento": primeiro_deslocamento,
                 "partida_previa_confirmada": partida_confirmada,
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
@@ -6215,7 +6198,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
     def do_POST(self):
-        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE
+        global _job_pausado, MODO_PROFUNDIDADE
         tamanho = int(self.headers.get("Content-Length", 0))
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
@@ -6276,7 +6259,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, _imagem_origem
 
         if acao == "simulacao_diagnostico":
             porta = obter_porta_diagnostico_virtual(_grbl_global)
@@ -6431,17 +6414,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if _matriz_atual is not None:
                 atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({"ok": True})
-            return
-
-        if acao == "config_feed_xy":
-            feed_novo = float(dados["feed"])
-            if not math.isfinite(feed_novo) or not 50 <= feed_novo <= 5000:
-                raise ValueError("Feed deve estar entre 50 e 5000 mm/min.")
-            FEED_RATE = feed_novo
-            if _matriz_atual is not None:
-                atualizar_matriz_global(_matriz_bruta)
-            registrar_log(f"Feed XY configurado: {FEED_RATE:g} mm/min.", "ok")
-            self._enviar_json({"ok": True, "feed_rate": FEED_RATE})
             return
 
         if acao == "testar_trajetoria_xy":
