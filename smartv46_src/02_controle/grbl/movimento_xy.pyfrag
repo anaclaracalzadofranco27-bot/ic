@@ -29,7 +29,7 @@
             return False,"sentido Home incompativel",motivo_sentido
         if not self.ser or self.conexao_real==self.modo_simulacao or (SIMULADO and self.conexao_real):
             return False,"Desconectado","Conexao GRBL inconsistente."
-        if abortar_job_evento.is_set() or _job_abortar:
+        if abortar_job_evento.is_set():
             return False,"abortado","Movimento bloqueado pelo abortamento."
         x_mm,y_mm=float(x_mm),float(y_mm)
         vel=float(FEED_RATE if feed is None else feed)

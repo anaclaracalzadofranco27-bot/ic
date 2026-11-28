@@ -545,12 +545,32 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
         self.assertEqual((cfg.recuo,cfg.recuo_y),(2,6))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
-        for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":5},
+        ajustada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
+        self.assertEqual((ajustada.recuo,ajustada.recuo_y),(3.5,7.5))
+        for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":0},{"recuo":21},{"recuo_y":float("nan")},
                          {"coord_x":1},{"curso_x":301},{"feed":float("nan")}):
             with self.subTest(invalido=invalido), self.assertRaises(ValueError):
                 m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,**invalido)
         with self.assertRaises(ValueError):
             m.ConfiguracaoHomeXY.validar()
+
+    def test_home_recuo_editavel_api_e_interface(self):
+        from unittest.mock import Mock
+        handler = Mock()
+        with patch.object(m, 'iniciar_home_xy_em_background', return_value=(True, 'ok')) as iniciar:
+            m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
+                {'seguranca_confirmada': True, 'recuo_x': 3.5, 'recuo_y': 7.5})
+            self.assertEqual(iniciar.call_args.kwargs['recuo'], 3.5)
+            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 7.5)
+            m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
+                {'seguranca_confirmada': True, 'recuo_x': 0, 'recuo_y': 7.5})
+            self.assertEqual(iniciar.call_count, 1)
+        html = m.HTML_CONCEITUAL
+        self.assertIn('id="home-recuo-x"', html)
+        self.assertIn('id="home-recuo-y"', html)
+        funcao = html.split('async function homeAutomatico() {', 1)[1].split('async function irXY44()', 1)[0]
+        self.assertNotIn('confirm(', funcao)
+        self.assertIn('recuo_x:x,recuo_y:y', funcao)
 
     def test_verificar_g54_quatro_eixos(self):
         grbl = m.ControladorGRBL()
@@ -570,19 +590,19 @@ class SmartV46Tests(unittest.TestCase):
             # Contatos em distancias distintas exercitam busca simultanea e retomada de um eixo.
             grbl.ser.home_simulado_x = -3.0
             grbl.ser.home_simulado_y = -8.0
-            cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+            cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 ok,msg = grbl.executar_home_xy_chaves(**vars(cfg))
                 self.assertTrue(ok,msg)
                 jogs=[c.args[0] for c in escrever.call_args_list if c.args[0].startswith(b'$J=')]
                 self.assertTrue(jogs)
                 self.assertIn(b'X-3.000 Y-3.000 F300.0',jogs[0])
-                recuo_x=next(i for i,j in enumerate(jogs) if b'X2.000' in j and b' Y' not in j)
+                recuo_x=next(i for i,j in enumerate(jogs) if b'X3.500' in j and b' Y' not in j)
                 restantes=jogs[recuo_x+1:]
                 self.assertTrue(restantes)
                 self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
                 self.assertTrue(any(b'Y-3.000' in j for j in restantes))
-                self.assertTrue(any(b'Y6.000' in j for j in restantes))
+                self.assertTrue(any(b'Y7.500' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
