@@ -7,8 +7,10 @@
                     "XY-": (-1, -1), "XY+": (1, 1)}
         if (seguranca_confirmada is not True or not isinstance(direcao, str)
                 or direcao not in sentidos or isinstance(distancia, bool) or isinstance(feed, bool)
-                or distancia not in (0.5, 1.0, 2.0) or feed not in (30, 60, 120)):
+                or distancia not in (0.5, 1.0, 2.0, 10.0) or feed not in (30, 60, 120)):
             return False, "Confirme a bancada e selecione deslocamento e velocidade permitidos.", None
+        if distancia == 10.0 and (direcao.startswith("XY") or feed > 60):
+            return False, "Teste de 10 mm: selecione apenas um eixo e velocidade de 30 ou 60 mm/min.", None
         if not reservar_operacao("manual"):
             return False, "Maquina ocupada.", None
         tentou = False

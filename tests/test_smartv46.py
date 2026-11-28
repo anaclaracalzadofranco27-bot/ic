@@ -1131,7 +1131,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl.conectar('SIMULADO'))
             # Porta virtual com flags de bancada para exercitar o caminho fisico sem hardware.
             with patch.object(grbl,'conexao_real',True), patch.object(grbl,'modo_simulacao',False), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
-                for args in (('Y-',1,60,False), ('Z+',1,60,True), ('Y-',3,60,True), ('Y-',1,300,True)):
+                for args in (('Y-',1,60,False), ('Z+',1,60,True), ('Y-',3,60,True), ('Y-',1,300,True), ('XY-',10,60,True), ('Y-',10,120,True), ('Y-',11,60,True)):
                     self.assertFalse(grbl.diagnosticar_movimento_xy(*args)[0])
                 escrever.assert_not_called()
                 ok, msg, delta = grbl.diagnosticar_movimento_xy('Y-',1,60,True)
@@ -1144,6 +1144,16 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
                 self.assertIsNone(m._tipo_operacao)
                 self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+                # Teste de 10 mm sem contato virtual com a chave.
+                grbl.ser.home_simulado_y = -30.0
+                escrever.reset_mock()
+                ok, msg, delta = grbl.diagnosticar_movimento_xy('Y-',10,60,True)
+                self.assertTrue(ok,msg)
+                self.assertAlmostEqual(delta[1],-10,places=2)
+                self.assertAlmostEqual(delta[0],0,places=2)
+                self.assertEqual([v.args[0] for v in escrever.call_args_list if v.args[0].startswith(b'$J=')],[b'$J=G91 G21 Y-10.000 F60.0\n'])
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+                self.assertIn('<option value="10">10 (um eixo)</option>', m.HTML_CONCEITUAL)
                 grbl.ser.configurar_diagnostico('chave','acionada','Y')
                 escrever.reset_mock()
                 self.assertFalse(grbl.diagnosticar_movimento_xy('X+',1,60,True)[0])
