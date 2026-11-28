@@ -3,11 +3,10 @@
 # SmartV46: X logico negativo, X nativo GRBL positivo. Home nativo preservado.
 """
 SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
-Origem G54 (0,0). Area Z X[-211.6,-124.0], Y[44.7,177.7], passo de 3 mm.
+Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
-modo explicitamente armado; confirmacao da grade pode ocorrer no primeiro ponto
-do ciclo, antes de qualquer pulso Z. GRBL reporta
+confirmacao visual do primeiro pino no Home antes da plotagem automatica. GRBL reporta
 posicao estimada por passos, nao mede posicao mecanica real.
 """
 
@@ -86,7 +85,7 @@ def xy_logico_grbl(x, y):
     """Unica transformacao de trabalho; vale nos dois sentidos. Nao aplica ao MPos/Home."""
     return (-float(x) if float(x) != 0.0 else 0.0, float(y))
 
-MODELO_CALIBRACAO = "grade_cartesiana_3mm_X_negativo_Y_positivo"
+MODELO_CALIBRACAO = "grade_home_0_0_3mm_X_negativo_Y_positivo"
 
 def ponto_home_xy():
     return (0.0, 0.0)
@@ -101,22 +100,19 @@ def ponto_home_xy():
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
-PLOT_X_MIN = -211.6   # GRBL X = +124.0 + 87.6
-PLOT_X_MAX = -124.0   # GRBL X = +124.0 (distancia ate o inicio do eixo X)
-PLOT_Y_MIN = 44.7
-PLOT_Y_MAX = 177.7    # 44.7 + 133.0
-# Envelope conservador de transito entre origem e area Z; nao e curso mecanico medido.
+# Mesma extensao Z anterior, ancorada no canto inferior direito (Home).
+PLOT_X_MIN, PLOT_X_MAX = -87.6, 0.0
+PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
+# Envelope de transito anterior preservado; nao autoriza curso de 297 mm.
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
-AREA_Z_MAXIMA = (-211.6, -124.0, 44.7, 177.7)
-# Referencia PROVISORIA para previa; nunca libera Z real sem confirmacao.
-PINO_REF_X, PINO_REF_Y = -211.6, 44.7
+AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
+# Confirmacao visual no Home; invalidada em novo Home/reset/reconexao.
 PINO_REF_CONFIRMADO = False
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
-TEMPO_CONFIRMACAO_PINO_S = 120.0
 
 TIMEOUT_OK_GRBL = 5.0
 TIMEOUT_IDLE_GRBL = 10.0
@@ -249,10 +245,10 @@ def indice_para_mm_fisico(x_idx, y_idx):
 
 
 def origem_grade_cartesiana():
-    # Ancoragem em um pino medido, com passo fixo e sem escala/interpolacao.
-    p = PASSO_NOMINAL_MALHA_MM
-    return (PINO_REF_X + math.ceil((-297.0-PINO_REF_X)/p)*p,
-            PINO_REF_Y + math.floor((297.0-PINO_REF_Y)/p)*p)
+    # O pixel inferior direito (99,99) e o primeiro pino: G54 X0 Y0.
+    hx, hy = ponto_home_xy()
+    return (hx - (TAMANHO_MATRIZ[1]-1)*PASSO_NOMINAL_MALHA_MM,
+            hy + (TAMANHO_MATRIZ[0]-1)*PASSO_NOMINAL_MALHA_MM)
 
 
 def mm_fisico_para_indice(x_mm, y_mm):
@@ -287,10 +283,14 @@ def obter_indices_janela_plotagem():
     x0, y0 = origem_grade_cartesiana()
     p = PASSO_NOMINAL_MALHA_MM
     m = MARGEM_PLOTAGEM_MM
+    # Margem nos limites da janela; as linhas dos eixos do Home sao centros
+    # calibrados, nao uma borda externa da grade.
+    xmax = PLOT_X_MAX if PLOT_X_MAX == 0.0 else PLOT_X_MAX-m
+    ymin = PLOT_Y_MIN if PLOT_Y_MIN == 0.0 else PLOT_Y_MIN+m
     cols = [c for c in range(TAMANHO_MATRIZ[1])
-            if PLOT_X_MIN + m - 1e-9 <= x0+p*c <= PLOT_X_MAX-m+1e-9]
+            if PLOT_X_MIN + m - 1e-9 <= x0+p*c <= xmax+1e-9]
     rows = [r for r in range(TAMANHO_MATRIZ[0])
-            if PLOT_Y_MIN + m - 1e-9 <= y0-p*r <= PLOT_Y_MAX-m+1e-9]
+            if ymin - 1e-9 <= y0-p*r <= PLOT_Y_MAX-m+1e-9]
     if not cols or not rows:
         return None
     return cols[0], cols[-1], rows[0], rows[-1], len(cols)*len(rows)
@@ -334,7 +334,6 @@ def obter_estado_coordenadas():
     return {
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
         "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
-        "pino_ref": [PINO_REF_X,PINO_REF_Y],
         "envelope_xy": [XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX],
         "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
@@ -355,7 +354,6 @@ def obter_estado_coordenadas():
         "plot_y_min": PLOT_Y_MIN,
         "plot_y_max": PLOT_Y_MAX,
         "janela_indices": list(ind_j) if ind_j else None,
-        "avisos": avisos_referencia_grade(),
     }
 
 
@@ -744,7 +742,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     # referencia XY, area e centro nominal do pino.
     plotagem = (_tipo_operacao == "job") or alvo_xy is not None
     if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
-        return False, "Plotagem: confirme a referencia da grade no primeiro pino."
+        return False, "Plotagem: confirme o primeiro pino no Home (0,0)."
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
@@ -1068,8 +1066,7 @@ def fora_dos_limites(x_mm, y_mm):
                 XY_Y_MIN-0.000001 <= y_mm <= XY_Y_MAX+0.000001)
 
 
-def avisos_referencia_grade():
-    return [] if PINO_REF_CONFIRMADO else ["Grade provisoria: o ciclo pode iniciar no Home; confirme o alinhamento no primeiro ponto antes de pulsar Z."]
+
 
 
 class PortaSimulada:
@@ -3939,7 +3936,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
     linhas_gcode = [
         "G21 ; unidades em mm",
         "G90 ; posicionamento absoluto",
-        "G54 ; coordenadas LOGICAS Smart Matrix: X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
+        "G54 ; SMARTV46_HOME_PINO_0_0; X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
     ] if pontos else []
 
     trajetoria_ui = []
@@ -4045,7 +4042,6 @@ _job_progresso = {
     "gpio_atual": 0,
     "pulsos_atuais": 0,
     "inicio_ts": 0.0,
-    "aguardando_primeiro_pino": None,
 }
 
 
@@ -4059,6 +4055,8 @@ def analisar_gcode_hibrido(texto):
         raise ValueError("Arquivo G-code vazio.")
     if len(texto.encode("utf-8")) > 3_000_000:
         raise ValueError("Arquivo G-code excede 3 MB.")
+    if "coordenadas LOGICAS Smart Matrix:" in texto:
+        raise ValueError("G-code gerado com origem antiga. Recompile a imagem usando Home = primeiro pino (0,0).")
     linhas = texto.splitlines()
     if len(linhas) > 80_000:
         raise ValueError("Limite de 80.000 linhas excedido.")
@@ -4282,7 +4280,7 @@ def validar_programa_antes_movimento(grbl, programa):
 def assinatura_geometria_execucao():
     """Assinatura da geometria, janela e GPIO usada durante um job."""
     return (
-        (PINO_REF_X, PINO_REF_Y, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
+        (ponto_home_xy(), PASSO_NOMINAL_MALHA_MM, TAMANHO_MATRIZ, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
         bool(USAR_JANELA_PLOTAGEM),
         float(PLOT_X_MIN), float(PLOT_X_MAX), float(PLOT_Y_MIN), float(PLOT_Y_MAX),
         tuple(PINOS_GPIO_Z),
@@ -4356,59 +4354,24 @@ def aguardar_apos_z(segundos):
         abortar_job_evento.wait(min(0.05, restante))
 
 
-def aguardar_confirmacao_primeiro_pino(grbl, x, y):
-    """Permite transito desde Home sem liberar pulsos em grade nao confirmada."""
-    if obter_modo_z_efetivo() != "completo" or PINO_REF_CONFIRMADO:
-        return
-    alvo = [float(x), float(y)]
-    _job_progresso["aguardando_primeiro_pino"] = alvo
-    registrar_log(f"Primeiro ponto X{x:.3f} Y{y:.3f}: confirme alinhamento visual na interface. Z em repouso.", "aviso")
-    limite = time.monotonic() + TEMPO_CONFIRMACAO_PINO_S
-    proxima_leitura = 0.0
-    try:
-        while not PINO_REF_CONFIRMADO:
-            if abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
-                raise RuntimeError("Confirmacao do primeiro pino cancelada.")
-            if not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
-                raise RuntimeError("Referencia Home ou modo Z invalido durante confirmacao.")
-            if time.monotonic() >= limite:
-                raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
-            if not _job_pausado and time.monotonic() >= proxima_leitura:
-                st = ler_status_com_retentativa(grbl)
-                leitura = grbl.capturar_posicao()
-                if (not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st
-                        or not grbl.posicao_trabalho_confirmada(leitura)
-                        or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
-                    raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
-                proxima_leitura = time.monotonic() + 0.5
-        if abortar_job_evento.is_set():
-            raise RuntimeError("Job abortado antes do primeiro pulso.")
-    finally:
-        _job_progresso["aguardando_primeiro_pino"] = None
-
-
-def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
-    """Confirma a grade planejada sem alterar coordenadas ou recompilar o job."""
+def confirmar_pino_home(grbl, confirmado):
+    """Confirmacao visual explicita em G54 (0,0), sem mover nem acionar Z."""
     global PINO_REF_CONFIRMADO
-    alvo = _job_progresso.get("aguardando_primeiro_pino")
-    if confirmado is not True or _tipo_operacao != "job" or alvo is None or alvo_esperado != alvo:
-        raise ValueError("Nao ha primeiro pino deste ciclo aguardando confirmacao.")
-    if abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
-        raise RuntimeError("Ciclo interrompido ou Z nao armado.")
+    if confirmado is not True or _tipo_operacao != "manual" or operacao_cancelada():
+        raise ValueError("Confirme o alinhamento no Home com a maquina parada.")
+    if not grbl.home_xy_referenciado:
+        raise RuntimeError("Execute Home XY antes de confirmar o primeiro pino.")
     st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
-    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
-        raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
-    x, y = leitura.wpos[:2]
-    if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
-        raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
+    if (not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY")
+            or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura)
+            or math.hypot(*leitura.wpos[:2]) > TOL_POSICAO_XY_MM):
+        raise RuntimeError("Confirme Idle, chaves livres e posicao (0,0).")
     with _job_lock:
-        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or _tipo_operacao != "job"
-                or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
-                or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
-            raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
+        if operacao_cancelada() or not grbl.posicao_trabalho_confirmada(leitura):
+            raise RuntimeError("Home invalidado durante confirmacao.")
         PINO_REF_CONFIRMADO = True
-    registrar_log("Grade confirmada no primeiro ponto. Pulsos Z sujeitos aos intertravamentos normais.", "ok")
+    registrar_log("Primeiro pino confirmado no Home (0,0).", "ok")
     return True
 
 
@@ -4456,7 +4419,6 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError("Z interrompido durante pausa de assentamento.")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z bloqueado por pausa/abortamento.")
-        aguardar_confirmacao_primeiro_pino(grbl, x, y)
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido antes do pulso.")
         nivel = int(bloco["nivel"])
@@ -4513,6 +4475,9 @@ class MotorExecucaoGCode:
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
+                if modo_z != "simulacao" and not PINO_REF_CONFIRMADO:
+                    registrar_log("Confirme o primeiro pino no Home (0,0) antes da plotagem.", "erro")
+                    return False
                 if modo_z not in ("simulacao", "completo", "teste_xy"):
                     registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
@@ -4558,7 +4523,7 @@ class MotorExecucaoGCode:
                 "pulsos_por_nivel": list(config_job.pulsos_por_nivel),
                 "espera_apos_z_ms": config_job.espera_apos_z_ms,
             },
-            "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
+            "erro": "", "concluido": False,
         })
         try:
             if operacao_cancelada():
@@ -4614,7 +4579,7 @@ class MotorExecucaoGCode:
             # que o operador altere um modo manual entre trabalhos.
             if MODO_Z_FISICO_HABILITADO or reles_z:
                 bloquear_z_fisico("Operacao encerrada")
-            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
+            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0})
             liberar_operacao()
 
 
@@ -4902,7 +4867,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
       <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button></div>
-      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
+      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPinoHome()">Confirmar pino no Home</button></div>
 
     </div>
     </div>
@@ -4957,13 +4922,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
+        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
+        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
       </div>
       <div class="row">
         <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
@@ -5082,15 +5047,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
             <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
             <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
           </div>
-          <div style="font-size:10px;color:var(--muted);margin-top:4px;">Velocidade solicitada; limitada pelo GRBL ($110/$111).</div>
-        </div>
-        <div class="card">
-          <div class="card-title">Sentidos do Home XY</div>
-      <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
-      <div style="font-size:10px;">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado. G54 é definido após liberar as chaves.</div>
-      <div id="v44-ref" style="font-size:10px;color:var(--muted);">Origem da grade</div>
-      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
-
         </div>
         <div class="card">
           <div class="card-title">Diagnóstico GRBL</div>
@@ -5423,12 +5379,9 @@ async function irXY44(){
   if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
   const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
 }
-let primeiroPinoPendente44 = null;
-async function confirmarPrimeiroPino44(){
-  const alvo = primeiroPinoPendente44;
-  if(!alvo) return;
-  if(!confirm(`O cabecote esta fisicamente alinhado ao centro do pino X${alvo[0]} Y${alvo[1]}? Ao confirmar, os pulsos Z poderao iniciar imediatamente. Se nao estiver alinhado, aborte e calibre a grade.`)) return;
-  const r=await apiPost('confirmar_primeiro_pino_job',{confirmado:true,alvo});
+async function confirmarPinoHome(){
+  if(!confirm('O cabeçote está fisicamente centralizado no primeiro pino, no Home (0,0)? Confirme somente após verificar o alinhamento.')) return;
+  const r=await apiPost('confirmar_pino_home',{confirmado:true});
   if(!r.ok)alert(r.erro); await atualizarStatus();
 }
 async function testarXY44(){
@@ -5639,7 +5592,7 @@ function desenharMatriz() {
       ctx.fillText(`(${Number(xMax).toFixed(2)}, ${Number(yBase).toFixed(2)})`, W - pad - 88, H - 8);
     }
 
-    // A origem de trabalho nao e necessariamente um centro de pino.
+    // Home (0,0) e o primeiro centro da grade.
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
@@ -5650,20 +5603,8 @@ function desenharMatriz() {
     ctx.fillRect(hx-3, hy-3, 6, 6);
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText('Home (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
+    ctx.fillText('Home / pino (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
     ctx.restore();
-    // Pino de referencia e um ponto independente, nao altera o Home.
-    if (Array.isArray(configCoord.pino_ref)) {
-      const [rx,ry] = projetar(...configCoord.pino_ref);
-      ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(rx-4, ry-4, 8, 8);
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = '10px monospace';
-      ctx.fillText('Origem da grade', rx+7, ry+15);
-      ctx.restore();
-    }
     if (posCabecote.valido) {
       const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle = '#f43f5e';
@@ -5702,11 +5643,7 @@ function desenharMatriz() {
     desenharPrimeiroDeslocamento(ctx, isoXY);
     const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
     ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
-    ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
-    if (Array.isArray(configCoord.pino_ref)) {
-      const [rx,ry]=isoXY(...configCoord.pino_ref);
-      ctx.strokeStyle='#38bdf8';ctx.strokeRect(rx-4,ry-4,8,8);
-    }
+    ctx.font='11px monospace';ctx.fillText('Home / pino (0,0)',hx+8,hy+14);
     if (posCabecote.valido) {
       const [cx,cy]=isoXY(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle='#f43f5e';ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.stroke();
@@ -5745,7 +5682,6 @@ async function carregarEstadoInicial() {
   }
   if (d.coord) {
     configCoord = d.coord;
-    document.getElementById('v44-ref').textContent = 'Origem da grade: ' + d.coord.pino_ref.join(', ');
     if (d.coord.plot_x_min !== undefined) document.getElementById('inp-plot-xmin').value = d.coord.plot_x_min;
     if (d.coord.plot_x_max !== undefined) document.getElementById('inp-plot-xmax').value = d.coord.plot_x_max;
     if (d.coord.plot_y_min !== undefined) document.getElementById('inp-plot-ymin').value = d.coord.plot_y_min;
@@ -5754,9 +5690,6 @@ async function carregarEstadoInicial() {
     const janelaInvalida = d.coord.usar_janela_plotagem && !d.coord.janela_indices;
     lblJ.hidden = !janelaInvalida;
     lblJ.textContent = janelaInvalida ? '⚠ 0 pinos nessa janela! Confira os limites Z.' : '';
-    const av = document.getElementById('lbl-avisos');
-    av.style.display = (d.coord.avisos && d.coord.avisos.length) ? 'block' : 'none';
-    av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
   const seletorProf = document.getElementById('sel-profundidade');
@@ -5807,7 +5740,6 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     renderDiagnostico(st);
-    if(st.coord) document.getElementById('v44-ref').textContent = 'Origem da grade: ' + st.coord.pino_ref.join(', ');
     const posicaoValida = st.posicao_valida === true;
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
@@ -5821,8 +5753,10 @@ async function atualizarStatus() {
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
-    primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
-    document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
+    const confirmarHome = !st.simulado && posicaoValida && String(st.estado_grbl).toUpperCase() === 'IDLE'
+      && !st.home_xy?.ativo && !st.job?.ativo && !st.coord?.pino_ref_confirmado
+      && Math.hypot(st.wpos[0],st.wpos[1]) <= 0.20 && !st.pinos_ativos;
+    document.getElementById('v44-confirmar-primeiro').style.display = confirmarHome ? '' : 'none';
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -5850,8 +5784,8 @@ async function atualizarStatus() {
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
-    } else if (primeiroPinoPendente44) {
-      document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botão de confirmação no controle de plotagem.';
+    } else if (confirmarHome) {
+      document.getElementById('info-progresso').textContent = 'Home concluído. Confirme o alinhamento do primeiro pino.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
@@ -6255,7 +6189,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -6328,8 +6262,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
-        if acao == "confirmar_primeiro_pino_job":
-            confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
+        if acao == "confirmar_pino_home":
+            confirmar_pino_home(_grbl_global, dados.get("confirmado"))
             self._enviar_json({"ok": True})
             return
         if acao == "config_janela_plotagem":
