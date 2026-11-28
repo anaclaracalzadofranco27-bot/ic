@@ -1103,6 +1103,27 @@ class SmartV46Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 grbl._verificar_origem_home((5,15))
 
+    def test_diagnostico_fisico_confirmacao_na_interface_e_log_rejeitado(self):
+        from unittest.mock import Mock
+        html = m.HTML_CONCEITUAL
+        trecho = html.split("async function testarFisicoXY(direcao)",1)[1].split("async function pararDiagnosticoFisico()",1)[0]
+        self.assertIn('id="diag-fisico-confirmacao"', html)
+        self.assertIn('id="diag-fisico-tentativa"', html)
+        self.assertNotIn("confirm(", trecho)
+        self.assertLess(trecho.index("if (!confirmacao.checked)"), trecho.index("apiPost('diagnostico_fisico_xy'"))
+        self.assertLess(trecho.index("confirmacao.checked = false;", trecho.index("if (!confirmacao.checked)")), trecho.index("apiPost('diagnostico_fisico_xy'"))
+        grbl = Mock()
+        grbl.diagnosticar_movimento_xy.return_value = (False, "Maquina ocupada.", None)
+        handler = Mock()
+        with patch.object(m, "_grbl_global", grbl), patch.object(m, "registrar_log") as log:
+            m.StudioRequestHandler._executar_acao_POST(handler, "diagnostico_fisico_xy",
+                {"direcao":"Y-", "distancia":1, "feed":60, "seguranca_confirmada":True})
+            grbl.diagnosticar_movimento_xy.assert_called_once_with("Y-",1,60,True)
+            self.assertEqual(handler._enviar_json.call_args.args[1], 409)
+            self.assertIn("solicitado", log.call_args_list[0].args[0])
+            self.assertIn("rejeitado/interrompido", log.call_args_list[1].args[0])
+            self.assertIn("Maquina ocupada.", log.call_args_list[1].args[0])
+
     def test_diagnostico_fisico_xy_um_jog_sem_home(self):
         import threading
         grbl = m.ControladorGRBL()

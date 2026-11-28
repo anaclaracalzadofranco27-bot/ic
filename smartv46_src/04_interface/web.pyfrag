@@ -400,6 +400,10 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
               <div><label for="diag-distancia">Distância por eixo (mm)</label><select id="diag-distancia"><option value="0.5">0,5</option><option value="1" selected>1</option><option value="2">2</option></select></div>
               <div><label for="diag-feed">Velocidade (mm/min)</label><select id="diag-feed"><option value="30">30</option><option value="60" selected>60</option><option value="120">120</option></select></div>
             </div>
+            <label style="display:flex;align-items:flex-start;gap:6px;font-size:11px;margin:8px 0">
+              <input type="checkbox" id="diag-fisico-confirmacao" style="width:auto;flex-shrink:0">
+              <span>Confirmo Z isolado, cabeçote longe das extremidades, percurso livre com ampla folga, pessoas afastadas e emergência elétrica independente testada e ao alcance. Confirmar antes de cada teste.</span>
+            </label>
             <div class="grid-2" id="diag-fisico-botoes">
               <button class="btn" onclick="testarFisicoXY('X-')">X−</button>
               <button class="btn" onclick="testarFisicoXY('X+')">X+</button>
@@ -408,8 +412,10 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
               <button class="btn" onclick="testarFisicoXY('XY-')">X− Y−</button>
               <button class="btn" onclick="testarFisicoXY('XY+')">X+ Y+</button>
             </div>
-            <button class="btn btn-amber" style="width:100%;margin-top:6px" onclick="acaoUGS('abort')">■ Parar movimento</button>
-            <div id="diag-fisico-resultado" role="status" style="font-size:11px;margin-top:6px">Aguardando teste. Z isolado; mantenha a emergência física acessível.</div>
+            <button class="btn btn-amber" style="width:100%;margin-top:6px" onclick="pararDiagnosticoFisico()">■ Parar movimento</button>
+            <div id="diag-fisico-tentativa" role="status" style="font-size:11px;margin-top:6px">Nenhuma tentativa nesta página.</div>
+            <div id="diag-fisico-resultado" role="status" style="font-size:11px;margin-top:4px">Aguardando teste.</div>
+            <div id="diag-fisico-parada" role="status" style="font-size:11px;margin-top:4px;color:var(--amber)"></div>
           </div>
         </div>
         <div id="diag-virtual" hidden>
@@ -611,6 +617,7 @@ function renderDiagnostico(st) {
   if (!tab || !document.getElementById('aba-simulacao')) return;
   const fisico = st.diagnostico_fisico_disponivel === true;
   document.getElementById('diag-fisico').hidden = !fisico;
+  if (!fisico || st.serial_sincronizada !== true) document.getElementById('diag-fisico-confirmacao').checked = false;
   document.getElementById('diag-virtual').hidden = !d;
   tab.hidden = !d && !fisico;
   if (!d) {
@@ -651,26 +658,64 @@ async function acaoDiag(acao_diag, valor=null, eixo=null) {
   finally { diagEmCurso = false; await atualizarStatus(); }
 }
 let diagFisicoEmCurso = false;
+let diagFisicoParando = false;
+function atualizarControlesDiagFisico() {
+  const ocupado = diagFisicoEmCurso || diagFisicoParando;
+  document.querySelectorAll('#diag-fisico-botoes button').forEach(b => b.disabled = ocupado);
+  for (const id of ['diag-fisico-confirmacao','diag-distancia','diag-feed'])
+    document.getElementById(id).disabled = ocupado;
+}
 async function testarFisicoXY(direcao) {
-  if (diagFisicoEmCurso || document.getElementById('diag-fisico').hidden) return;
   const distancia = Number(document.getElementById('diag-distancia').value);
   const feed = Number(document.getElementById('diag-feed').value);
-  if (!confirm('Teste nativo ' + direcao + ': ' + distancia + ' mm por eixo, F' + feed +
-      '. Confirme Z isolado, cabeçote longe das extremidades, percurso livre com ampla folga (calibração ainda não verificada), pessoas afastadas e parada elétrica independente testada e ao alcance.')) return;
-  diagFisicoEmCurso = true;
   const resultado = document.getElementById('diag-fisico-resultado');
-  const botoes = document.querySelectorAll('#diag-fisico-botoes button');
-  botoes.forEach(b => b.disabled = true);
-  resultado.textContent = 'Teste em andamento. Observe o motor e mantenha a emergência acessível.';
+  const confirmacao = document.getElementById('diag-fisico-confirmacao');
+  document.getElementById('diag-fisico-tentativa').textContent =
+    new Date().toLocaleTimeString('pt-BR') + ' | ' + direcao + ' | ' + distancia + ' mm | F' + feed;
+  resultado.textContent = 'Verificando solicitação...';
+  if (diagFisicoEmCurso || diagFisicoParando) {
+    resultado.textContent = 'Bloqueado: outra solicitação está em andamento.'; return;
+  }
+  if (document.getElementById('diag-fisico').hidden) {
+    confirmacao.checked = false;
+    resultado.textContent = 'Bloqueado: diagnóstico físico indisponível.'; return;
+  }
+  if (!confirmacao.checked) {
+    resultado.textContent = 'Não enviado: marque a confirmação de segurança antes do teste.'; return;
+  }
+  confirmacao.checked = false;
+  diagFisicoEmCurso = true;
+  atualizarControlesDiagFisico();
+  document.getElementById('diag-fisico-parada').textContent = '';
+  resultado.textContent = 'Solicitação enviada ao servidor. Aguardando validação e resultado do GRBL.';
   try {
     const r = await apiPost('diagnostico_fisico_xy', {direcao, distancia, feed, seguranca_confirmada:true});
-    resultado.textContent = r.ok ? r.mensagem + ' MPos ΔX/Y: ' + r.delta_mpos.map(v=>v.toFixed(3)).join(' / ') + ' mm.'
-                                : (r.erro || 'Teste interrompido.');
+    resultado.textContent = r.ok
+      ? 'Concluído: ' + r.mensagem + ' MPos ΔX/Y: ' + r.delta_mpos.map(v=>v.toFixed(3)).join(' / ') + ' mm.'
+      : 'Rejeitado ou interrompido: ' + (r.erro || 'Sem detalhe do servidor.');
   } catch(e) {
-    resultado.textContent = 'Sem resposta do servidor. Use a parada física e confirme repouso antes de novo teste.';
+    resultado.textContent = 'Sem resposta do servidor. Não repita automaticamente; use a parada física e confirme repouso.';
   } finally {
     diagFisicoEmCurso = false;
-    botoes.forEach(b => b.disabled = false);
+    atualizarControlesDiagFisico();
+    atualizarStatus();
+  }
+}
+async function pararDiagnosticoFisico() {
+  document.getElementById('diag-fisico-confirmacao').checked = false;
+  const estado = document.getElementById('diag-fisico-parada');
+  if (diagFisicoParando) return;
+  diagFisicoParando = true;
+  atualizarControlesDiagFisico();
+  estado.textContent = 'Parada serial solicitada; confirme a parada física.';
+  try {
+    const r = await apiPost('ugs_cmd', {cmd:'abort'});
+    estado.textContent = r.ok ? r.mensagem : (r.erro || 'Falha na parada USB: use a emergência física.');
+  } catch(e) {
+    estado.textContent = 'Sem confirmação USB: USE A EMERGÊNCIA FÍSICA.';
+  } finally {
+    diagFisicoParando = false;
+    atualizarControlesDiagFisico();
     atualizarStatus();
   }
 }

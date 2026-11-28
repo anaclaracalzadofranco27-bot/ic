@@ -199,9 +199,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "diagnostico_fisico_xy":
+            direcao, distancia, feed = (dados.get(k) for k in ("direcao", "distancia", "feed"))
+            confirmado = dados.get("seguranca_confirmada") is True
+            descricao = f"{direcao!r:.40} / {distancia!r:.40} mm / F{feed!r:.40}"
+            registrar_log(f"Diagnostico XY solicitado: {descricao}; confirmacao={confirmado}.", "info")
             ok, detalhe, delta = _grbl_global.diagnosticar_movimento_xy(
-                dados.get("direcao"), dados.get("distancia"), dados.get("feed"),
-                dados.get("seguranca_confirmada"))
+                direcao, distancia, feed, confirmado)
+            registrar_log(f"Diagnostico XY {'concluido' if ok else 'rejeitado/interrompido'}: {descricao}; {detalhe}",
+                          "ok" if ok else "aviso")
             self._enviar_json({"ok": ok, "mensagem": detalhe, "erro": None if ok else detalhe,
                                "delta_mpos": delta}, 200 if ok else 409)
             return
