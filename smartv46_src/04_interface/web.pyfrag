@@ -274,7 +274,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
       <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button></div>
-      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPinoHome()">Confirmar pino no Home</button></div>
 
     </div>
     </div>
@@ -786,11 +785,6 @@ async function irXY44(){
   if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
   const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
 }
-async function confirmarPinoHome(){
-  if(!confirm('O cabeçote está fisicamente centralizado no primeiro pino, no Home (0,0)? Confirme somente após verificar o alinhamento.')) return;
-  const r=await apiPost('confirmar_pino_home',{confirmado:true});
-  if(!r.ok)alert(r.erro); await atualizarStatus();
-}
 async function testarXY44(){
   if(!confirm('Percorrer a imagem sem pulsos Z, a F100? Confirme caminho livre e parada fisica.'))return;
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
@@ -1160,10 +1154,6 @@ async function atualizarStatus() {
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
-    const confirmarHome = !st.simulado && posicaoValida && String(st.estado_grbl).toUpperCase() === 'IDLE'
-      && !st.home_xy?.ativo && !st.job?.ativo && !st.coord?.pino_ref_confirmado
-      && Math.hypot(st.wpos[0],st.wpos[1]) <= 0.20 && !st.pinos_ativos;
-    document.getElementById('v44-confirmar-primeiro').style.display = confirmarHome ? '' : 'none';
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -1191,13 +1181,11 @@ async function atualizarStatus() {
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
-    } else if (confirmarHome) {
-      document.getElementById('info-progresso').textContent = 'Home concluído. Confirme o alinhamento do primeiro pino.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
       document.getElementById('info-progresso').textContent =
-        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY confirmado · G54' : 'Execute Home XY'));
+        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Execute Home XY'));
     }
     if (st.logs) {
       const lb = document.getElementById('box-logs');

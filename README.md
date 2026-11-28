@@ -80,7 +80,7 @@ O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada prese
 
 ## Abas laterais
 
-A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cabecote Z e Configuracoes. Posicao, estado Z, Home XY, confirmacao visual do pino no Home e comandos de plotagem permanecem acessiveis em todas as abas. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
+A navegacao vertical organiza Operacao, Posicionamento XY, Area de plotagem, Cabecote Z e Configuracoes. Posicao, estado Z, Home XY e comandos de plotagem permanecem acessiveis em todas as abas. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
 
 ## Referencia de posicao
 
@@ -124,19 +124,19 @@ O GRBL confirma a chegada XY. O controle dos pulsos Z usa a ultima publicacao Id
 
 ### Teste manual dos GPIOs Z
 
-Os testes manuais Z1 a Z8 e a sequencia de reles nao exigem `PINO_REF_CONFIRMADO`. A confirmacao visual e realizada no Home antes de iniciar a plotagem automatica. O teste manual continua exigindo XY referenciado e parado, posicao valida dentro da area Z e alinhamento com o centro nominal de um pino; o operador deve verificar fisicamente o alinhamento e a area livre antes de acionar. O teste nao altera a calibracao nem marca a grade como confirmada.
+Os testes manuais Z1 a Z8 e a sequencia de reles, assim como a plotagem automatica, usam a referencia obtida pelo Home XY, sem confirmacao visual adicional. O teste manual continua exigindo XY referenciado e parado, posicao valida dentro da area Z e alinhamento com o centro nominal de um pino; o operador deve verificar fisicamente o alinhamento e a area livre antes de acionar. O teste nao altera a calibracao.
 
 ### Teste direto de Z sem preparar o modo de plotagem
 
 O comando manual Z1 a Z8 ou teste de reles prepara temporariamente os GPIOs em repouso se a plotagem estiver configurada somente XY. Ao finalizar, desliga e libera os GPIOs, sem habilitar Z na proxima plotagem. A confirmacao da grade nao e solicitada no teste manual. A validacao de repouso XY e posicao dentro da area/centro nominal continua, bem como Abortar, reserva de movimento e separacao fisico/simulado. Nao existem botoes de permissao na aba Z. A plotagem completa prepara Z automaticamente quando o programa contem pulsos; o teste de trajetoria XY continua separado. O clique de teste na maquina real solicita acionamento fisico, portanto deve ser usado somente com cabeçote em condicao segura.
 
-A interface nao possui comando para redefinir a origem da grade pela posicao atual. A grade tem origem unica no Home. Os GPIOs sao preparados pelo comando direto de teste ou pelo inicio de uma plotagem com Z e liberados ao final da operacao. A verificacao visual do primeiro pino no Home permanece distinta do teste manual e precede a plotagem automatica.
+A interface nao possui comando para redefinir a origem da grade pela posicao atual. A grade tem origem unica no Home. Os GPIOs sao preparados pelo comando direto de teste ou pelo inicio de uma plotagem com Z e liberados ao final da operacao. A referencia da grade e estabelecida automaticamente ao concluir o Home XY, sem depender da visao do usuario.
 
 ### Diagnostico eletrico isolado dos GPIOs
 
 Os botoes individuais GPIO 1 a 8 da aba Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. Os comandos de teste fisico `testar_z`, TESTE_Z e SEQ_Z continuam sujeitos a geometria; nenhuma flag dispensa geometria em um job de plotagem.
 
-Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo definida depois dos recuos e da liberacao das chaves. Ajuste os recuos para centralizar o primeiro pino e confirme visualmente no Home.
+Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo definida depois dos recuos e da liberacao das chaves. Na calibracao da bancada, ajuste os recuos para centralizar o primeiro pino.
 
 ### Calibracao GRBL pelo terminal
 
@@ -148,4 +148,4 @@ Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e seq
 
 ### Origem única Home / primeiro pino
 
-O pixel (99,99) corresponde a G54 (0,0), e (0,0) da imagem corresponde a X-297 Y297. O envelope XY anterior não foi ampliado. A área Z de 87,6 × 133 mm foi reposicionada com o canto inferior direito no Home, sob a hipótese de que a bancada tem pinos nessa direção e extensão; confira fisicamente com Z desligado antes de plotar. Os recuos continuam configuráveis. Após cada Home físico, confirme visualmente o pino no próprio Home antes de iniciar plotagem. Home sozinho não mede alinhamento mecânico. G-code gerado pela versão anterior com marcador Smart Matrix é recusado; recompile a imagem. Arquivos externos sem marcador devem ser revisados nas novas coordenadas, sem conversão automática.
+O pixel (99,99) corresponde a G54 (0,0), e (0,0) da imagem corresponde a X-297 Y297. O envelope XY anterior não foi ampliado. A área Z de 87,6 × 133 mm foi reposicionada com o canto inferior direito no Home, sob a hipótese de que a bancada tem pinos nessa direção e extensão; confira fisicamente com Z desligado antes de plotar. Os recuos continuam configuráveis. A conclusão do Home físico, com chaves liberadas e coordenadas validadas, estabelece a referência automaticamente, sem botão de confirmação visual. Home sozinho não mede alinhamento mecânico. G-code gerado pela versão anterior com marcador Smart Matrix é recusado; recompile a imagem. Arquivos externos sem marcador devem ser revisados nas novas coordenadas, sem conversão automática.

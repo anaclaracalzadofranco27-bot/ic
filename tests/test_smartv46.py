@@ -222,7 +222,7 @@ class SmartV46Tests(unittest.TestCase):
         fixos = html.split('<div class="controles-fixos">',1)[1].split('<div class="conteudo-abas">',1)[0]
         self.assertIn('id="home-recuo-x"', fixos)
         self.assertIn('id="home-recuo-y"', fixos)
-        self.assertIn('id="v44-confirmar-primeiro"', fixos)
+        self.assertNotIn('id="v44-confirmar-primeiro"', fixos)
         self.assertNotIn('id="v44-ref"', fixos)
         self.assertNotIn('id="lbl-avisos"', fixos)
         self.assertNotIn('Encaixe automático na área definida.', html)
@@ -292,7 +292,7 @@ class SmartV46Tests(unittest.TestCase):
         self.assertAlmostEqual(grbl.wpos[0], -703.573)
         self.assertAlmostEqual(grbl.wpos[1], 728.323)
         self.assertFalse(grbl.posicao_trabalho_confirmada())
-        with patch.object(m, 'PINO_REF_CONFIRMADO', False), patch.object(m, 'MODO_Z_FISICO_HABILITADO', False):
+        with patch.object(m, 'MODO_Z_FISICO_HABILITADO', False):
             grbl.invalidar_home_xy('Reconexao')
             self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0>'))
             self.assertTrue(grbl.mpos_valido)
@@ -681,7 +681,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_home_simulado_completo(self):
         import threading
         grbl = m.ControladorGRBL()
-        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
             self.assertTrue(grbl.conectar('SIMULADO'))
             # Contatos em distancias distintas exercitam busca simultanea e retomada de um eixo.
             grbl.ser.home_simulado_x = -3.0
@@ -703,7 +703,6 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl.home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
             self.assertEqual(grbl.capturar_posicao().pinos_pn,'')
-            self.assertFalse(m.PINO_REF_CONFIRMADO)
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
 
     def test_codigo_legado_removido(self):
@@ -833,7 +832,6 @@ class SmartV46Tests(unittest.TestCase):
             self.assertNotIn(b'\x18',enviados)
             self.assertTrue(grbl._serial_sincronizada)
             self.assertFalse(grbl.home_xy_referenciado)
-            self.assertFalse(m.PINO_REF_CONFIRMADO)
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
             porta.write=original
             self.assertTrue(grbl.executar_home_xy_chaves(**vars(cfg))[0])
@@ -1082,27 +1080,34 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn('Z esta em acionamento',msg)
         reles[0].on.side_effect=tentar_mover
-        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'PINO_REF_CONFIRMADO',True), patch.object(m,'reles_z',reles), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'reles_z',reles), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
             ok,info=m.acionar_eixo_z(1,pulsos_override=5,on_ms_override=1,off_ms_override=1,alvo_xy=(-84,48))
             self.assertTrue(ok,info)
             self.assertEqual(info['pulsos'],5)
             self.assertEqual(reles[0].on.call_count,5)
             self.assertFalse(m.z_em_execucao.is_set())
             grbl.ser.write.assert_not_called()
-            with patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m, '_tipo_operacao', None):
+            with patch.object(m, '_tipo_operacao', None):
                 ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1)
                 self.assertTrue(ok,info)
                 self.assertEqual(info['pulsos'],2)
                 self.assertEqual(reles[0].on.call_count,7)
                 ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-84,48))
+                self.assertTrue(ok,info)
+                self.assertEqual(reles[0].on.call_count,9)
+                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-81,48))
                 self.assertFalse(ok)
-                self.assertIn('Plotagem:',info['erro'])
-                self.assertEqual(reles[0].on.call_count,7)
-                self.assertFalse(m.PINO_REF_CONFIRMADO)
+                self.assertIn('Posicao divergente',info['erro'])
+                self.assertEqual(reles[0].on.call_count,9)
+                grbl._atualizar_posicao(home_xy_referenciado=False)
+                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-84,48))
+                self.assertFalse(ok)
+                self.assertIn('Home XY nao referenciado',info['erro'])
+                self.assertEqual(reles[0].on.call_count,9)
                 self.assertFalse(m.z_em_execucao.is_set())
                 grbl.ser.write.assert_not_called()
 
-    def test_z_manual_prepara_gpio_sem_armar_plotagem_nem_confirmar_grade(self):
+    def test_z_manual_prepara_gpio_sem_armar_plotagem(self):
         import threading
         from unittest.mock import Mock
         grbl=m.ControladorGRBL()
@@ -1115,7 +1120,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
         reles=[Mock() for _ in m.PINOS_GPIO_Z]
         fabricante=Mock(side_effect=reles)
-        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'OutputDevice',fabricante,create=True), patch.object(m,'MODO_Z_FISICO_HABILITADO',False), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'reles_z',[]), patch.object(m, '_tipo_operacao', None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'OutputDevice',fabricante,create=True), patch.object(m,'MODO_Z_FISICO_HABILITADO',False), patch.object(m,'reles_z',[]), patch.object(m, '_tipo_operacao', None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
             ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1)
             self.assertTrue(ok,info)
             self.assertEqual(info['pulsos'],2)
@@ -1126,7 +1131,6 @@ class SmartV46Tests(unittest.TestCase):
                 rele.close.assert_called_once()
             self.assertEqual(m.reles_z,[])
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
-            self.assertFalse(m.PINO_REF_CONFIRMADO)
             self.assertFalse(m.z_em_execucao.is_set())
             grbl.ser.write.assert_not_called()
             ok,info=m.acionar_eixo_z(1,alvo_xy=(-84,48))
@@ -1146,7 +1150,7 @@ class SmartV46Tests(unittest.TestCase):
         self.assertTrue(grbl._parse_status('<Idle|MPos:120,3,0,0|WCO:0,0,0,0>'))
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
         reles=[Mock() for _ in m.PINOS_GPIO_Z]
-        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'reles_z',reles), patch.object(m, '_tipo_operacao', None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'reles_z',reles), patch.object(m, '_tipo_operacao', None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
             ok,info=m.acionar_eixo_z(1,pulsos_override=1,on_ms_override=1,off_ms_override=1)
             self.assertFalse(ok)
             self.assertIn('fora da area',info['erro'])
@@ -1154,7 +1158,7 @@ class SmartV46Tests(unittest.TestCase):
             ok,info=m.acionar_eixo_z(1,pulsos_override=1,on_ms_override=1,off_ms_override=1,teste_eletrico=True)
             self.assertTrue(ok,info)
             reles[0].on.assert_called_once()
-            with patch.object(m,'PINO_REF_CONFIRMADO',True), patch.object(m, '_tipo_operacao', 'job'):
+            with patch.object(m, '_tipo_operacao', 'job'):
                 ok,info=m.acionar_eixo_z(1,pulsos_override=1,on_ms_override=1,off_ms_override=1,teste_eletrico=True)
                 self.assertFalse(ok)
                 self.assertIn('fora da area',info['erro'])

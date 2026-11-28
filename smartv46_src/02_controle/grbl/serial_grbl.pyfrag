@@ -80,8 +80,7 @@ class ControladorGRBL:
         return portas
 
     def conectar(self, porta=None, baud=None):
-        global SIMULADO, PINO_REF_CONFIRMADO
-        PINO_REF_CONFIRMADO=False
+        global SIMULADO
         self._assinatura_home_xy=None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD

@@ -6,7 +6,7 @@ SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
 Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
-confirmacao visual do primeiro pino no Home antes da plotagem automatica. GRBL reporta
+Home XY concluido e coordenadas validas antes da plotagem automatica. GRBL reporta
 posicao estimada por passos, nao mede posicao mecanica real.
 """
 
@@ -107,8 +107,6 @@ PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
 AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
-# Confirmacao visual no Home; invalidada em novo Home/reset/reconexao.
-PINO_REF_CONFIRMADO = False
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
@@ -335,7 +333,6 @@ def obter_estado_coordenadas():
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
         "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
         "envelope_xy": [XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX],
-        "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
         "tolerancia_xy_mm": TOL_POSICAO_XY_MM,
         "ponto_home_xy": [round(float(v), 3) for v in ponto_home_xy()],

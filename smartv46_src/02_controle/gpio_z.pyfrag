@@ -292,12 +292,8 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
-    # A confirmacao da grade pertence ao job de plotagem, nao ao teste
-    # manual dos GPIOs. O teste manual conserva as checagens de repouso,
-    # referencia XY, area e centro nominal do pino.
+    # O Home referenciado e as coordenadas validas substituem a confirmacao visual.
     plotagem = (_tipo_operacao == "job") or alvo_xy is not None
-    if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
-        return False, "Plotagem: confirme o primeiro pino no Home (0,0)."
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]

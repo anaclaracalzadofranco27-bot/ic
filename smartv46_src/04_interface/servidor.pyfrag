@@ -222,10 +222,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
-        if acao == "confirmar_pino_home":
-            confirmar_pino_home(_grbl_global, dados.get("confirmado"))
-            self._enviar_json({"ok": True})
-            return
         if acao == "config_janela_plotagem":
             estado = configurar_janela_plotagem(
                 dados.get("usar_janela_plotagem"), dados.get("modo_janela_plotagem", "encaixar"),
