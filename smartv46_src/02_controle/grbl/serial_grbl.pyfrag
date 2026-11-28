@@ -51,6 +51,7 @@ class ControladorGRBL:
         self.erro_serial = "Conecte ao GRBL."
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
+        self._assinatura_home_xy = None
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -74,7 +75,7 @@ class ControladorGRBL:
 
     def conectar(self, porta=None, baud=None):
         global SIMULADO
-        self._assinatura_home_xy=None
+        self._assinatura_home_xy = None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")

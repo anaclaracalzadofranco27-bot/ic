@@ -550,7 +550,7 @@
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
                 if not self._confirmar_home_posicao(leitura, estado, mpos_home):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
-                self._assinatura_home_xy = (direcao_x,direcao_y,recuo,recuo_y)
+                self._assinatura_home_xy = (direcao_x, direcao_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "

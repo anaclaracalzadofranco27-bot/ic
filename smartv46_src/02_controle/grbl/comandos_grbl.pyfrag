@@ -124,7 +124,7 @@
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True):
+    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None):
         if not self.ser:
             return False, "Desconectado"
         cmd_limpo = comando.strip()
@@ -181,6 +181,10 @@
                         if self._comando_pendente is not None:
                             return False, "Ja existe comando serial pendente."
                         if not _job_pausado:
+                            # Revalida a leitura usada para calcular o alvo, sem nova consulta.
+                            if leitura_xy is not None and (not self.posicao_trabalho_confirmada(leitura_xy)
+                                    or leitura_xy.estado != "IDLE" or any(p in leitura_xy.pinos_pn for p in "XY")):
+                                return False, "Posicao inicial mudou antes do envio; movimento bloqueado."
                             dados = (cmd_limpo + "\n").encode()
                             self._comando_pendente = cmd_limpo
                             enviado = True

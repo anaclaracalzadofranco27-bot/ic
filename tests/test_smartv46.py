@@ -303,6 +303,74 @@ class SmartV46Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.analisar_gcode_hibrido('G1 X-124.6 Y44.7 F20000.001')
 
+    def _grbl_xy_confirmado(self):
+        grbl = m.ControladorGRBL()
+        self.assertTrue(grbl.conectar('SIMULADO'))
+        grbl._assinatura_home_xy = (-1, -1)
+        grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=grbl.capturar_posicao().wco[:2])
+        return grbl
+
+    def test_jog_consulta_uma_vez_antes_do_g1(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01), patch.object(m, 'bloquear_z_fisico'):
+            grbl = self._grbl_xy_confirmado()
+            with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
+                ok, detalhe = grbl.executar_jog_ugs(dx=-3, dy=3, feed=300)
+                self.assertTrue(ok, detalhe)
+                dados = [c.args[0] for c in escrever.call_args_list]
+                i = next(i for i,v in enumerate(dados) if b'G1 X' in v)
+                self.assertEqual(dados[:i], [b'?'])
+                self.assertEqual(dados[i], b'G21 G90 G54 G1 X3.000 Y3.000 F300.000\n')
+                self.assertEqual(grbl.capturar_posicao().wpos[:2], (-3, 3))
+                escrever.reset_mock()
+                self.assertTrue(grbl.voltar_origem()[0])
+                dados = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(dados[0], b'?')
+                self.assertEqual(grbl.capturar_posicao().wpos[:2], (0, 0))
+
+    def test_xy_snapshot_alterado_bloqueia_escrita(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            leitura = grbl.capturar_posicao()
+            grbl._atualizar_posicao()
+            with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
+                ok, detalhe = grbl.enviar_comando("G21 G90 G54 G1 X3 Y3 F300", leitura_xy=leitura)
+                self.assertFalse(ok, detalhe)
+                escrever.assert_not_called()
+
+    def test_xy_distingue_posicao_invalida_e_divergente(self):
+        import threading
+        for cenario, esperado in (("invalida", "posicao invalida"), ("divergente", "posicao divergente"), ("sessao", "sessao alterada"), ("estado", "movimento interrompido")):
+            with self.subTest(cenario=cenario), patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+                grbl = self._grbl_xy_confirmado()
+                inicial = grbl.capturar_posicao().ultimo_status_raw
+                def ler(**kwargs):
+                    if cenario == "sessao":
+                        grbl._serial_epoch += 1
+                    estado = "Jog" if cenario == "estado" else "Idle"
+                    report = f"<{estado}|MPos:0,0,0|WCO:0,0,0>"
+                    self.assertTrue(grbl._parse_status(report))
+                    if cenario == "invalida":
+                        grbl.invalidar_home_xy("Teste")
+                    return report
+                with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', return_value=(True, "")), patch.object(grbl, 'ler_status_grbl', side_effect=ler) as status, patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+                    ok, resultado, _ = grbl.mover_xy_e_aguardar(-3, 3)
+                    self.assertFalse(ok)
+                    self.assertEqual(resultado, esperado)
+                    parar.assert_called_once()
+                    self.assertEqual(status.call_count, m.MAX_DIVERGENCIAS_IDLE_XY if cenario == "divergente" else 1)
+                    status.assert_called_with(timeout=m.TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+
+    def test_xy_manual_usa_feed_configurado(self):
+        from unittest.mock import Mock
+        grbl = Mock()
+        grbl.mover_xy_e_aguardar.return_value = (True, "ok", "")
+        handler = Mock()
+        with patch.object(m, '_grbl_global', grbl), patch.object(m, 'FEED_RATE', 432.0), patch.object(m, 'bloquear_z_fisico'):
+            m.StudioRequestHandler._executar_acao_POST(handler, 'ir_xy_mm', {"x":-3, "y":3})
+            grbl.mover_xy_e_aguardar.assert_called_once_with(-3.0, 3.0, feed=432.0)
+
     def test_timeout_feed_alto_respeita_limite_da_placa(self):
         grbl = m.ControladorGRBL()
         grbl.config_eeprom = {"$110":"2000", "$111":"2000", "$120":"50", "$121":"50"}

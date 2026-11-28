@@ -124,7 +124,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
     if m:
         bloquear_z_fisico("Movimento manual pelo terminal")
-        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
+        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3]) if m[3] else FEED_RATE)
         return {"ok":ok,"resposta":det or st}
     ajuste = RE_AJUSTE_XY_GRBL.fullmatch(up)
     if ajuste:

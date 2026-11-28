@@ -210,7 +210,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if acao == "ir_xy_mm":
             x,y=float(dados["x"]),float(dados["y"])
             bloquear_z_fisico("Movimento manual XY")
-            ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
+            ok,st,det=_grbl_global.mover_xy_e_aguardar(x, y, feed=FEED_RATE)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
         if acao == "config_janela_plotagem":
