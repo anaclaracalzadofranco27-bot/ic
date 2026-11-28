@@ -419,6 +419,34 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(previa['pontos_z_continuos'][0][2],3)
         self.assertIn("projetar(posCabecote.x_mm,posCabecote.y_mm)",m.HTML_CONCEITUAL)
 
+    def test_modais_do_programa_nao_repetem_preparacao_serial(self):
+        from unittest.mock import Mock
+        grbl = Mock()
+        programa = m.analisar_gcode_hibrido("G21 G90 G54\nG21\nG90\nG54\nG1 X-124 Y44.7")
+        cfg = m.capturar_snapshot_parametros_job()
+        for bloco in programa[:-1]:
+            m.executar_bloco_hibrido(grbl, bloco, {"config_job": cfg})
+        grbl.enviar_comando.assert_not_called()
+        with self.assertRaises(RuntimeError):
+            m.executar_bloco_hibrido(grbl, {"tipo": "config", "comando": "G91"}, {"config_job": cfg})
+
+    def test_comando_bloqueado_nao_aparece_como_tx(self):
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        with patch.object(m, 'operacao_cancelada', return_value=True), patch.object(m, 'registrar_terminal') as log:
+            self.assertFalse(grbl.enviar_comando("G21")[0])
+            grbl.ser.write.assert_not_called()
+            self.assertFalse(any(c.args[0] == "TX" for c in log.call_args_list))
+
+    def test_calibracao_invalida_nao_chega_a_serial(self):
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        for comando in ("$100=", "$101=-1", "$110=nan", "$120=0", "$121=1.2.3", "$101=2\nG1 X1"):
+            self.assertFalse(grbl.enviar_comando(comando)[0], comando)
+        grbl.ser.write.assert_not_called()
+
     def test_preparacao_grbl_rejeita_status_inapto(self):
         grbl = m.ControladorGRBL()
         grbl.ser = object()
@@ -852,7 +880,10 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 ok,msg = grbl.executar_home_xy_chaves(**vars(cfg))
                 self.assertTrue(ok,msg)
-                jogs=[c.args[0] for c in escrever.call_args_list if c.args[0].startswith(b'$J=')]
+                escritas = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(escritas.count(b'G21 G90 G54\n'), 1)
+                self.assertFalse(any(v in escritas for v in (b'G21\n', b'G90\n', b'G54\n')))
+                jogs=[v for v in escritas if v.startswith(b'$J=')]
                 self.assertTrue(jogs)
                 self.assertIn(b'X-3.000 Y-3.000 F300.0',jogs[0])
                 recuo_x=next(i for i,j in enumerate(jogs) if b'X3.500' in j and b' Y' not in j)

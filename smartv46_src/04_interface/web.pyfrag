@@ -698,7 +698,7 @@ async function jog(dxSign, dySign) {
 }
 
 async function acaoUGS(tipo) {
-  if (tipo === 'abort' || tipo === 'jog_cancel' || tipo === 'soft_reset') {
+  if (tipo === 'abort' || tipo === 'soft_reset') {
     // Nao espera atualizarStatus(), fetch de telemetria ou animacao.
     const painel = document.getElementById('info-progresso');
     if (painel) painel.textContent = 'ABORTAR solicitado: aguarde confirmacao do GRBL; use E-stop fisico se necessario.';

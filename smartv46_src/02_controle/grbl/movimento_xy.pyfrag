@@ -25,7 +25,7 @@
         """Prazo conservador: F solicitado nao implica velocidade fisica igual."""
         dist = math.hypot(dx, dy)
         tempo_s = dist / feed * 60.0
-        cfg = getattr(self, "config_eeprom", {}) or {}
+        cfg = self.config_eeprom
         for desloc, codigo_v, codigo_a in ((abs(dx), "$110", "$120"), (abs(dy), "$111", "$121")):
             if desloc <= 0:
                 continue
@@ -71,7 +71,7 @@
         if timeout is None:
             timeout=self.estimar_timeout_xy(x_mm-wx, y_mm-wy, vel)
         gx, gy = xy_logico_grbl(x_mm, y_mm)
-        comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
+        comando=f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
         ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
         if not ok:
             if not operacao_cancelada():
@@ -116,7 +116,7 @@
         pos_ref = pos or self.capturar_posicao().wpos[:2]
         timeout = self.estimar_timeout_xy(alvo_x - pos_ref[0], alvo_y - pos_ref[1], FEED_RATE)
         t0 = time.perf_counter()
-        registrar_terminal("TX", f">>> Ir a origem (G90 G1 X{alvo_x:.3f} Y{alvo_y:.3f})", "cmd")
+        registrar_terminal("SYS", f"Ir a origem XY: X{alvo_x:.3f} Y{alvo_y:.3f}", "info")
         ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y, timeout=timeout)
         if ok:
             registrar_log(f"Cabecote na origem ({alvo_x:.2f}, {alvo_y:.2f}) em {time.perf_counter() - t0:.2f}s.", "ok")

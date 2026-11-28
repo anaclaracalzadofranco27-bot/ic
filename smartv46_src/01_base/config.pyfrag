@@ -202,11 +202,15 @@ ERROS_GRBL = {
     "22": "Feed rate ainda nao definido",
 }
 
+MODAIS_GRBL_XY = "G21 G90 G54"
+CONSULTAS_GRBL_LEITURA = ("$$", "$G", "$#", "$I", "$N")
+RE_AJUSTE_XY_GRBL = re.compile(r"\$(100|101|110|111|120|121)\s*=\s*(.*)", re.DOTALL)
+MODAIS_GRBL_XY_INDIVIDUAIS = tuple(MODAIS_GRBL_XY.split())
+
 DICA_FIM_DE_CURSO = (
-    "Dica: com a fonte dos motores desligada, empurre o carro pra longe do fim de curso, "
-    "ate o canto da origem (0,0), e reinicie a placa do GRBL pra ela zerar ali. Se o Pn: "
-    "continuar aparecendo com o carro longe da chave, confira a fiacao e o $5 "
-    "(inversao dos fins de curso)."
+    "Fim de curso ativo: confira a posicao e a leitura Pn no diagnostico. "
+    "Verifique a fiacao e a configuracao $5 com a bancada desenergizada. "
+    "Nao mova o carro manualmente; siga o procedimento de Home XY."
 )
 
 ESTADO_ESTUDIO = {

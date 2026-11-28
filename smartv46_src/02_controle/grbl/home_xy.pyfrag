@@ -106,8 +106,7 @@
                 novos = set(deslocamentos).intersection(pinos_ativos(estado))
                 contatos.update(novos)
                 if novos and not cancelado and estado.startswith(("<Jog", "<Run")):
-                    if not self.enviar_byte_tempo_real(
-                        b"\x85", f"Home XY: contato {','.join(sorted(novos))}, cancelar jog"
+                    if not self._cancelar_jog_home(f"Home XY: contato {','.join(sorted(novos))}, cancelar jog"
                     ):
                         raise RuntimeError("Falhou o cancelamento de jog no contato.")
                     cancelado = True
@@ -118,7 +117,7 @@
             # Consultas mais frequentes durante o segmento longo reduzem a
             # latencia ate o cancelamento por contato. Nao e um hard limit.
             time.sleep(0.05)
-        self.enviar_byte_tempo_real(b"\x85", "Home XY: timeout, cancelar jog")
+        self._cancelar_jog_home("Home XY: timeout, cancelar jog")
         raise RuntimeError("Timeout esperando parar jog do Home XY.")
 
     def _jog_passo_home_xy(self, eixo, deslocamento, feed, passo_max=5.0,
@@ -291,8 +290,7 @@
                     "HOME XY SENSOR EM MOVIMENTO: " + "/".join(sorted(contatos)) +
                     "; cancelando fila de jogs antes do recuo.", "info"
                 )
-                if not self.enviar_byte_tempo_real(
-                    b"\x85", "Home XY: contato detectado, cancelar todos os jogs"
+                if not self._cancelar_jog_home("Home XY: contato detectado, cancelar todos os jogs"
                 ):
                     raise RuntimeError("Falha ao cancelar jog do Home no contato.")
                 limite_parada = time.monotonic() + 6.0
@@ -363,7 +361,7 @@
                 ultimo_log = agora
             time.sleep(0.04)
 
-        self.enviar_byte_tempo_real(b"\x85", "Timeout do fluxo Home XY: cancelar jog")
+        self._cancelar_jog_home("Timeout do fluxo Home XY: cancelar jog")
         raise RuntimeError(
             "Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento."
         )
@@ -502,7 +500,7 @@
             mpos_home = self.capturar_posicao().mpos[:2]
             self._estado_home_xy("Gravando origem G54 (sem G92)")
             # Limpa offsets temporarios G92 legados, depois registra somente G54.
-            for comando in ("G21", "G90", "G54", "G92.1",
+            for comando in (MODAIS_GRBL_XY, "G92.1",
                             f"G10 L20 P1 X{coord_x:.3f} Y{coord_y:.3f}"):
                 ok, msg = self.enviar_comando(comando, timeout=5.0, logar=False)
                 if not ok:

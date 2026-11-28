@@ -25,7 +25,7 @@ def analisar_gcode_hibrido(texto):
         if not corpo:
             continue
         bloco = {"linha": indice, "texto": linha.rstrip()}
-        if corpo in ("G21", "G90", "G54"):
+        if corpo in (*MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
             bloco.update(tipo="config", comando=corpo)
         elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo) or corpo in ("M3 S1000", "M3S1000", "M5"):
             continue  # marcadores legados sem efeito

@@ -141,7 +141,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
         simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
-            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
+            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
         )
@@ -276,7 +276,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ok, mensagem = _grbl_global.controlar_pausa(cmd == "hold")
                 self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
                 return
-            elif cmd in ("abort", "jog_cancel", "soft_reset"):
+            elif cmd in ("abort", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
                 mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
                             if ok_parada else

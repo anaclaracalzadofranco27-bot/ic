@@ -126,7 +126,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         bloquear_z_fisico("Movimento manual pelo terminal")
         ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
         return {"ok":ok,"resposta":det or st}
-    ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
+    ajuste = RE_AJUSTE_XY_GRBL.fullmatch(up)
     if ajuste:
         codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
         ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=5.0, logar=True)
@@ -137,12 +137,12 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
             registrar_terminal("SYS", msg, "ok")
             return {"ok": True, "resposta": msg}
         return {"ok": False, "resposta": resp}
-    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
+    if up not in (*CONSULTAS_GRBL_LEITURA, "$X", *MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
-    if up not in ("$$", "$#", "$G", "$I", "$N"):
+    if up not in CONSULTAS_GRBL_LEITURA:
         ctrl_grbl.atualizar_status()
     return {"ok": ok, "resposta": resp}
 
