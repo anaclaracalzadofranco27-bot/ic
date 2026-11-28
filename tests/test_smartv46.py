@@ -247,9 +247,19 @@ class SmartV46Tests(unittest.TestCase):
         for antigo in ('inp-feed','inp-pulsos-fixo','Todos=N','preencherPulsos','Acionamento protegido',"Teste 't'"):
             self.assertNotIn(antigo,z)
         fixos = html.split('<div class="controles-fixos">',1)[1].split('<div class="conteudo-abas">',1)[0]
-        self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',fixos)
-        self.assertIn('salvarFeedXY()',fixos)
-        self.assertIn('onclick="testarXY44()"',fixos)
+        principal = html.split('<div id="aba-operacao"',1)[1].split('<div id="aba-simulacao"',1)[0]
+        self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',principal)
+        self.assertIn('salvarFeedXY()',principal)
+        self.assertIn('onclick="testarXY44()"',principal)
+        self.assertNotIn('id="inp-feed"',fixos)
+        self.assertNotIn('onclick="testarXY44()"',fixos)
+        home_acoes = fixos.split('<div class="home-acoes">',1)[1].split('</div>',1)[0]
+        self.assertIn('id="btn-home-xy"',home_acoes)
+        self.assertIn("acaoUGS('unlock')",home_acoes)
+        self.assertIn("acaoUGS('soft_reset')",home_acoes)
+        self.assertNotIn('modal-grbl',html)
+        self.assertNotIn('consultarSettingsGrbl',html)
+        self.assertIn('id="inp-cmd-term"',html)
         self.assertEqual(html.count('id="inp-feed"'),1)
         self.assertEqual(html.count('onclick="testarXY44()"'),1)
         self.assertIn('Testar sequência Z1–Z8',z)

@@ -80,7 +80,7 @@ O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada prese
 
 ## Abas laterais
 
-A navegacao lateral tem duas abas: Operacao, que reune posicionamento XY, area de plotagem, cabecote Z e configuracoes em uma lista de secoes com rolagem, e Simulacao, que aparece somente com a porta virtual. Posicao, Home XY, teste XY, velocidade e comandos de plotagem ficam no painel fixo compartilhado, inclusive durante diagnosticos virtuais. O bloco de simulacao e separado do painel de operacao. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
+A navegacao lateral tem duas abas: Operacao, que reune posicionamento XY, area de plotagem, cabecote Z e configuracoes em uma lista de secoes com rolagem, e Simulacao, que aparece somente com a porta virtual. Posicao, Home XY, desbloqueio de alarme, reinicio GRBL e comandos de plotagem ficam no painel fixo compartilhado, inclusive durante diagnosticos virtuais. Teste XY e velocidade ficam na aba Operacao. Consulte os parametros GRBL pelo terminal. O bloco de simulacao e separado do painel de operacao. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
 
 ## Referencia de posicao
 
@@ -144,7 +144,7 @@ O terminal integrado aceita ajustes $100/$101 (passos/mm), $110/$111 (velocidade
 
 ### Painel Cabeçote Z
 
-Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e sequência física Z1–Z8, tempos ligado/desligado/pausa e pulsos por nível. O ajuste de Feed fica em Controle de plotagem, junto ao Home XY e ao teste somente XY, de 50 a 20000 mm/min, padrão 900. Aplica-se à plotagem da matriz, jog e retorno à origem. Home permanece em 300 mm/min, mover para XY e teste XY conservam seus feeds reduzidos. O limite do campo não é garantia de velocidade fisicamente segura. O prazo de movimento considera F e os limites e acelerações conhecidos do cache GRBL. No terminal, $$ consulta a configuração GRBL; $110/$111 definem os limites máximos de velocidade X/Y e $120/$121 as acelerações. Esses limites não substituem o F dos comandos de movimento. G-code importado conserva feeds explícitos. Nenhum parâmetro EEPROM é alterado automaticamente.
+Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e sequência física Z1–Z8, tempos ligado/desligado/pausa e pulsos por nível. O ajuste de Feed fica na seção Configurações da aba Operação, de 50 a 20000 mm/min, padrão 900. Aplica-se à plotagem da matriz, jog e retorno à origem. Home permanece em 300 mm/min, mover para XY e teste XY conservam seus feeds reduzidos. O limite do campo não é garantia de velocidade fisicamente segura. O prazo de movimento considera F e os limites e acelerações conhecidos do cache GRBL. No terminal, $$ consulta a configuração GRBL; $110/$111 definem os limites máximos de velocidade X/Y e $120/$121 as acelerações. Esses limites não substituem o F dos comandos de movimento. G-code importado conserva feeds explícitos. Nenhum parâmetro EEPROM é alterado automaticamente.
 
 ### Origem única Home / primeiro pino
 

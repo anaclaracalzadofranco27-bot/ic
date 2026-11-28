@@ -122,13 +122,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   }
   .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
   .row:last-child { margin-bottom: 0; }
-  .home-acoes { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px; align-items:end; }
+  .home-acoes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; align-items:stretch; }
   .home-acoes .btn { white-space:normal; min-height:30px; }
   .home-feed { display:flex; gap:5px; align-items:center; min-width:0; }
   .home-feed input { min-width:0; flex:1; }
   .home-feed label { font-size:10px; color:var(--muted); }
   .home-feed .btn { flex-shrink:0; }
-  .home-feed { grid-column:1 / -1; }
   select, input[type="text"], input[type="number"] {
     background: #0d1428; color: var(--text); border: 1px solid var(--border);
     border-radius: 5px; padding: 5px 7px; font-size: 11.5px; width: 100%;
@@ -282,18 +281,18 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="home-acoes">
         <button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button>
-        <button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button>
-        <div class="home-feed">
-          <label for="inp-feed">Velocidade XY<br>(mm/min)</label>
-          <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
-          <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
-        </div>
+        <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
+        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
       </div>
 
     </div>
     </div>
     <div class="conteudo-abas">
       <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-operacao">
+        <div class="card">
+          <div class="card-title">Operação</div>
+          <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
+        </div>
         <section class="secao-operacao" id="sec-posicionamento" aria-label="Posicionamento XY">
     <div class="card" style="border-color:#10b981;">
       <div class="card-title">Mover para coordenadas XY</div>
@@ -391,6 +390,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </section>
         <section class="secao-operacao" id="sec-config" aria-label="Configurações">
         <div class="card">
+          <div class="card-title">Velocidade XY</div>
+          <div class="home-feed">
+            <label for="inp-feed">Feed (mm/min)</label>
+            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
+            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
+          </div>
+        </div>
+        <div class="card">
           <div class="card-title">Diagnóstico GRBL</div>
         <div class="dro-axis" style="font-size:11px;color:var(--muted);">
           <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
@@ -398,10 +405,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
         </div>
 
-          <div class="grid-2" style="margin-top:8px;">        <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
-        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
-</div>
-          <button class="btn" onclick="abrirModal('modal-grbl')">Parâmetros GRBL ($$)</button>
         </div>
         </section>
       </div>
@@ -560,24 +563,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <input type="text" id="inp-cmd-term" placeholder="Digite qualquer comando G-Code, GRBL ($3=1, $100=80) ou comando interno..." onkeydown="if(event.key==='Enter') enviarCmdTerminal()">
         <button class="btn btn-emerald" style="white-space:nowrap;" onclick="enviarCmdTerminal()">Enviar ⏎</button>
       </div>
-    </div>
-  </div>
-</div>
-
-<!-- MODAL 3: CONFIGURACAO EEPROM GRBL ($$) -->
-<div class="modal-backdrop" id="modal-grbl">
-  <div class="modal">
-    <div class="modal-header">
-      <span>⚙ Configuracao de Parametros do GRBL ($$ — Passos/mm, Direcao $3 e Limites)</span>
-      <button class="btn btn-rose" onclick="fecharModais()">✕ Fechar</button>
-    </div>
-    <div class="modal-body">
-      <div class="row">
-        <button class="btn btn-sky" onclick="consultarSettingsGrbl()">↻ Ler Parametros Atuais ($$)</button>
-
-
-      </div>
-      <div class="code-box" id="box-grbl-settings" style="height:260px;">Clique em "Ler Parametros Atuais ($$)" para listar a EEPROM do GRBL.</div>
     </div>
   </div>
 </div>
@@ -887,11 +872,6 @@ async function enviarCmdTerminal() {
     box.scrollTop = box.scrollHeight;
   }
   await carregarEstadoInicial();
-}
-
-async function consultarSettingsGrbl() {
-  const r = await apiPost('ler_settings_grbl');
-  document.getElementById('box-grbl-settings').textContent = (r.linhas || []).join('\n') || 'Sem resposta.';
 }
 
 function alternarVista() {
