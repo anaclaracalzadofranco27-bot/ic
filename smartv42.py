@@ -3912,10 +3912,6 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
         (xi, yi, nivel) for xi, yi, nivel in montar_pontos(matriz)
         if ponto_na_janela_plotagem(*indice_para_mm_fisico(xi, yi))
     ]
-    cfg_z = obter_estado_config_z()
-    on_ms = cfg_z["z_on_ms"]
-    off_ms = cfg_z["z_off_ms"]
-
     linhas_gcode = [
         "G21 ; unidades em mm",
         "G90 ; posicionamento absoluto",
@@ -3933,7 +3929,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
             f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.0f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
         )
         linhas_gcode.append(
-            f"M42 P1 ; Z_LEVEL={nivel} GPIO={pino_bcm} PULSOS={qtd_pulsos} ON_MS={on_ms} OFF_MS={off_ms} IDX=({x_i},{y_i})"
+            f"Z{nivel} ; pino_img=({x_i},{y_i})"
         )
         trajetoria_ui.append({
             "x": int(x_i),
@@ -4056,10 +4052,8 @@ def analisar_gcode_hibrido(texto):
         bloco = {"linha": indice, "texto": linha.rstrip()}
         if corpo in ("G21", "G90", "G54"):
             bloco.update(tipo="config", comando=corpo)
-        elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo):
-            bloco.update(tipo="sync")
-        elif corpo in ("M3 S1000", "M3S1000", "M5"):
-            bloco.update(tipo="marcador")
+        elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo) or corpo in ("M3 S1000", "M3S1000", "M5"):
+            continue  # marcadores legados sem efeito
         elif re.fullmatch(r"Z[1-8]", corpo):
             bloco.update(tipo="z", nivel=int(corpo[1:]))
         elif re.fullmatch(r"M42\s*P1", corpo):
@@ -4069,8 +4063,7 @@ def analisar_gcode_hibrido(texto):
             nivel = int(nivel_info.group(1))
             bloco.update(tipo="z", nivel=nivel)
             for chave, destino in (
-                ("GPIO", "gpio"), ("PULSOS", "pulsos"),
-                ("ON_MS", "on_ms"), ("OFF_MS", "off_ms"),
+                ("GPIO", "gpio"),  # tempos e pulsos antigos sao apenas comentarios
             ):
                 encontrado = re.search(r"\b" + chave + r"\s*=\s*(\d+(?:\.\d+)?)\b", comentario, re.I)
                 if encontrado:
@@ -4082,12 +4075,6 @@ def analisar_gcode_hibrido(texto):
                     bloco[destino] = valor
             if "gpio" in bloco and bloco["gpio"] != PINOS_GPIO_Z[nivel - 1]:
                 raise ValueError(f"Linha {indice}: GPIO nao corresponde ao nivel Z{nivel}.")
-            if "pulsos" in bloco and not (1 <= bloco["pulsos"] <= 500):
-                raise ValueError(f"Linha {indice}: PULSOS fora de 1..500.")
-            if "on_ms" in bloco and not (1 <= bloco["on_ms"] <= 2000):
-                raise ValueError(f"Linha {indice}: ON_MS fora de 1..2000.")
-            if "off_ms" in bloco and not (0 <= bloco["off_ms"] <= 2000):
-                raise ValueError(f"Linha {indice}: OFF_MS fora de 0..2000.")
         else:
             mov = padrao_mov.fullmatch(corpo)
             if not mov:
@@ -4109,7 +4096,7 @@ def analisar_gcode_hibrido(texto):
             if "X" not in parametros and "Y" not in parametros:
                 raise ValueError(f"Linha {indice}: movimento sem X/Y.")
             bloco.update(tipo="xy", x=parametros.get("X"),
-                         y=parametros.get("Y"), feed=parametros.get("F"))
+                         y=parametros.get("Y"), feed=parametros.get("F"), movimento=int(mov.group(1)))
             houve_xy = True
 
         if bloco["tipo"] == "z" and not houve_xy:
@@ -4122,7 +4109,17 @@ def analisar_gcode_hibrido(texto):
 
 
 
-def gerar_preview_gcode_malha(programa, max_trechos=5000):
+def primeiro_deslocamento_programa(programa, posicao_inicial=None):
+    """Primeiro XY em mm logicos, partindo da posicao informada ou do Home."""
+    x, y = ponto_home_xy() if posicao_inicial is None else posicao_inicial
+    for bloco in programa:
+        if bloco["tipo"] == "xy":
+            return [[x, y], [x if bloco["x"] is None else bloco["x"],
+                             y if bloco["y"] is None else bloco["y"]]]
+    return None
+
+
+def gerar_preview_gcode_malha(programa, max_trechos=5000, posicao_inicial=None):
     """Previa SOMENTE visual do G-code importado, sem alterar a execucao.
 
     Cada bloco Z1..Z8 define a altura do pino no ultimo XY explicito,
@@ -4133,7 +4130,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     matriz = [[0] * largura for _ in range(altura)]
     tracos = []
     pontos_z_continuos = []
-    x = y = None
+    x, y = ponto_home_xy() if posicao_inicial is None else posicao_inicial
     anterior = None
     z_comando = 0
     z_visivel = 0
@@ -4160,18 +4157,14 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
             if x is None or y is None:
                 movimentos_sem_posicao += 1
                 continue
-            if anterior is not None and len(tracos) < max_trechos and movimentos_xy % amostrar == 0:
+            if anterior is not None and movimentos_xy > 1 and len(tracos) < max_trechos and movimentos_xy % amostrar == 0:
                 try:
                     p0 = posicao_na_grade(*anterior)
                     p1 = posicao_na_grade(x, y)
                 except (ValueError, ZeroDivisionError):
                     continue
                 if all(math.isfinite(v) for v in (*p0, *p1)):
-                    g = re.match(r"^\s*G0?([01])\b", bloco.get("texto", "").upper())
-                    tracos.append([
-                        p0[0], p0[1], p1[0], p1[1],
-                        int(g.group(1)) if g else 0,
-                    ])
+                    tracos.append([p0[0], p0[1], p1[0], p1[1], bloco.get("movimento", 1)])
         elif tipo == "z":
             z_comando += 1
             if x is None or y is None:
@@ -4217,6 +4210,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     return {
         "matriz": matriz,
         "tracos": tracos,
+        "primeiro_deslocamento": primeiro_deslocamento_programa(programa, posicao_inicial),
         "pontos_z_continuos": pontos_z_continuos,
         "pinos_ativos": pinos_distintos,
         "acionamentos_z": z_comando,
@@ -4275,7 +4269,6 @@ def assinatura_geometria_execucao():
 class ConfiguracaoExecucao:
     """Contrato imutavel do job, independente dos campos editaveis da interface.
 
-    Suporta acesso por chave para compatibilidade com o motor e testes legados.
     O mapeamento de GPIO e a calibracao sao assinaturas de verificacao, nunca
     fontes de movimentacao dinamica.
     """
@@ -4286,23 +4279,6 @@ class ConfiguracaoExecucao:
     pausa_ms: float
     assinatura_geometria: tuple
     espera_apos_z_ms: float = 0.0
-
-    def __getitem__(self, chave):
-        return getattr(self, chave)
-
-    def get(self, chave, default=None):
-        return getattr(self, chave, default)
-
-    def to_dict(self):
-        return {
-            "feed_rate": self.feed_rate,
-            "pulsos_por_nivel": list(self.pulsos_por_nivel),
-            "on_ms": self.on_ms,
-            "off_ms": self.off_ms,
-            "pausa_ms": self.pausa_ms,
-            "assinatura_geometria": self.assinatura_geometria,
-            "espera_apos_z_ms": self.espera_apos_z_ms,
-        }
 
     @classmethod
     def de_snapshot(cls, valores):
@@ -4334,7 +4310,7 @@ def capturar_snapshot_parametros_job():
 
 
 def validar_snapshot_geometria_job(snapshot):
-    if assinatura_geometria_execucao() != snapshot["assinatura_geometria"]:
+    if assinatura_geometria_execucao() != snapshot.assinatura_geometria:
         raise RuntimeError("Geometria, janela ou pinos GPIO alterados apos preparar o trabalho. Execucao interrompida.")
 
 
@@ -4344,7 +4320,7 @@ def aguardar_apos_z(segundos):
         return True
     fim = time.monotonic() + segundos
     while True:
-        if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+        if operacao_cancelada():
             return False
         if _job_pausado:
             abortar_job_evento.wait(0.05)
@@ -4417,20 +4393,18 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
     tipo = bloco["tipo"]
     cfg_job = contexto.get("config_job")
     if cfg_job is None:
-        cfg_job = capturar_snapshot_parametros_job()  # chamadas legadas fora do job
+        cfg_job = capturar_snapshot_parametros_job()  # chamadas diretas sem job
     validar_snapshot_geometria_job(cfg_job)
     if tipo == "config":
         ok, resp = grbl.enviar_comando(bloco["comando"], logar=False)
         if not ok:
             raise RuntimeError(f"GRBL nao aceitou {bloco['comando']}: {resp}")
         return
-    if tipo in ("sync", "marcador"):
-        return
     if tipo == "xy":
         anterior = contexto.get("posicao_xy", tuple(grbl.wpos[:2]))
         x = anterior[0] if bloco["x"] is None else bloco["x"]
         y = anterior[1] if bloco["y"] is None else bloco["y"]
-        feed = cfg_job["feed_rate"] if bloco["feed"] is None else bloco["feed"]
+        feed = cfg_job.feed_rate if bloco["feed"] is None else bloco["feed"]
         ok, estado, detalhe = grbl.mover_xy_e_aguardar(x, y, feed=feed)
         if not ok:
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
@@ -4454,23 +4428,19 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError("Z recusado fora do centro fisico de um pino (passo ~3 mm).")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido durante pausa.")
-        if cfg_job["pausa_ms"] > 0 and abortar_job_evento.wait(cfg_job["pausa_ms"] / 1000.0):
+        if cfg_job.pausa_ms > 0 and abortar_job_evento.wait(cfg_job.pausa_ms / 1000.0):
             raise RuntimeError("Z interrompido durante pausa de assentamento.")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z bloqueado por pausa/abortamento.")
         aguardar_confirmacao_primeiro_pino(grbl, x, y)
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido antes do pulso.")
-        arquivo_prevalece = bool(contexto.get("usar_parametros_arquivo", False))
         nivel = int(bloco["nivel"])
-        pulsos = bloco.get("pulsos") if arquivo_prevalece else None
-        on_ms = bloco.get("on_ms") if arquivo_prevalece else None
-        off_ms = bloco.get("off_ms") if arquivo_prevalece else None
         ok, info = acionar_eixo_z(
             nivel,
-            pulsos_override=pulsos if pulsos is not None else cfg_job["pulsos_por_nivel"][nivel-1],
-            on_ms_override=on_ms if on_ms is not None else cfg_job["on_ms"],
-            off_ms_override=off_ms if off_ms is not None else cfg_job["off_ms"],
+            pulsos_override=cfg_job.pulsos_por_nivel[nivel-1],
+            on_ms_override=cfg_job.on_ms,
+            off_ms_override=cfg_job.off_ms,
             alvo_xy=(x,y),
         )
         if not ok:
@@ -4479,7 +4449,7 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
                                "gpio_atual": info["pino_gpio"],
                                "pulsos_atuais": info["pulsos"]})
         # Z terminou: XY fica parado ate o cabecote subir/soltar o pino.
-        if not aguardar_apos_z(float(cfg_job.get("espera_apos_z_ms", 0.0)) / 1000.0):
+        if not aguardar_apos_z(float(cfg_job.espera_apos_z_ms) / 1000.0):
             raise RuntimeError("Job interrompido durante a espera pos-Z.")
         return
     raise RuntimeError(f"Tipo de instrucao invalido: {tipo}")
@@ -4493,18 +4463,17 @@ class MotorExecucaoGCode:
     O GRBL e o controlador Z continuam responsaveis pelos intertravamentos.
     """
     def __init__(self, grbl, programa, origem="gcode",
-                 usar_parametros_arquivo=False, parametros_job=None,
+                 parametros_job=None,
                  nome_programa=None):
         self.grbl = grbl
         self.programa = copy.deepcopy(list(programa)) if programa is not None else []
         self.origem = origem
-        self.usar_parametros_arquivo = bool(usar_parametros_arquivo)
         self.config_job = ConfiguracaoExecucao.de_snapshot(
             parametros_job if parametros_job is not None else capturar_snapshot_parametros_job()
         )
         self.nome_programa = nome_programa or origem
 
-    def validar_antes_de_reservar(self):
+    def validar_preflight_reservado(self):
         if not self.programa:
             return False
         try:
@@ -4523,7 +4492,7 @@ class MotorExecucaoGCode:
                 if modo_z not in ("simulacao", "completo", "teste_xy"):
                     registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
-            validar_programa_antes_movimento(self.grbl, self.programa)
+            # Validacao integral uma unica vez no worker, apos preparar GRBL.
         except (ValueError, RuntimeError) as exc:
             registrar_log(f"Programa rejeitado antes de movimentar: {exc}", "erro")
             return False
@@ -4536,7 +4505,7 @@ class MotorExecucaoGCode:
             return False
         iniciou = False
         try:
-            if operacao_cancelada() or not self.validar_antes_de_reservar() or operacao_cancelada():
+            if operacao_cancelada() or not self.validar_preflight_reservado() or operacao_cancelada():
                 return False
             threading.Thread(target=self.executar, daemon=True).start()
             iniciou = True
@@ -4551,22 +4520,19 @@ class MotorExecucaoGCode:
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
-        global _job_pausado
         grbl = self.grbl
         programa = self.programa
         origem = self.origem
         config_job = self.config_job
-        usar_parametros_arquivo = self.usar_parametros_arquivo
         _job_progresso.update({
             "ativo": True, "pausado": False, "atual": 0, "total": len(programa),
             "inicio_ts": time.monotonic(), "nivel_z": 0,
             "origem": origem, "nome_programa": self.nome_programa,
-            "usar_parametros_arquivo": usar_parametros_arquivo,
             "parametros_job": {
-                "feed_rate": config_job["feed_rate"], "on_ms": config_job["on_ms"],
-                "off_ms": config_job["off_ms"], "pausa_ms": config_job["pausa_ms"],
-                "pulsos_por_nivel": list(config_job["pulsos_por_nivel"]),
-                "espera_apos_z_ms": config_job["espera_apos_z_ms"],
+                "feed_rate": config_job.feed_rate, "on_ms": config_job.on_ms,
+                "off_ms": config_job.off_ms, "pausa_ms": config_job.pausa_ms,
+                "pulsos_por_nivel": list(config_job.pulsos_por_nivel),
+                "espera_apos_z_ms": config_job.espera_apos_z_ms,
             },
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
         })
@@ -4595,16 +4561,15 @@ class MotorExecucaoGCode:
             if usa_z and obter_modo_z_efetivo() not in ("simulacao", "completo"):
                 raise RuntimeError("GPIOs Z nao preparados para a operacao.")
             contexto = {
-                "usar_parametros_arquivo": usar_parametros_arquivo,
                 "config_job": config_job,
             }
             for pos, bloco in enumerate(programa, 1):
-                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if operacao_cancelada():
                     raise RuntimeError("Execucao interrompida pelo operador.")
-                while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
+                while _job_pausado and not operacao_cancelada():
                     _job_progresso["pausado"] = True
                     time.sleep(0.05)
-                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if operacao_cancelada():
                     raise RuntimeError("Trabalho interrompido durante pausa.")
                 _job_progresso["pausado"] = False
                 _job_progresso["atual"] = pos
@@ -4612,8 +4577,6 @@ class MotorExecucaoGCode:
                     executar_bloco_hibrido(grbl, bloco, contexto)
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
-            if operacao_cancelada():
-                raise RuntimeError("Execucao cancelada antes da conclusao.")
             with _job_lock:
                 if operacao_cancelada():
                     raise RuntimeError("Execucao cancelada antes da conclusao.")
@@ -4632,12 +4595,11 @@ class MotorExecucaoGCode:
 
 
 def executar_job_gcode_em_background(grbl, programa, origem="gcode",
-                                      usar_parametros_arquivo=False, parametros_job=None,
+                                      parametros_job=None,
                                       nome_programa=None):
     """Interface compativel: ambos os tipos de trabalho usam MotorExecucaoGCode."""
     return MotorExecucaoGCode(
         grbl, programa, origem=origem,
-        usar_parametros_arquivo=usar_parametros_arquivo,
         parametros_job=parametros_job, nome_programa=nome_programa,
     ).iniciar()
 # ==============================================================================
@@ -5260,6 +5222,7 @@ let modoVista3D = false;
 let posCabecote = { valido: false, x_mm: null, y_mm: null, x_idx: null, y_idx: null, nivel_z: 0 };
 let configCoord = {};
 let fonteJobAtiva = 'matriz';
+let primeiroDeslocamento = null;
 let imagemIAAtiva = false;
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
@@ -5673,6 +5636,7 @@ function desenharMatriz() {
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
+    desenharPrimeiroDeslocamento(ctx, projetar);
     const [hx,hy] = projetar(...(configCoord.ponto_home_xy || [0,0]));
     ctx.save();
     ctx.fillStyle = '#fbbf24';
@@ -5728,6 +5692,7 @@ function desenharMatriz() {
       const col=(x-gx)/passo, lin=(gy-y)/passo;
       return [cx0+(col-lin)*scale,cy0+(col+lin)*(scale*0.52)];
     };
+    desenharPrimeiroDeslocamento(ctx, isoXY);
     const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
     ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
     ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
@@ -5742,6 +5707,14 @@ function desenharMatriz() {
   }
 }
 
+function desenharPrimeiroDeslocamento(ctx, projetar) {
+  if (!Array.isArray(primeiroDeslocamento) || primeiroDeslocamento.length !== 2) return;
+  const [a,b] = primeiroDeslocamento.map(p => projetar(...p));
+  if (![...a,...b].every(Number.isFinite) || Math.hypot(b[0]-a[0],b[1]-a[1]) < 1) return;
+  ctx.save(); ctx.strokeStyle='#fbbf24'; ctx.lineWidth=1.6; ctx.setLineDash([5,4]);
+  ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(...b,3,0,Math.PI*2); ctx.stroke(); ctx.restore();
+}
 async function carregarEstadoInicial() {
   const res = await fetch('/api/matrix');
   const d = await res.json();
@@ -5788,6 +5761,7 @@ async function carregarEstadoInicial() {
   if (imagemIAAtiva && ['distancia','luminancia','binario'].includes(d.modo_profundidade_ia)) seletorProf.value = d.modo_profundidade_ia;
   document.getElementById('lbl-profundidade-ia').textContent = imagemIAAtiva ? 'Prof. IA:' : 'Próxima IA:';
   seletorProf.title = imagemIAAtiva ? 'Reprocessar a imagem IA atual.' : 'Escolher o modo da próxima imagem IA; o trabalho atual não muda.';
+  primeiroDeslocamento = d.primeiro_deslocamento || null;
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
   const info = document.getElementById('preview-gcode-info');
@@ -5808,6 +5782,10 @@ async function carregarEstadoInicial() {
     info.textContent = '';
     info.style.display = 'none';
     titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+  }
+  if (primeiroDeslocamento) {
+    info.style.display = 'block';
+    info.textContent += (info.textContent ? ' ' : '') + 'Tracejado amarelo: primeiro deslocamento previsto, sem Z (partida ' + (d.partida_previa_confirmada ? 'reportada ao carregar a prévia' : 'Home estimado') + ').';
   }
   linhasGcodeAtual = Array.isArray(d.gcode) ? d.gcode : [];
   if (document.getElementById('modal-gcode').classList.contains('open')) atualizarVisualizacaoGcode();
@@ -5918,7 +5896,7 @@ _matriz_bruta = None
 _modo_operacao_atual = "Aguardando imagem"
 _gcode_atual = []
 _trajetoria_atual = []
-estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False}
+estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None}
 _imagem_origem = None
 _estado_projeto_lock = threading.RLock()
 # Fonte e numero de revisao pertencem somente ao RepositorioProjetoStudio.
@@ -5955,7 +5933,6 @@ class RepositorioProjetoStudio:
                 "gcode_importado": importado,
                 "nome_gcode": self.importacao.get("nome") if importado else None,
                 "blocos_gcode": len(self.importacao["programa"] or []),
-                "usar_parametros_arquivo": bool(self.importacao.get("usar_parametros_arquivo", False)),
                 "matriz_disponivel": _matriz_atual is not None,
             }
 
@@ -5984,12 +5961,12 @@ class RepositorioProjetoStudio:
             if selecionar_matriz:
                 self._fonte = "matriz"
                 self._nome_matriz = str(nome_imagem or "")[:120] or None
-                self.importacao.update({"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False})
+                self.importacao.update({"linhas": None, "programa": None, "nome": None})
             elif modo_novo in ("Aguardando imagem", "Matriz vazia"):
                 self._nome_matriz = None
             self._revisao += 1
 
-    def importar(self, conteudo, nome, usar_parametros_arquivo=False):
+    def importar(self, conteudo, nome):
         with self.lock:
             # Uma importacao invalida jamais substitui o arquivo anterior.
             programa = analisar_gcode_hibrido(conteudo)
@@ -5998,21 +5975,9 @@ class RepositorioProjetoStudio:
                 "linhas": linhas,
                 "programa": tuple(copy.deepcopy(programa)),
                 "nome": str(nome or "arquivo.gcode")[:120],
-                "usar_parametros_arquivo": bool(usar_parametros_arquivo),
             })
             self._fonte = "gcode"
             self._revisao += 1
-            return self.resumo()
-
-    def definir_preferencia_gcode(self, valor):
-        if not isinstance(valor, bool):
-            raise ValueError("A preferencia deve ser um booleano.")
-        with self.lock:
-            if self._fonte != "gcode" or self.importacao["programa"] is None:
-                raise ValueError("Importe um G-code antes de definir seus parametros.")
-            if self.importacao["usar_parametros_arquivo"] != valor:
-                self.importacao["usar_parametros_arquivo"] = valor
-                self._revisao += 1
             return self.resumo()
 
     def preparar_plano(self, fonte_esperada=None, revisao_esperada=None):
@@ -6029,7 +5994,6 @@ class RepositorioProjetoStudio:
                     return None, "Arquivo G-code selecionado nao esta disponivel."
                 programa = copy.deepcopy(list(programa_fonte))
                 nome = self.importacao.get("nome") or "arquivo.gcode"
-                usar_arquivo = bool(self.importacao["usar_parametros_arquivo"])
             else:
                 if _matriz_atual is None or not np.any(_matriz_atual):
                     return None, "Matriz vazia ou indisponivel."
@@ -6037,9 +6001,8 @@ class RepositorioProjetoStudio:
                     return None, "G-code da matriz ainda nao foi compilado."
                 programa = analisar_gcode_hibrido("\n".join(_gcode_atual))
                 nome = "Matriz 100x100"
-                usar_arquivo = False
             snapshot = capturar_snapshot_parametros_job()
-            return PlanoJobStudio.criar(fonte, nome, usar_arquivo, programa, snapshot), ""
+            return PlanoJobStudio.criar(fonte, nome, programa, snapshot), ""
 
 
 @dataclass(frozen=True)
@@ -6047,17 +6010,16 @@ class PlanoJobStudio:
     """Plano puramente de dados: nao guarda ponteiros para um projeto editavel."""
     origem: str
     nome_programa: str
-    usar_parametros_arquivo: bool
     blocos: tuple
     configuracao: ConfiguracaoExecucao
 
     @classmethod
-    def criar(cls, origem, nome, usar_arquivo, programa, configuracao):
+    def criar(cls, origem, nome, programa, configuracao):
         # Blocos do parser possuem apenas valores escalares imutaveis.
         # Tuplas de pares evitam aliasing com a lista original importada.
         blocos = tuple(tuple(sorted(b.items())) for b in programa)
         return cls(
-            origem=origem, nome_programa=nome, usar_parametros_arquivo=bool(usar_arquivo),
+            origem=origem, nome_programa=nome,
             blocos=blocos, configuracao=ConfiguracaoExecucao.de_snapshot(configuracao),
         )
 
@@ -6104,12 +6066,8 @@ def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
     return obter_estado_coordenadas()
 
 
-def carregar_gcode_importado(conteudo, nome, usar_parametros_arquivo=False):
-    return _repositorio_projeto.importar(conteudo, nome, usar_parametros_arquivo)
-
-
-def definir_preferencia_parametros_gcode(valor):
-    return _repositorio_projeto.definir_preferencia_gcode(valor)
+def carregar_gcode_importado(conteudo, nome):
+    return _repositorio_projeto.importar(conteudo, nome)
 
 
 class PreparadorJobStudio:
@@ -6127,7 +6085,6 @@ class PreparadorJobStudio:
             ok = executar_job_gcode_em_background(
                 grbl, plano.programa(),
                 origem=plano.origem,
-                usar_parametros_arquivo=plano.usar_parametros_arquivo,
                 parametros_job=plano.configuracao,
                 nome_programa=plano.nome_programa,
             )
@@ -6210,12 +6167,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
+                leitura = _grbl_global.capturar_posicao() if _grbl_global is not None else None
+                partida_confirmada = bool(leitura and leitura.trabalho_confirmado() and not fora_dos_limites(*leitura.wpos[:2]))
+                partida = tuple(leitura.wpos[:2]) if partida_confirmada else ponto_home_xy()
                 gcode_preview = (
-                    gerar_preview_gcode_malha(programa_importado)
+                    gerar_preview_gcode_malha(programa_importado, posicao_inicial=partida)
                     if fonte["fonte_ativa"] == "gcode" and programa_importado is not None
                     else None
                 )
+                primeiro_deslocamento = (gcode_preview["primeiro_deslocamento"] if gcode_preview is not None else
+                    [list(partida), [_trajetoria_atual[0]["x_mm"], _trajetoria_atual[0]["y_mm"]]] if _trajetoria_atual else None)
             self._enviar_json({
+                "primeiro_deslocamento": primeiro_deslocamento,
+                "partida_previa_confirmada": partida_confirmada,
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
                 "imagem_cinza_direta": imagem_cinza_direta,
@@ -6344,7 +6308,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
                 conteudo, dados.get("nome", "arquivo.gcode"),
-                usar_parametros_arquivo=False,
             )
             registrar_log(
                 f"G-code importado e selecionado: {estado['nome_gcode']} "
