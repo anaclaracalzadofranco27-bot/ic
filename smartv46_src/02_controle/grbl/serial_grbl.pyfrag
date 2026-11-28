@@ -311,21 +311,9 @@ class ControladorGRBL:
             estado = linha[1:].split("|",1)[0].upper()
             if cancelar_jog and estado != "IDLE":
                 raise ValueError("Jog cancelado sem Idle: " + linha)
-            campos = {}
-            for campo in linha[1:-1].split("|")[1:]:
-                if ":" in campo:
-                    nome,valor = campo.split(":",1)
-                    if nome in campos:
-                        raise ValueError("Campo duplicado no status.")
-                    campos[nome] = valor
-            mp = self._vetor_status(campos,"MPos")
-            wp = self._vetor_status(campos,"WPos")
-            wc = self._vetor_status(campos,"WCO")
+            estado, mp, wp, _ = self._interpretar_report_grbl(linha)
             if mp is None and wp is None:
                 raise ValueError("Status sem coordenadas.")
-            if mp is not None and wp is not None and wc is not None and any(
-                    abs(mp[k]-wp[k]-wc[k])>0.01 for k in range(3)):
-                raise ValueError("Coordenadas incoerentes.")
             return estado,mp,wp
         def consultar_status(tentativas=1):
             # Apenas sondagem sem movimento autorizado. Cada tentativa tem
@@ -625,7 +613,7 @@ class ControladorGRBL:
             # Perda de telemetria com ultimo Idle nao e, por si, perda de
             # referencia nem ACK incerto. Nunca autoriza movimento/pulso com
             # leitura invalida. O executor continua responsavel por parar.
-            ultimo_idle = (self.ultimo_status_raw.startswith("<Idle|")
+            ultimo_idle = (self.capturar_posicao().ultimo_status_raw.startswith("<Idle|")
                            and self._comando_pendente is None
                            and not self.home_xy_estado.get("ativo"))
             self._invalidar_leitura_posicao()
@@ -634,9 +622,9 @@ class ControladorGRBL:
                 f"(espera {self._faltas_status}; pendente={self._status_pendente}; "
                 f"buffer={len(self._rx_buffer)} bytes; "
                 f"tempo desde envio de ?={time.perf_counter()-self._ultimo_envio_status:.3f}s). "
-                f"Ultimo: {self.ultimo_status_raw or 'nenhum'}"
+                f"Ultimo: {self.capturar_posicao().ultimo_status_raw or 'nenhum'}"
                 if self._ultimo_envio_status is not None else
-                f"Status sem resposta atualizada; nenhum '?' enviado nesta sessao. Ultimo: {self.ultimo_status_raw or 'nenhum'}",
+                f"Status sem resposta atualizada; nenhum '?' enviado nesta sessao. Ultimo: {self.capturar_posicao().ultimo_status_raw or 'nenhum'}",
                 "aviso")
             # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
             # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
@@ -652,7 +640,7 @@ class ControladorGRBL:
         contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
             _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
         return (_tipo_operacao != "job" and not _paradas_em_curso
-                and contexto and self.ultimo_status_raw.startswith(("<Idle", "<Alarm")))
+                and contexto and self.capturar_posicao().ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
     def _recuperar_status_parado_nolock(self, epoch, cancelar_jog=False, pre_home=False):
         if (epoch != self._serial_epoch or not self._serial_sincronizada
@@ -683,7 +671,7 @@ class ControladorGRBL:
         # Prazo longo apenas com Home reservado/sem jog pendente e ultimo
         # Idle. Recuperacao de perda em movimento conserva o prazo anterior.
         timeout = (TIMEOUT_STATUS_HOME_IDLE_S
-                   if pre_home and self.ultimo_status_raw.startswith("<Idle|")
+                   if pre_home and self.capturar_posicao().ultimo_status_raw.startswith("<Idle|")
                    and not self._status_pendente and self._comando_pendente is None
                    else TIMEOUT_STATUS_PARADO_S)
         st = self._ler_status_nolock(timeout, diagnostico_parado=True)
@@ -692,7 +680,7 @@ class ControladorGRBL:
         if (self._serial_sincronizada and self._status_pendente
                 and self._pode_recuperar_status_parado(pre_home=pre_home)):
             if self._recuperar_status_parado_nolock(self._serial_epoch, pre_home=pre_home):
-                return self.ultimo_status_raw
+                return self.capturar_posicao().ultimo_status_raw
         return ""
 
     def status_pre_home(self):

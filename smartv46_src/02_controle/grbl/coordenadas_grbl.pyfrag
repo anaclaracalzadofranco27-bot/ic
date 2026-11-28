@@ -9,60 +9,6 @@
                                    **campos)
             return self._posicao
 
-    # Atributos antigos sao apenas views de leitura. Nao ha copias mutaveis
-    # de MPos/WPos/WCO mantidas em paralelo ao registro oficial.
-    @property
-    def mpos(self):
-        return list(self._posicao.mpos)
-
-    @property
-    def wpos(self):
-        return list(self._posicao.wpos)
-
-    @property
-    def wpos_grbl(self):
-        return list(self._posicao.wpos_grbl)
-
-    @property
-    def wco(self):
-        return list(self._posicao.wco)
-
-    @property
-    def estado(self):
-        return self._posicao.estado
-
-    @property
-    def pinos_pn(self):
-        return self._posicao.pinos_pn
-
-    @property
-    def ultimo_status_raw(self):
-        return self._posicao.ultimo_status_raw
-
-    @property
-    def ultimo_status_ts(self):
-        return self._posicao.ultimo_status_ts
-
-    @property
-    def status_valido(self):
-        return self._posicao.status_valido
-
-    @property
-    def mpos_valido(self):
-        return self._posicao.mpos_valido
-
-    @property
-    def wpos_valido(self):
-        return self._posicao.wpos_valido
-
-    @property
-    def wco_valido(self):
-        return self._posicao.wco_valido
-
-    @property
-    def home_xy_referenciado(self):
-        return self._posicao.home_xy_referenciado
-
     def _invalidar_leitura_posicao(self, descartar_wco=False, estado=None):
         campos = dict(status_valido=False, mpos_valido=False, wpos_valido=False,
                       pinos_pn="")
@@ -73,24 +19,28 @@
             campos["estado"] = estado
         return self._atualizar_posicao(**campos)
 
-    def status_recente(self, max_idade=3.0):
-        return self.capturar_posicao().recente(max_idade=max_idade)
-
     def posicao_trabalho_confirmada(self, leitura=None):
         leitura = self.capturar_posicao() if leitura is None else leitura
         atual = self.capturar_posicao()
         return (leitura is atual and self._serial_sincronizada
                 and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
 
-    def _confirmar_home_posicao(self, leitura):
-        """Home so pode confirmar a mesma leitura usada para validar G54."""
+    def _leitura_home_valida(self, leitura, status, mpos_home, coord_xy):
+        """Valida G54 sem enviar comandos nem publicar nova posicao."""
+        return (leitura.ultimo_status_raw == status
+                and leitura.sessao == self._serial_epoch and self._serial_sincronizada
+                and leitura.recente() and leitura.wco_valido
+                and leitura.mpos_valido and leitura.wpos_valido
+                and leitura.estado == "IDLE" and not any(p in leitura.pinos_pn for p in "XY")
+                and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
+                and all(abs(leitura.wpos[i]-coord_xy[i]) <= 0.15 for i in (0,1)))
+
+    def _confirmar_home_posicao(self, leitura, status, mpos_home, coord_xy):
+        """Revalida a mesma leitura sob lock antes de confirmar G54."""
         with self._estado_lock:
             if (leitura is not self._posicao or operacao_cancelada()
-                    or leitura.sessao != self._serial_epoch or not self._serial_sincronizada
-                    or not leitura.recente() or not leitura.wco_valido
-                    or not leitura.mpos_valido or not leitura.wpos_valido
-                    or leitura.estado != "IDLE" or any(p in leitura.pinos_pn for p in "XY")
-                    or abs(leitura.wpos[0]) > 0.15 or abs(leitura.wpos[1]) > 0.15):
+                    or not self._leitura_home_valida(leitura, status, mpos_home, coord_xy)):
                 return False
             self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
             return True
@@ -107,32 +57,37 @@
             raise ValueError("Coordenada nao finita")
         return valores[:3]
 
+    def _interpretar_report_grbl(self, linha):
+        """Interpreta um report sem consultar USB, cache ou estado do controlador."""
+        if not (linha.startswith("<") and linha.endswith(">")):
+            raise ValueError("Report incompleto")
+        partes = linha[1:-1].split("|")
+        estado = partes[0].split(":")[0].upper()
+        if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
+            raise ValueError("Estado desconhecido")
+        campos = {}
+        for p in partes[1:]:
+            if ":" in p:
+                nome, valor = p.split(":",1)
+                if nome in campos:
+                    raise ValueError("Campo de status duplicado")
+                campos[nome] = valor
+        mp = self._vetor_status(campos, "MPos")
+        wp = self._vetor_status(campos, "WPos")
+        wc = self._vetor_status(campos, "WCO")
+        if mp is not None and wp is not None:
+            derivado = tuple(a-b for a,b in zip(mp,wp))
+            if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
+                raise ValueError("MPos/WPos/WCO incoerentes")
+            wc = derivado
+        return estado, mp, wp, wc
+
     def _parse_status(self, linha):
         """Calcula localmente; publica uma unica vez ao terminar o report."""
         with self._estado_lock:
             anterior = self._posicao
             try:
-                if not (linha.startswith("<") and linha.endswith(">")):
-                    raise ValueError("Report incompleto")
-                partes = linha[1:-1].split("|")
-                estado = partes[0].split(":")[0].upper()
-                if estado not in ("IDLE", "RUN", "JOG", "HOLD", "ALARM", "DOOR", "CHECK", "HOME", "SLEEP"):
-                    raise ValueError("Estado desconhecido")
-                campos = {}
-                for p in partes[1:]:
-                    if ":" in p:
-                        nome, valor = p.split(":",1)
-                        if nome in campos:
-                            raise ValueError("Campo de status duplicado")
-                        campos[nome] = valor
-                mp = self._vetor_status(campos, "MPos")
-                wp = self._vetor_status(campos, "WPos")
-                wc = self._vetor_status(campos, "WCO")
-                if mp is not None and wp is not None:
-                    derivado = tuple(a-b for a,b in zip(mp,wp))
-                    if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
-                        raise ValueError("MPos/WPos/WCO incoerentes")
-                    wc = derivado
+                estado, mp, wp, wc = self._interpretar_report_grbl(linha)
                 # WCO periodico so pode vir da mesma sessao.
                 cache = anterior.wco if anterior.wco_valido and anterior.sessao == self._serial_epoch else None
                 wco = wc if wc is not None else cache
@@ -140,7 +95,7 @@
                 wco_home = anterior.wco_home_xy if home else None
                 motivo = None
                 if estado in ("ALARM", "SLEEP"):
-                    motivo = f"GRBL informou {partes[0]}"
+                    motivo = f"GRBL informou {linha[1:-1].split('|',1)[0]}"
                 elif home and (wco_home is None or (wc is not None and any(abs(wc[i]-wco_home[i])>0.02 for i in (0,1)))):
                     motivo = "WCO XY mudou depois do Home; refaca Home."
                 if motivo:

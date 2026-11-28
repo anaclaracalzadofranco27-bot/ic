@@ -362,7 +362,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if acao == "testar_trajetoria_xy":
-            if not _grbl_global.home_xy_referenciado:
+            if not _grbl_global.capturar_posicao().home_xy_referenciado:
                 raise ValueError("Execute Home antes do teste XY.")
             with _estado_projeto_lock:
                 if _repositorio_projeto.fonte_ativa() != "matriz":
@@ -377,7 +377,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok":ok,"erro":None if ok else "Teste XY nao iniciado; confira log."},200 if ok else 409)
             return
         if acao == "iniciar_job":
-            if not _grbl_global.home_xy_referenciado:
+            if not _grbl_global.capturar_posicao().home_xy_referenciado:
                 self._enviar_json({"ok": False, "erro": "Home XY por chaves nao confirmado nesta conexao. Execute Home XY antes da plotagem."}, 409)
                 return
             ok, mensagem = iniciar_job_selecionado(

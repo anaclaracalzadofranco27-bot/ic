@@ -1,7 +1,7 @@
     def executar_jog_ugs(self, dx=0.0, dy=0.0, dz=0.0, feed=None):
         if dz or not all(math.isfinite(v) for v in (dx,dy)):
             return False,"Jog somente XY."
-        if not self.home_xy_referenciado:
+        if not self.capturar_posicao().home_xy_referenciado:
             return False,"Execute Home antes do jog."
         status=ler_status_com_retentativa(self)
         leitura = self.capturar_posicao()
@@ -47,7 +47,7 @@
         return max(TIMEOUT_IDLE_GRBL, tempo_s * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
 
     def mover_xy_e_aguardar(self,x_mm,y_mm,timeout=None,feed=None):
-        if not self.home_xy_referenciado:
+        if not self.capturar_posicao().home_xy_referenciado:
             return False,"sem referencia XY","Execute Home pelas chaves."
         sentido_ok, motivo_sentido = self.validar_sentido_home_plotagem()
         if not sentido_ok:

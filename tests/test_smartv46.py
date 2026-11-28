@@ -359,26 +359,26 @@ class SmartV46Tests(unittest.TestCase):
         grbl = m.ControladorGRBL()
         grbl._serial_sincronizada = True
         self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0|WCO:-703.573,-728.323,0,0>'))
-        self.assertAlmostEqual(grbl.wpos[0], -703.573)
-        self.assertAlmostEqual(grbl.wpos[1], 728.323)
+        self.assertAlmostEqual(grbl.capturar_posicao().wpos[0], -703.573)
+        self.assertAlmostEqual(grbl.capturar_posicao().wpos[1], 728.323)
         self.assertFalse(grbl.posicao_trabalho_confirmada())
         with patch.object(m, 'MODO_Z_FISICO_HABILITADO', False):
             grbl.invalidar_home_xy('Reconexao')
             self.assertTrue(grbl._parse_status('<Idle|MPos:0,0,0,0>'))
-            self.assertTrue(grbl.mpos_valido)
-            self.assertFalse(grbl.wpos_valido)
+            self.assertTrue(grbl.capturar_posicao().mpos_valido)
+            self.assertFalse(grbl.capturar_posicao().wpos_valido)
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:5,15,0,0>'))
-            grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=tuple(grbl.wco[:2]))
+            grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=tuple(grbl.capturar_posicao().wco[:2]))
             self.assertTrue(grbl.posicao_trabalho_confirmada())
-            self.assertEqual(grbl.wpos[:2], [0,0])
+            self.assertEqual(grbl.capturar_posicao().wpos[:2], (0,0))
             self.assertTrue(grbl._parse_status('<Idle|MPos:129.6,62.7,0,0>'))
-            self.assertAlmostEqual(grbl.wpos[0], -124.6)
-            self.assertAlmostEqual(grbl.wpos[1], 47.7)
+            self.assertAlmostEqual(grbl.capturar_posicao().wpos[0], -124.6)
+            self.assertAlmostEqual(grbl.capturar_posicao().wpos[1], 47.7)
             self.assertFalse(grbl._parse_status('<Idle|MPos:1,2,3,'))
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             grbl._parse_status('<Idle|MPos:5,15,0,0|WCO:10,15,0,0>')
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_serpentina_inferior_direita(self):
         mat = np.array([[1,0,3],[4,0,0],[6,0,8]], dtype=np.uint8)
@@ -432,7 +432,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl.cancelar_jog())
             self.assertEqual([c.args[0] for c in grbl.ser.write.call_args_list], [b'!', b'\x18'])
             self.assertTrue(m.abortar_job_evento.is_set())
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertFalse(m.reservar_operacao('home'))
             self.assertFalse(grbl.controlar_pausa(False)[0])
             self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
@@ -557,7 +557,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl.enviar_comando('G21',timeout=0.1)[0])
                 self.assertEqual(escritos,[b'G1 X1 Y1\n',b'!',b'\x18',b'G21\n'])
                 self.assertTrue(grbl._serial_sincronizada)
-                self.assertFalse(grbl.home_xy_referenciado)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             finally:
                 m.liberar_operacao()
 
@@ -587,8 +587,8 @@ class SmartV46Tests(unittest.TestCase):
             fila.append(b'<Idle|MPos:700,728,0,0|WCO:0,0,0,0>\r\n')
             self.assertIn('MPos:5,15',grbl.ler_status_grbl(timeout=0.1))
             self.assertEqual(escritos,[b'?',b'?'])
-            self.assertEqual(grbl.mpos[:2],[5,15])
-            self.assertEqual(grbl.wpos[:2],[0,0])
+            self.assertEqual(grbl.capturar_posicao().mpos[:2],(5,15))
+            self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
             self.assertFalse(grbl._status_pendente)
 
     def test_tres_esperas_em_idle_nao_invalidam_home_por_contador(self):
@@ -601,9 +601,9 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(m,'_tipo_operacao','job'):
                 for _ in range(3):
                     self.assertFalse(grbl.ler_status_grbl(timeout=0.02))
-                self.assertTrue(grbl.home_xy_referenciado)
+                self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
                 self.assertTrue(grbl._serial_sincronizada)
-                self.assertFalse(grbl.status_recente())
+                self.assertFalse(grbl.capturar_posicao().recente())
                 self.assertFalse(grbl.posicao_trabalho_confirmada())
                 status,leitura=m.consultar_status_para_z(grbl)
                 self.assertTrue(status.startswith('<Idle|'))
@@ -626,8 +626,8 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
             self.assertEqual(grbl.ser.write.call_count,1)
             self.assertFalse(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
-            self.assertFalse(grbl.status_recente())
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().recente())
 
     def test_configuracao_consulta_nao_reutiliza_cache(self):
         import threading
@@ -653,7 +653,9 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(a.mpos, (5,15,0))
         with self.assertRaises(FrozenInstanceError):
             a.estado = 'RUN'
-        copia = grbl.mpos
+        with self.assertRaises(TypeError):
+            a.mpos[0] = 999
+        copia = list(a.mpos)
         copia[0] = 999
         self.assertEqual(grbl.capturar_posicao().mpos, (5,15,0))
         self.assertTrue(grbl._parse_status('<Idle|MPos:129.6,62.7,0,0>'))
@@ -665,6 +667,37 @@ class SmartV46Tests(unittest.TestCase):
         self.assertAlmostEqual(b.wpos[1],47.7)
         self.assertFalse(grbl._parse_status('<Idle|MPos:1,2,3|MPos:4,5,6>'))
         self.assertFalse(grbl.capturar_posicao().status_valido)
+
+    def test_interpretador_report_puro_e_propriedades_removidas(self):
+        grbl = m.ControladorGRBL()
+        anterior = grbl.capturar_posicao()
+        estado, mp, wp, wc = grbl._interpretar_report_grbl('<Idle|MPos:5,15,0,0|WPos:0,0,0,0>')
+        self.assertEqual((estado,mp,wp,wc),('IDLE',(5,15,0),(0,0,0),(5,15,0)))
+        self.assertIs(grbl.capturar_posicao(), anterior)
+        for invalido in ('<Idle|MPos:1,2,3|MPos:4,5,6>', '<Idle|MPos:5,15,0|WPos:0,0,0|WCO:0,0,0>', '<Idle|MPos:inf,0,0>', '<Idle|MPos:1,2,3'):
+            with self.assertRaises(ValueError):
+                grbl._interpretar_report_grbl(invalido)
+        for antigo in ('mpos','wpos','wpos_grbl','wco','estado','pinos_pn',
+                       'ultimo_status_raw','ultimo_status_ts','status_valido',
+                       'mpos_valido','wpos_valido','wco_valido','home_xy_referenciado','status_recente'):
+            self.assertFalse(hasattr(grbl, antigo), antigo)
+
+    def test_confirmacao_home_revalida_snapshot_e_geometria(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        status = '<Idle|MPos:5,15,0|WCO:5,15,0>'
+        self.assertTrue(grbl._parse_status(status))
+        leitura = grbl.capturar_posicao()
+        with patch.object(m,'operacao_cancelada',return_value=False):
+            self.assertTrue(grbl._leitura_home_valida(leitura,status,(5,15),(0,0)))
+            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(6,15),(0,0)))
+            self.assertTrue(grbl._parse_status(status))
+            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(5,15),(0,0)))
+            atual = grbl.capturar_posicao()
+            with patch.object(m,'operacao_cancelada',return_value=True):
+                self.assertFalse(grbl._confirmar_home_posicao(atual,status,(5,15),(0,0)))
+            self.assertTrue(grbl._confirmar_home_posicao(atual,status,(5,15),(0,0)))
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_snapshot_referencia_invalidada_e_sem_wco_novo(self):
         grbl = m.ControladorGRBL()
@@ -770,7 +803,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(any(b'Y-3.000' in j for j in restantes))
                 self.assertTrue(any(b'Y7.500' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
-            self.assertTrue(grbl.home_xy_referenciado)
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
             self.assertEqual(grbl.capturar_posicao().pinos_pn,'')
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
@@ -833,7 +866,7 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m,'serial',serial_falso), patch.object(m,'SIMULADO',False), patch.object(m,'TIMEOUT_BOOT_GRBL_S',0.02), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
             self.assertTrue(grbl.conectar('/dev/ttyACM0'))
             self.assertTrue(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertEqual(escritos[:2],[b'?',b'$G\n'])
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
@@ -901,7 +934,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertIn(b'\x85',enviados)
             self.assertNotIn(b'\x18',enviados)
             self.assertTrue(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
             porta.write=original
             self.assertTrue(grbl.executar_home_xy_chaves(**vars(cfg))[0])
@@ -960,7 +993,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn('GRBL em Alarm',msg)
                 enviar.assert_not_called()
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
     def test_diagnostico_recupera_status_perdido_em_alarm_sem_unlock(self):
@@ -982,7 +1015,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(dados.count(b'?'),2)
                 self.assertTrue(all(d in (b'$G\n',b'?') for d in dados))
             self.assertTrue(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertEqual(porta.estado,'Alarm')
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
 
@@ -1002,7 +1035,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
                 self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'?'])
             self.assertFalse(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_polling_nao_repete_espera_de_status_perdido(self):
         import threading
@@ -1033,7 +1066,7 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 self.assertTrue(grbl.status_pre_home().startswith('<Idle'))
                 self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$G\n',b'?',b'?'])
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
     def test_terminal_calibracao_xy_aceita_decimal_e_invalida_home(self):
@@ -1042,12 +1075,12 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
             self.assertTrue(grbl.conectar('SIMULADO'))
             grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=tuple(grbl.capturar_posicao().wco[:2]))
-            self.assertTrue(grbl.home_xy_referenciado)
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 res=m.executar_comando_terminal_integrado('$101=38,632',grbl)
                 self.assertTrue(res['ok'],res)
                 self.assertIn(b'$101=38.632\n',[c.args[0] for c in escrever.call_args_list])
-                self.assertFalse(grbl.home_xy_referenciado)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
                 for cmd in ('$100=0','$101=-1','$110=nan','$120=inf','$102=80'):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
@@ -1092,7 +1125,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(ok,msg)
             self.assertIn('<Alarm',msg)
             self.assertTrue(grbl._serial_sincronizada)
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_reset_sem_banner_sem_ack_incerto_recupera_alarm(self):
         import threading
@@ -1114,7 +1147,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(ok,msg)
                 self.assertIn('<Alarm',msg)
                 self.assertTrue(grbl._serial_sincronizada)
-                self.assertFalse(grbl.home_xy_referenciado)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
                 self.assertEqual(porta.estado,'Alarm')
             finally:
                 m.liberar_operacao()
@@ -1302,7 +1335,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(dados.count(b'$G\n'),1)
                 self.assertEqual(dados.count(b'?'),4)
                 self.assertTrue(all(d in (b'$G\n',b'?') for d in dados))
-            self.assertFalse(grbl.home_xy_referenciado)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
 if __name__ == '__main__':

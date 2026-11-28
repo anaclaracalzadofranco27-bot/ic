@@ -88,7 +88,7 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError(f"GRBL nao aceitou {bloco['comando']}: {resp}")
         return
     if tipo == "xy":
-        anterior = contexto.get("posicao_xy", tuple(grbl.wpos[:2]))
+        anterior = contexto.get("posicao_xy", tuple(grbl.capturar_posicao().wpos[:2]))
         x = anterior[0] if bloco["x"] is None else bloco["x"]
         y = anterior[1] if bloco["y"] is None else bloco["y"]
         feed = cfg_job.feed_rate if bloco["feed"] is None else bloco["feed"]
@@ -164,9 +164,9 @@ class MotorExecucaoGCode:
             return False
         try:
             validar_snapshot_geometria_job(self.config_job)
-            if (hasattr(self.grbl, "home_xy_referenciado")
+            if (hasattr(self.grbl, "capturar_posicao")
                     and not getattr(self.grbl, "modo_simulacao", False)
-                    and not self.grbl.home_xy_referenciado):
+                    and not self.grbl.capturar_posicao().home_xy_referenciado):
                 registrar_log("Job bloqueado: primeiro execute Home XY por chaves.", "erro")
                 return False
             sentido_ok, motivo = self.grbl.validar_sentido_home_plotagem()
