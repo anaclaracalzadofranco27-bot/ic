@@ -4684,10 +4684,10 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   .row:last-child { margin-bottom: 0; }
   .home-acoes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; align-items:stretch; }
   .home-acoes .btn { white-space:normal; min-height:30px; }
-  .home-feed { display:flex; gap:5px; align-items:center; min-width:0; }
-  .home-feed input { min-width:0; flex:1; }
-  .home-feed label { font-size:10px; color:var(--muted); }
-  .home-feed .btn { flex-shrink:0; }
+  .teste-feed-xy { display:grid; grid-template-columns:minmax(0,1.2fr) auto minmax(48px,1fr) auto; gap:5px; align-items:center; min-width:0; }
+  .teste-feed-xy input { min-width:0; width:100%; }
+  .teste-feed-xy label { font-size:10px; line-height:1.2; color:var(--muted); }
+  .teste-feed-xy .btn { min-width:0; padding:6px 5px; font-size:10.5px; line-height:1.2; overflow-wrap:normal; }
   select, input[type="text"], input[type="number"] {
     background: #0d1428; color: var(--text); border: 1px solid var(--border);
     border-radius: 5px; padding: 5px 7px; font-size: 11.5px; width: 100%;
@@ -4849,15 +4849,31 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
     <div class="conteudo-abas">
       <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-operacao">
-        <div class="card">
-          <div class="card-title">Operação</div>
-          <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
-        </div>
-        <section class="secao-operacao" id="sec-posicionamento" aria-label="Posicionamento XY">
-    <div class="card" style="border-color:#10b981;">
-      <div class="card-title">Mover para coordenadas XY</div>
-      <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Mover para XY</button></div>
+        <section class="secao-operacao" id="sec-area" aria-label="Área de plotagem">
+    <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
+    <div class="card" style="border-color:#38bdf8;">
+      <div class="card-title">
+        <span style="color:#38bdf8;">Área de plotagem</span>
+      </div>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>X mín/máx</span>
+        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
+      </div>
+      <div class="row" style="font-size:10px;gap:4px;">
+        <span>Y mín/máx</span>
+        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
+      </div>
+      <div class="row">
+        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
+      </div>
+      <div id="lbl-status-janela" hidden style="font-size:10px;color:#fbbf24;"></div>
     </div>
+
+
+        </section>
+        <section class="secao-operacao" id="sec-posicionamento" aria-label="Posicionamento XY">
     <!-- JOG MANUAL UGS & CALIBRACAO ZERO -->
     <div class="card">
       <div class="card-title">
@@ -4885,32 +4901,16 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </div>
       </div>
     </div>
-
-
-        </section>
-        <section class="secao-operacao" id="sec-area" aria-label="Área de plotagem">
-    <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
-    <div class="card" style="border-color:#38bdf8;">
-      <div class="card-title">
-        <span style="color:#38bdf8;">Área de plotagem</span>
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
-      </div>
-      <div class="row" style="font-size:10px;gap:4px;">
-        <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
-      </div>
-      <div class="row">
-        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
-      </div>
-      <div id="lbl-status-janela" hidden style="font-size:10px;color:#fbbf24;"></div>
+    <div class="card" style="border-color:#10b981;">
+      <div class="card-title">Mover para coordenadas XY</div>
+      <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Mover para XY</button></div>
     </div>
-
-
+        </section>
+        <section class="card teste-feed-xy" aria-label="Teste e velocidade XY">
+          <button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button>
+          <label for="inp-feed">Velocidade XY<br><span>(mm/min)</span></label>
+          <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
+          <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
         </section>
         <section class="secao-operacao" id="sec-z" aria-label="Cabeçote Z">
     <div class="card">
@@ -4947,25 +4947,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">Aplicar parâmetros Z</button>
     </div>
-        </section>
-        <section class="secao-operacao" id="sec-config" aria-label="Configurações">
-        <div class="card">
-          <div class="card-title">Velocidade XY</div>
-          <div class="home-feed">
-            <label for="inp-feed">Feed (mm/min)</label>
-            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
-            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-title">Diagnóstico GRBL</div>
-        <div class="dro-axis" style="font-size:11px;color:var(--muted);">
-          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
-        </div>
-
-        </div>
         </section>
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
@@ -5684,9 +5665,6 @@ async function atualizarStatus() {
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
-    document.getElementById('dro-mx').textContent = st.mpos_valido ? st.mpos[0].toFixed(2)+' mm' : '—';
-    document.getElementById('dro-gx').textContent = st.wpos_valido ? st.wpos_grbl[0].toFixed(2)+' mm (bruto)' : '—';
-    document.getElementById('dro-my').textContent = st.mpos_valido ? st.mpos[1].toFixed(2)+' mm' : '—';
     const estado = document.getElementById('grbl-state-badge');
     estado.textContent = !st.serial_sincronizada ? 'Serial não sincronizada' : !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
