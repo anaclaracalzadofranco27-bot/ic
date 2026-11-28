@@ -1103,6 +1103,31 @@ class SmartV46Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 grbl._verificar_origem_home((5,15))
 
+    def test_diagnostico_fisico_xy_um_jog_sem_home(self):
+        import threading
+        grbl = m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            # Porta virtual com flags de bancada para exercitar o caminho fisico sem hardware.
+            with patch.object(grbl,'conexao_real',True), patch.object(grbl,'modo_simulacao',False), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                for args in (('Y-',1,60,False), ('Z+',1,60,True), ('Y-',3,60,True), ('Y-',1,300,True)):
+                    self.assertFalse(grbl.diagnosticar_movimento_xy(*args)[0])
+                escrever.assert_not_called()
+                ok, msg, delta = grbl.diagnosticar_movimento_xy('Y-',1,60,True)
+                self.assertTrue(ok,msg)
+                self.assertAlmostEqual(delta[1],-1,places=2)
+                self.assertAlmostEqual(delta[0],0,places=2)
+                escritas=[c.args[0] for c in escrever.call_args_list]
+                self.assertEqual([v for v in escritas if v.startswith(b'$J=')],[b'$J=G91 G21 Y-1.000 F60.0\n'])
+                self.assertFalse(any(v.startswith((b'G10',b'G92')) for v in escritas))
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+                self.assertIsNone(m._tipo_operacao)
+                self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+                grbl.ser.configurar_diagnostico('chave','acionada','Y')
+                escrever.reset_mock()
+                self.assertFalse(grbl.diagnosticar_movimento_xy('X+',1,60,True)[0])
+                self.assertFalse(any(c.args[0].startswith(b'$J=') for c in escrever.call_args_list))
+
     def test_home_simulado_completo(self):
         import threading
         grbl = m.ControladorGRBL()

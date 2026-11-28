@@ -171,3 +171,7 @@ ACK de Jog tem limite de 0,5 s, com consultas realtime intercaladas quando a res
 ### Conferencia antes da bancada
 
 O comando de diagnostico ? do terminal preserva o evento de abortamento; apos parada, consulta somente status bruto, sem enviar comandos de linha, sem publicar posicao utilizavel e sem autorizar novo movimento. Marcadores de alarme/contato atrasado encerram a verificacao do Home imediatamente. Antes de G10, um report Idle atual com chaves livres deve confirmar MPos estavel em relacao ao ultimo recuo (tolerancia de curso existente); a leitura e revalidada antes da escrita. A validacao automatizada continua obrigatoria antes de usar hardware real.
+
+### Diagnostico fisico XY antes do Home
+
+Com GRBL fisico conectado, abra Simulacao > Diagnostico fisico XY. Com Z isolado, parada eletrica independente testada, percurso livre e ampla folga em todos os sentidos, confirme cada teste. Selecione 0,5/1/2 mm por eixo e 30/60/120 mm/min. X/Y sao sentidos nativos GRBL, iguais aos utilizados pelo Home. Um unico Jog relativo e supervisionado por consulta de status; contato, perda de status ou erro solicitam parada, sem repetir o movimento. MPos indica passos comandados, nao mede o deslocamento fisico. A referencia permanece invalida e o Home normal continua obrigatorio para operar na malha. O botao Parar utiliza a parada serial existente e nao substitui a emergencia eletrica. Os controles virtuais de injeção de falhas permanecem separados.

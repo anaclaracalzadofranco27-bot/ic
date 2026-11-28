@@ -115,6 +115,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "job": dict(_job_progresso),
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
                 "diagnostico_simulacao": obter_diagnostico_simulacao(_grbl_global, leitura),
+                "diagnostico_fisico_disponivel": bool(_grbl_global.conexao_real
+                    and not _grbl_global.modo_simulacao and not SIMULADO
+                    and _grbl_global.ser and getattr(_grbl_global.ser, "is_open", False)),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -140,7 +143,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -193,6 +196,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             porta.configurar_diagnostico(dados.get("acao_diag"), dados.get("valor"), dados.get("eixo"))
             self._enviar_json({"ok": True})
+            return
+
+        if acao == "diagnostico_fisico_xy":
+            ok, detalhe, delta = _grbl_global.diagnosticar_movimento_xy(
+                dados.get("direcao"), dados.get("distancia"), dados.get("feed"),
+                dados.get("seguranca_confirmada"))
+            self._enviar_json({"ok": ok, "mensagem": detalhe, "erro": None if ok else detalhe,
+                               "delta_mpos": delta}, 200 if ok else 409)
             return
 
         if acao == "carregar_gcode":

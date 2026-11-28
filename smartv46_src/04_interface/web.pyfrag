@@ -392,6 +392,27 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </section>
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
+        <div id="diag-fisico" hidden>
+          <div class="card">
+            <div class="card-title">Diagnóstico físico XY</div>
+            <div style="font-size:11px;color:var(--muted)">Teste individual antes do Home. Sentidos nativos GRBL (X−/Y− são os sentidos de busca). Distância comandada, não medida.</div>
+            <div class="grid-2">
+              <div><label for="diag-distancia">Distância por eixo (mm)</label><select id="diag-distancia"><option value="0.5">0,5</option><option value="1" selected>1</option><option value="2">2</option></select></div>
+              <div><label for="diag-feed">Velocidade (mm/min)</label><select id="diag-feed"><option value="30">30</option><option value="60" selected>60</option><option value="120">120</option></select></div>
+            </div>
+            <div class="grid-2" id="diag-fisico-botoes">
+              <button class="btn" onclick="testarFisicoXY('X-')">X−</button>
+              <button class="btn" onclick="testarFisicoXY('X+')">X+</button>
+              <button class="btn" onclick="testarFisicoXY('Y-')">Y−</button>
+              <button class="btn" onclick="testarFisicoXY('Y+')">Y+</button>
+              <button class="btn" onclick="testarFisicoXY('XY-')">X− Y−</button>
+              <button class="btn" onclick="testarFisicoXY('XY+')">X+ Y+</button>
+            </div>
+            <button class="btn btn-amber" style="width:100%;margin-top:6px" onclick="acaoUGS('abort')">■ Parar movimento</button>
+            <div id="diag-fisico-resultado" role="status" style="font-size:11px;margin-top:6px">Aguardando teste. Z isolado; mantenha a emergência física acessível.</div>
+          </div>
+        </div>
+        <div id="diag-virtual" hidden>
         <div class="card">
           <div class="card-title"><span>Diagnóstico da simulação</span><span style="color:var(--emerald)">VIRTUAL</span></div>
           <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Observe o estado real do Python e as respostas do GRBL virtual, sem hardware.</div>
@@ -436,6 +457,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           </div>
           <pre class="diag-trafego" id="diag-trafego" aria-label="Histórico da comunicação virtual">Sem tráfego.</pre>
           <div style="font-size:10px;color:var(--muted);margin-top:5px">Últimos 400 eventos. TX = Python → placa virtual; RX = placa → Python; SIM = falha injetada.</div>
+        </div>
         </div>
       </div>
     </div>
@@ -587,10 +609,13 @@ function renderDiagnostico(st) {
   const d = st.diagnostico_simulacao;
   const tab = document.getElementById('tab-simulacao');
   if (!tab || !document.getElementById('aba-simulacao')) return;
-  tab.hidden = !d;
+  const fisico = st.diagnostico_fisico_disponivel === true;
+  document.getElementById('diag-fisico').hidden = !fisico;
+  document.getElementById('diag-virtual').hidden = !d;
+  tab.hidden = !d && !fisico;
   if (!d) {
     ultimoDiag = null;
-    if (tab.classList.contains('active')) abrirAba('operacao');
+    if (tab.hidden && tab.classList.contains('active')) abrirAba('operacao');
     return;
   }
   ultimoDiag = d;
@@ -625,8 +650,33 @@ async function acaoDiag(acao_diag, valor=null, eixo=null) {
   } catch(e) { alert('Falha de comunicação com o simulador.'); }
   finally { diagEmCurso = false; await atualizarStatus(); }
 }
+let diagFisicoEmCurso = false;
+async function testarFisicoXY(direcao) {
+  if (diagFisicoEmCurso || document.getElementById('diag-fisico').hidden) return;
+  const distancia = Number(document.getElementById('diag-distancia').value);
+  const feed = Number(document.getElementById('diag-feed').value);
+  if (!confirm('Teste nativo ' + direcao + ': ' + distancia + ' mm por eixo, F' + feed +
+      '. Confirme Z isolado, cabeçote longe das extremidades, percurso livre com ampla folga (calibração ainda não verificada), pessoas afastadas e parada elétrica independente testada e ao alcance.')) return;
+  diagFisicoEmCurso = true;
+  const resultado = document.getElementById('diag-fisico-resultado');
+  const botoes = document.querySelectorAll('#diag-fisico-botoes button');
+  botoes.forEach(b => b.disabled = true);
+  resultado.textContent = 'Teste em andamento. Observe o motor e mantenha a emergência acessível.';
+  try {
+    const r = await apiPost('diagnostico_fisico_xy', {direcao, distancia, feed, seguranca_confirmada:true});
+    resultado.textContent = r.ok ? r.mensagem + ' MPos ΔX/Y: ' + r.delta_mpos.map(v=>v.toFixed(3)).join(' / ') + ' mm.'
+                                : (r.erro || 'Teste interrompido.');
+  } catch(e) {
+    resultado.textContent = 'Sem resposta do servidor. Use a parada física e confirme repouso antes de novo teste.';
+  } finally {
+    diagFisicoEmCurso = false;
+    botoes.forEach(b => b.disabled = false);
+    atualizarStatus();
+  }
+}
+
 function abrirAba(id) {
-  if (id === 'simulacao' && !ultimoDiag) return;
+  if (id === 'simulacao' && document.getElementById('tab-simulacao').hidden) return;
   document.querySelectorAll('.painel-aba').forEach(p => { p.hidden = p.id !== 'aba-' + id; });
   document.querySelectorAll('.sidebar [role="tab"]').forEach(b => {
     const ativo = b.id === 'tab-' + id;
