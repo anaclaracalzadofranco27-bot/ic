@@ -25,12 +25,12 @@ class PortaRoteirizada:
         self.eventos.append((time.perf_counter()-self.inicio, direcao, dados))
 
     def write(self, dados):
-        assert dados in (b'$J=G91 G21 Y-1.000 F60.0\n', b'?'), repr(dados)
+        assert dados in (b'$J=G91 G21 Y-1.000 F60.0\n', b'?', b'\x85'), repr(dados)
         self.registrar("TX", dados)
         agora = time.perf_counter()
         if dados.startswith(b'$J='):
             heapq.heappush(self.fila, (agora+self.atraso_ack,b'ok\r\n'))
-        elif not self.perder_status:
+        elif dados == b'?' and not self.perder_status:
             heapq.heappush(self.fila,(agora+self.atraso_status,b'<Jog|MPos:0,-0.100,0,0|FS:60,0>\r\n'))
         return len(dados)
 
@@ -174,22 +174,33 @@ class ComparacaoSerial(unittest.TestCase):
         self.assertTrue(anterior[0])
         self.assertTrue(atual[0])
         self.assertNotIn(b'?', [b for _,d,b in ea if d=='TX'])
-        self.assertIn(b'?', [b for _,d,b in eb if d=='TX'])
+        self.assertNotIn(b'?', [b for _,d,b in eb if d=='TX'])
 
-    def test_ack_recebido_status_perdido_caracterizacao(self):
-        anterior, ea = self.rodar('V42', perder_status=True)
-        atual, eb = self.rodar('V46', perder_status=True)
+    def test_ack_recebido_status_perdido(self):
+        # ACK chega depois da primeira consulta, mas antes do prazo do status.
+        anterior, ea = self.rodar('V42', atraso_ack=0.15, perder_status=True)
+        atual, eb = self.rodar('V46', atraso_ack=0.15, perder_status=True)
         self.assertTrue(anterior[0])
         self.assertIn(b'ok\r\n', [b for _,d,b in eb if d=='RX'])
         self.assertFalse(atual[0])
+        self.assertIn("ACK recebido; status perdido", atual[1])
+        self.assertIn(b'\x85', [b for _,d,b in eb if d=='TX'])
         self.assertEqual(sum(b.startswith(b'$J=') for _,d,b in eb if d=='TX'),1)
 
-    def test_ack_atrasado_caracterizacao(self):
+    def test_ack_atrasado_com_status_normal(self):
         anterior, ea = self.rodar('V42', atraso_ack=0.65)
         atual, eb = self.rodar('V46', atraso_ack=0.65)
         self.assertTrue(anterior[0])
-        self.assertFalse(atual[0])
+        self.assertTrue(atual[0], atual[1])
+        self.assertIn(b'?', [b for _,d,b in eb if d=='TX'])
         self.assertEqual(sum(b.startswith(b'$J=') for _,d,b in eb if d=='TX'),1)
+
+    def test_ack_e_status_ausentes_cancelam_sem_reenvio(self):
+        atual, eventos = self.rodar('V46', atraso_ack=2, perder_status=True)
+        self.assertFalse(atual[0])
+        self.assertIn("ACK ainda nao confirmado", atual[1])
+        self.assertIn(b'\x85', [b for _,d,b in eventos if d=='TX'])
+        self.assertEqual(sum(b.startswith(b'$J=') for _,d,b in eventos if d=='TX'),1)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

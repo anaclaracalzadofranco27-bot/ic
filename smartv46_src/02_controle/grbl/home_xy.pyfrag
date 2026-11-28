@@ -281,14 +281,14 @@
                     raise RuntimeError("Contato nao persistiu apos cancelar Jog: " + "/".join(sorted(contatos)))
                 return confirmados, estado, progresso
 
-            # Conservador: arredonda capacidade para baixo, nunca amplia curso/fila.
-            disponivel = min(min(saldos[e]-planejado[e], limite_fila-max(0.0,planejado[e]-progresso[e]))
-                             for e in pendentes)
-            trecho = min(passo, disponivel)
-            # Evita blocos minusculos; ultimo trecho pode ser menor.
+            # Reabastece pela maior pendencia dos eixos, sem aumentar fila/curso.
+            # Usa o trecho nominal quando cabe e um trecho parcial apenas
+            # quando a reserva permite; nao emite comandos minusculos.
+            pendencia = max(max(0.0, planejado[e]-progresso[e]) for e in pendentes)
             final = min(saldos[e]-planejado[e] for e in pendentes)
             unidade = HOME_RESOLUCAO_COMANDO_MM
-            trecho = math.floor(max(0.0, trecho)/unidade + 1e-9)*unidade
+            capacidade = max(0.0, limite_fila-pendencia)
+            trecho = math.floor(max(0.0, min(passo, final, capacidade))/unidade + 1e-9)*unidade
             if any(progresso[e]-referencia_progresso[e] >= unidade for e in pendentes):
                 ultimo_progresso = time.monotonic()
                 referencia_progresso = dict(progresso)
@@ -311,6 +311,8 @@
             if time.monotonic()-ultimo_log > HOME_INTERVALO_LOG_S:
                 self._estado_home_xy("Busca continua " + "/".join(pendentes) + ": " +
                     ", ".join(f"{e}={percorrido[e]+progresso[e]:.1f}/{cursos[e]:.1f} mm" for e in pendentes), "/".join(pendentes))
+                registrar_log(f"Home fila: estado={leitura.estado}; pendencia={pendencia:.3f}/{limite_fila:.3f} mm; "
+                              f"capacidade={capacidade:.3f} mm; trecho calculado={trecho:.3f} mm.", "info")
                 ultimo_log = time.monotonic()
             estado = self._status_home_xy(prazo=prazo)
             leitura = self._leitura_atual_home(estado, self._serial_epoch)

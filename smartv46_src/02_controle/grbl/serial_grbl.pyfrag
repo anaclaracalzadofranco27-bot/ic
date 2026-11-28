@@ -499,9 +499,16 @@ class ControladorGRBL:
                     return False
                 # Nao espera segurando o lock de escrita; parada continua prioritária.
                 time.sleep(espera)
+        return self._enviar_status_nolock(limite, epoch)
+
+    def _enviar_status_nolock(self, limite, epoch, *, durante_ack=False):
+        """Escreve um unico '?' sem sobrepor consulta ou transacao de linha."""
         with self._write_lock:
+            comando = self._comando_pendente
             if (epoch != self._serial_epoch or not self._serial_sincronizada
-                    or operacao_cancelada() or _paradas_em_curso or self._comando_pendente is not None
+                    or operacao_cancelada() or _paradas_em_curso or self._status_pendente
+                    or (durante_ack and not (comando and comando.upper().startswith("$J=")))
+                    or (not durante_ack and comando is not None)
                     or time.perf_counter() >= limite):
                 return False
             self._status_pendente = True

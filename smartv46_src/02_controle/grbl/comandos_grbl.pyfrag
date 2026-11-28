@@ -222,26 +222,35 @@
                                 self._invalidar_leitura_posicao()
                             break
                     abortar_job_evento.wait(0.05)
-                limite = time.perf_counter() + (min(timeout, HOME_TIMEOUT_ACK_JOG_S) if jog_home else timeout)
-                ack_adiado = None
+                inicio_ack = time.perf_counter()
+                limite_ack = inicio_ack + (min(timeout, HOME_TIMEOUT_ACK_JOG_S) if jog_home else timeout)
+                ack_confirmado = False
+                limite_status = None
                 while not operacao_cancelada() and epoch == self._serial_epoch:
                     agora = time.perf_counter()
-                    if agora >= limite:
+                    # O ACK e a telemetria possuem prazos e estados independentes.
+                    if jog_home and self._status_pendente and limite_status is not None and agora >= limite_status:
+                        self._status_sem_resposta_nolock(epoch)
+                        cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
+                        motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
+                                  else "Status perdido durante Jog; ACK ainda nao confirmado.")
+                        return falha(motivo + (" Jog Cancel enviado." if cancelado else
+                                               " Falha de parada USB; acione a parada eletrica."))
+                    if not ack_confirmado and agora >= limite_ack:
                         break
-                    if jog_home and not self._status_pendente and ack_adiado is None:
-                        proxima = (self._ultimo_envio_status if self._ultimo_envio_status is not None else agora-STATUS_INTERVALO_MIN_S) + STATUS_INTERVALO_MIN_S
+                    if jog_home and not self._status_pendente and not ack_confirmado:
+                        # Primeiro oferece uma janela curta para um ACK imediato.
+                        # Nao adia a proxima consulta alem da cadencia normal.
+                        proxima = max(inicio_ack + TIMEOUT_LEITURA_SERIAL_S,
+                                     (self._ultimo_envio_status if self._ultimo_envio_status is not None
+                                      else inicio_ack-STATUS_INTERVALO_MIN_S) + STATUS_INTERVALO_MIN_S)
                         if agora >= proxima:
-                            with self._write_lock:
-                                if epoch != self._serial_epoch or operacao_cancelada() or not self._serial_sincronizada:
-                                    return falha("Home interrompido durante ACK.")
-                                self._status_pendente = True
-                                self._ultimo_envio_status = time.perf_counter()
-                                self._status_seq += 1
-                                n = self.ser.write(b"?")
-                                if n is not None and n != 1:
-                                    raise OSError("Escrita parcial de status durante ACK.")
-                    # ACK imediato nao exige consulta extra; se atrasar, a leitura
-                    # em fatias permite consultar Pn enquanto a linha esta pendente.
+                            if not self._enviar_status_nolock(limite_ack, epoch, durante_ack=True):
+                                return falha("Home interrompido durante ACK.")
+                            limite_status = self._ultimo_envio_status + TIMEOUT_STATUS_HOME_MOV_S
+                    limite = limite_status if ack_confirmado else limite_ack
+                    if limite_status is not None and self._status_pendente:
+                        limite = min(limite, limite_status)
                     fatia = min(limite, time.perf_counter()+TIMEOUT_LEITURA_SERIAL_S) if jog_home else limite
                     linha = self._ler_linha_nolock(fatia, interromper_se_abortado=True)
                     if operacao_cancelada() or epoch != self._serial_epoch:
@@ -274,17 +283,16 @@
                                     return falha("Sessao alterada durante status do ACK.")
                                 self._status_pendente = False
                             registrar_terminal("RX", "Status supervisionado durante ACK: " + linha, "info")
-                            if ack_adiado is None:
-                                continue
-                            linha, ack_adiado = ack_adiado, None
+                            limite_status = None
+                            if ack_confirmado:
+                                return True, "\n".join(linhas_resposta)
+                            continue
                         else:
                             registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                             continue
-                    if jog_home and self._status_pendente and (linha == "ok" or linha.startswith("error:")):
-                        if ack_adiado is not None:
-                            raise RuntimeError("ACK duplicado durante Home.")
-                        ack_adiado = linha
-                        continue
+                    if jog_home and ack_confirmado and (linha == "ok" or linha.startswith("error:")):
+                        self._falha_protocolo_nolock("ACK duplicado durante Home.", epoch)
+                        return falha("ACK duplicado durante Home.")
                     ack_ok = linha == "ok"
                     if ack_ok or linha.startswith("error:"):
                         with self._write_lock:
@@ -306,6 +314,11 @@
                             registrar_terminal("RX", "ok", "ok")
                             if logar:
                                 registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
+                            if jog_home and self._status_pendente:
+                                # ACK ja confirmado e registrado; resta apenas
+                                # supervisionar a consulta realtime em curso.
+                                ack_confirmado = True
+                                continue
                             return True, "\n".join(linhas_resposta)
                         msg = explicar_erro_grbl(linha)
                         registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
@@ -321,6 +334,8 @@
                         m_cfg = re.match(r"^\$(\d+)=([+-]?\d+(?:\.\d+)?)\s*(?:\(.*\))?$", linha)
                         if m_cfg:
                             cfg_nova["$" + m_cfg.group(1)] = m_cfg.group(2)
+                if ack_confirmado:
+                    return falha("ACK recebido; supervisao de status interrompida. Nao reenviar Jog.")
                 return falha(f"Sem confirmacao de '{cmd_limpo}'; nao reenviar automaticamente.")
             except Exception as exc:
                 registrar_terminal("RX", f"Erro serial: {exc}", "erro")
