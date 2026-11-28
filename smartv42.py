@@ -4731,9 +4731,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     display: flex; flex-direction: column; padding: 10px; gap: 8px; min-height: 0; min-width: 0; overflow: hidden;
   }
   .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .conexoes-usb { width:min(100%, 420px); align-self:flex-end; flex-shrink:0; }
-  .conexoes-usb .card-title { flex-wrap:wrap; gap:4px; }
-  .conexoes-usb select { min-width:0; }
+  .linha-status-trabalho { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; min-width:0; flex-shrink:0; }
+  #trabalho-atual { flex:1 1 140px; font-size:11px; color:#cbd5e1; overflow-wrap:anywhere; }
+  .conexoes-usb { display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-wrap:wrap; min-width:0; }
+  .conexoes-usb label { font-size:11px; color:var(--text); white-space:nowrap; }
+  .conexoes-usb select { width:160px; max-width:100%; min-width:0; }
   .viz-split {
     display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 23%, 250px); gap: 10px; flex: 1; min-height: 0;
   }
@@ -5028,13 +5030,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </label>
       </div>
     </div>
-    <!-- PORTAS USB -->
-    <div class="card conexoes-usb">
-      <div class="card-title">
-        <span>Conexões USB</span>
+    <div class="linha-status-trabalho">
+      <div id="trabalho-atual" role="status">Nenhum trabalho carregado</div>
+      <div class="conexoes-usb">
+        <label for="sel-porta-grbl">Conexões USB</label>
         <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
-      </div>
-      <div class="row">
         <select id="sel-porta-grbl">
           <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
           <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
@@ -5044,7 +5044,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
       </div>
     </div>
-    <div id="trabalho-atual" role="status" style="font-size:11px;color:#cbd5e1;margin:4px 2px 8px;overflow-wrap:anywhere;">Nenhum trabalho carregado</div>
 
     <div class="viz-split">
       <div class="canvas-card">
@@ -6423,6 +6422,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
 
+def configurar_area_inicial_simulacao(grbl):
+    """Preset apenas no processo forcado como virtual; nunca no hardware real."""
+    global AREA_Z_MAXIMA
+    if not SIMULADO or not grbl.modo_simulacao or grbl.conexao_real:
+        return False
+    # No modo --simulado a janela pode ser editada dentro do envelope XY virtual.
+    anterior = AREA_Z_MAXIMA
+    AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
+    try:
+        configurar_janela_plotagem(True, "encaixar", -211.6, -124.0, 44.7, 177.7)
+    except (ValueError, RuntimeError):
+        AREA_Z_MAXIMA = anterior
+        raise
+    return True
+
+
 def main():
     global _grbl_global, SIMULADO
 
@@ -6436,6 +6451,8 @@ def main():
         SIMULADO = True
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
+    if grbl_conectado and args.simulado:
+        configurar_area_inicial_simulacao(_grbl_global)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
