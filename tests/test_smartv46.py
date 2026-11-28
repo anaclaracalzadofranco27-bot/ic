@@ -855,7 +855,7 @@ class SmartV46Tests(unittest.TestCase):
                 m.liberar_operacao()
 
     def test_status_atrasado_nao_confirma_nova_posicao(self):
-        import time
+        import time, threading
         from collections import deque
         from unittest.mock import Mock
         grbl = m.ControladorGRBL()
@@ -874,7 +874,7 @@ class SmartV46Tests(unittest.TestCase):
             return len(dados)
         grbl.ser.readline.side_effect = ler
         grbl.ser.write.side_effect = escrever
-        with patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0):
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0):
             self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
             self.assertTrue(grbl._status_pendente)
             fila.append(b'<Idle|MPos:700,728,0,0|WCO:0,0,0,0>\r\n')
@@ -903,7 +903,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl.posicao_trabalho_confirmada(leitura))
 
     def test_status_sem_resposta_bloqueia_reenvios_e_home(self):
-        import time
+        import time, threading
         from unittest.mock import Mock
         grbl = m.ControladorGRBL()
         grbl._serial_sincronizada = True
@@ -914,7 +914,7 @@ class SmartV46Tests(unittest.TestCase):
             time.sleep(0.001)
             return b''
         grbl.ser.readline.side_effect = ler
-        with patch.object(m,'_paradas_em_curso',0):
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_paradas_em_curso',0):
             for _ in range(3):
                 self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
             self.assertEqual(grbl.ser.write.call_count,1)
@@ -1280,6 +1280,57 @@ class SmartV46Tests(unittest.TestCase):
                 parar.assert_called_once()
                 jogs=[x.args[0] for x in escrever.call_args_list if x.args[0].startswith(b'$J=')]
                 self.assertLessEqual(len(jogs),2)
+
+    def test_diagnostico_apos_abortar_nao_libera_movimento(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            self.assertTrue(grbl.parar_grbl())
+            self.assertTrue(m.reservar_operacao('manual',preservar_abortamento=True))
+            try:
+                self.assertTrue(m.abortar_job_evento.is_set())
+                with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                    ok,msg=grbl.consultar_status_diagnostico()
+                    self.assertTrue(ok,msg)
+                    self.assertTrue(m.abortar_job_evento.is_set())
+                    self.assertFalse(grbl.enviar_comando('G1 X1 Y1')[0])
+                    self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+                    self.assertFalse(grbl.posicao_trabalho_confirmada())
+                    self.assertEqual([x.args[0] for x in escrever.call_args_list],[b'?'])
+            finally:
+                m.liberar_operacao()
+
+    def test_home_alarme_atrasado_nao_tenta_nova_leitura(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            for report in ('<Alarm:StatusAtrasado>','ALARM:1','<Door:0>','<Sleep>'):
+                with self.subTest(report=report), patch.object(grbl,'ler_status_grbl',return_value=report) as ler:
+                    grbl._home_movimento_pendente=False
+                    with self.assertRaisesRegex(RuntimeError,'alarme/estado inseguro'):
+                        grbl._status_home_xy(repouso=True)
+                    ler.assert_called_once()
+                    self.assertTrue(grbl._home_movimento_pendente)
+
+    def test_home_mpos_instavel_nao_grava_g54(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            original=grbl.enviar_comando
+            def enviar(comando,*args,**kwargs):
+                res=original(comando,*args,**kwargs)
+                if comando=='G92.1' and res[0]:
+                    grbl.ser.mpos[0]+=0.2
+                return res
+            with patch.object(grbl,'enviar_comando',side_effect=enviar), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
+                self.assertFalse(ok,msg)
+                self.assertIn('MPos mudou',msg)
+                self.assertFalse(any(x.args[0].startswith(b'G10') for x in escrever.call_args_list))
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_codigo_legado_removido(self):
         import inspect

@@ -150,7 +150,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         manual_xy = (acao in ("jog", "ir_xy_mm") or
                      (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
                      (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
-        if not reservar_operacao("manual_xy" if manual_xy else "manual"):
+        consulta_status = acao == "terminal_cmd" and str(dados.get("cmd", "")).strip() == "?"
+        if not reservar_operacao("manual_xy" if manual_xy else "manual", preservar_abortamento=consulta_status):
             self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
             return
         try:

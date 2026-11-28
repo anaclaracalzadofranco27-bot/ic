@@ -690,39 +690,71 @@ class ControladorGRBL:
         if not self.ser:
             return False, "Porta GRBL desconectada."
         with self.lock:
-            if (_tipo_operacao == "job") or _tipo_operacao not in (None,"manual") or _paradas_em_curso or operacao_cancelada():
+            if _tipo_operacao not in (None,"manual") or _paradas_em_curso or not sistema_ativo.is_set():
                 return False, "Diagnostico indisponivel durante movimento/parada."
-            if self._serial_sincronizada or self._aguarda_banner:
+            abortado = abortar_job_evento.is_set()
+            # Depois do abortamento, apenas leitura realtime bruta. Nao limpa
+            # o evento, nao inicia sondagem $G e nao publica posicao utilizavel.
+            if not abortado and (self._serial_sincronizada or self._aguarda_banner):
                 st = self._status_parado_nolock()
                 if st:
                     return True, st
-            if self._serial_sincronizada:
+            if self._serial_sincronizada and not abortado:
                 return False, "Sem status confirmado: " + (self.erro_serial or "consulta pendente; aguarde ou reinicie GRBL.")
             # Se houver ACK incerto, nao envia comandos com LF. '?' e byte
             # realtime, nao movimenta e nao completa uma linha anterior.
             epoch = self._serial_epoch
+            geracao = _geracao_operacao
+            banner_recebido = False
             try:
                 if self._ultimo_envio_status is not None:
                     time.sleep(max(0.0, STATUS_INTERVALO_MIN_S-(time.perf_counter()-self._ultimo_envio_status)))
                 with self._write_lock:
-                    if epoch != self._serial_epoch or operacao_cancelada() or _paradas_em_curso:
+                    if (epoch != self._serial_epoch or geracao != _geracao_operacao
+                            or _paradas_em_curso or not sistema_ativo.is_set()
+                            or (not abortado and operacao_cancelada()) or _tipo_operacao not in (None,"manual")):
                         return False, "Diagnostico cancelado."
-                    self._ultimo_envio_status = time.perf_counter()
-                    self._status_seq += 1
-                    n = self.ser.write(b"?")
-                    if n is not None and n != 1:
-                        raise OSError("Escrita parcial de consulta '?'")
+                    # Nao sobrepor uma consulta ja pendente. Report bruto nao
+                    # confirma repouso nem libera a referencia.
+                    if not self._status_pendente:
+                        self._ultimo_envio_status = time.perf_counter()
+                        self._status_seq += 1
+                        self._status_pendente = True
+                        n = self.ser.write(b"?")
+                        if n is not None and n != 1:
+                            raise OSError("Escrita parcial de consulta '?'")
                 limite = time.perf_counter()+1.2
-                while epoch == self._serial_epoch and not operacao_cancelada():
-                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+                while (epoch == self._serial_epoch and sistema_ativo.is_set() and not _paradas_em_curso
+                       and (abortado or not operacao_cancelada())):
+                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=not abortado)
+                    if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
+                        return False, "Diagnostico cancelado."
                     if not linha:
                         break
                     registrar_terminal("RX", "Diagnostico bruto: " + linha, "info")
                     if linha.startswith("Grbl ") and self._aguarda_banner:
-                        self._registrar_banner_nolock(linha,epoch)
-                        return True, "Banner recebido. Consulte ? novamente; novo Home obrigatorio."
+                        if not self._registrar_banner_nolock(linha,epoch):
+                            return False, "Banner nao confirmado."
+                        # A consulta enviada antes do banner ainda pode responder.
+                        # Drena sem publicar e conserva pendencia se faltar report.
+                        with self._write_lock:
+                            if self._serial_epoch != epoch+1 or _paradas_em_curso:
+                                return False, "Diagnostico cancelado."
+                            epoch = self._serial_epoch
+                            self._status_pendente = True
+                        banner_recebido = True
+                        continue
                     if linha.startswith("<") and linha.endswith(">"):
-                        return True, linha + " [diagnostico bruto; serial nao sincronizada; nao autoriza movimento. Reinicie GRBL.]"
+                        with self._write_lock:
+                            if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
+                                return False, "Diagnostico cancelado."
+                            self._status_pendente = False
+                            self._invalidar_leitura_posicao()
+                        sufixo = ("abortamento mantido; nao autoriza movimento. Novo Home obrigatorio."
+                                   if abortado else "serial nao sincronizada; nao autoriza movimento. Reinicie GRBL.")
+                        return True, linha + " [diagnostico bruto; " + sufixo + "]"
+                if banner_recebido:
+                    return True, "Banner recebido; status ainda pendente. Novo Home obrigatorio."
                 return False, "Sem resposta ao '?' enviado diretamente; " + (self.erro_serial or "confira USB/alimentacao.") + " Movimento bloqueado."
             except Exception as exc:
                 return False, "Falha no diagnostico USB: " + str(exc) + ". Movimento bloqueado."

@@ -94,6 +94,11 @@
             if epoch != self._serial_epoch:
                 raise RuntimeError("Home XY: sessao serial mudou durante movimento; busca interrompida.")
             self._validar_sessao_home()
+            # Marcadores de alarme/contato atrasado nao sao reports publicaveis.
+            # Nao os confundir com falta de resposta nem tentar outra leitura.
+            if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")):
+                self._home_movimento_pendente = True
+                raise RuntimeError("Home interrompido por alarme/estado inseguro: " + status)
             if status:
                 if leitura.estado not in (("IDLE",) if repouso else ("IDLE", "JOG")):
                     self._home_movimento_pendente = True
@@ -441,16 +446,22 @@
                 {"X": curso_x, "Y": curso_y}, passo, feed, recuos
             )
             self._validar_sessao_home()
-            # Amostra anterior ja foi confirmada no ultimo recuo; nova leitura
-            # independente antes de gravar a origem.
-            estado = self._status_home_xy(repouso=True, prazo=time.monotonic()+HOME_TIMEOUT_LIBERACAO_S)
-            if any(e in pinos_ativos(estado) for e in "XY"):
-                raise RuntimeError("Chave reacionada antes de gravar G54.")
-            mpos_home = self.capturar_posicao().mpos[:2]
+            final_recuo = self._leitura_atual_home(estado, self._home_epoch)
+            if final_recuo is None or final_recuo.estado != "IDLE" or any(e in final_recuo.pinos_pn for e in "XY"):
+                raise RuntimeError("Posicao final do recuo nao confirmada.")
+            mpos_home = final_recuo.mpos[:2]
             self._estado_home_xy("Gravando origem G54 (sem G92)")
-            # Limpa offsets temporarios G92 legados, depois registra somente G54.
-            for comando in (MODAIS_GRBL_XY, "G92.1", "G10 L20 P1 X0.000 Y0.000"):
+            for comando in (MODAIS_GRBL_XY, "G92.1"):
                 self._enviar_home(comando)
+            # G92.1 invalida o cache. Confirma MPos e chaves novamente antes
+            # de escrever G54, comparando com a posicao do ultimo recuo.
+            estado = self._status_home_xy(repouso=True, prazo=time.monotonic()+HOME_TIMEOUT_LIBERACAO_S)
+            leitura = self._leitura_atual_home(estado, self._home_epoch)
+            if (leitura is None or leitura.estado != "IDLE"
+                    or any(e in leitura.pinos_pn for e in "XY")
+                    or any(abs(leitura.mpos[i]-mpos_home[i]) > HOME_TOL_CURSO_MM for i in (0,1))):
+                raise RuntimeError("MPos mudou ou chave reacionou antes de gravar G54.")
+            self._enviar_home("G10 L20 P1 X0.000 Y0.000", leitura_home=leitura)
             self._estado_home_xy("Verificando G54 e modos GRBL")
             self._verificar_origem_home(mpos_home)
             # G10/G92.1 invalidam WCO anterior. Aguarda relatorio novo e coerente,

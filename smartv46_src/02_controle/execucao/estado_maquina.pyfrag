@@ -9,7 +9,7 @@ _paradas_em_curso = 0
 _job_pausado = False
 
 
-def reservar_operacao(tipo):
+def reservar_operacao(tipo, *, preservar_abortamento=False):
     """Reserva unica; nao limpa abortamento durante outro worker/parada."""
     global _tipo_operacao, _geracao_operacao, _job_pausado
     with _job_lock:
@@ -18,7 +18,8 @@ def reservar_operacao(tipo):
         _geracao_operacao += 1
         _tipo_operacao = tipo
         _job_pausado = False
-        abortar_job_evento.clear()
+        if not preservar_abortamento:
+            abortar_job_evento.clear()
         return True
 
 
