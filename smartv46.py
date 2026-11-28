@@ -5158,14 +5158,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           ⬆ Importar G-code logico XY + Z
           <input type="file" id="inp-file-gcode" accept=".gcode,.nc,.tap,.txt" style="display:none;" onchange="importarGcodeHibrido(this)">
         </label>
-        <label style="display:flex;gap:5px;align-items:center;font-size:10px;" title="Desmarcado usa a configuracao Z atual; marcado usa ON/OFF/PULSOS do arquivo.">
-          <input id="usar-parametros-gcode" type="checkbox" style="width:auto;" onchange="alterarPreferenciaGcode()"> Z do arquivo
+        <label style="display:flex;gap:5px;align-items:center;font-size:10px;">
+          <span id="lbl-profundidade-ia">Próxima IA:</span>
+          <select id="sel-profundidade" style="width:135px;" onchange="reprocessarProfundidade()" aria-label="Profundidade da imagem IA">
+            <option value="distancia">Distância EDT</option>
+            <option value="luminancia">Luminância</option>
+            <option value="binario">Binário (Z8)</option>
+          </select>
         </label>
-        <select id="sel-profundidade" style="width:125px;" onchange="reprocessarProfundidade()">
-          <option value="distancia">Prof: Distancia EDT</option>
-          <option value="luminancia">Prof: Luminancia</option>
-          <option value="binario">Prof: Binario (Z8)</option>
-        </select>
       </div>
     </div>
     <div id="trabalho-atual" role="status" style="font-size:11px;color:#cbd5e1;margin:4px 2px 8px;overflow-wrap:anywhere;">Nenhum trabalho carregado</div>
@@ -5260,6 +5260,7 @@ let modoVista3D = false;
 let posCabecote = { valido: false, x_mm: null, y_mm: null, x_idx: null, y_idx: null, nivel_z: 0 };
 let configCoord = {};
 let fonteJobAtiva = 'matriz';
+let imagemIAAtiva = false;
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
 let descricaoTrabalho = null;
@@ -5508,17 +5509,9 @@ async function iniciarJob() {
   atualizarStatus();
 }
 
-async function alterarPreferenciaGcode() {
-  if (fonteJobAtiva !== 'gcode' || !nomeGcodeCarregado) return; // preferencia para o proximo arquivo
-  const escolha = !!document.getElementById('usar-parametros-gcode').checked;
-  const resposta = await apiPost('definir_parametros_gcode', { usar_parametros_arquivo: escolha });
-  if (!resposta.ok) alert(resposta.erro || 'Preferencia de parametros nao alterada.');
-  await carregarEstadoInicial();
-}
-
 async function reprocessarProfundidade() {
   const modo = document.getElementById('sel-profundidade').value;
-  if (fonteJobAtiva === 'gcode') return; // apenas escolhe o modo da proxima imagem IA
+  if (!imagemIAAtiva) return; // prepara a proxima imagem IA, sem alterar o trabalho atual
   const resp = await apiPost('mudar_profundidade', { modo });
   if (!resp.ok) { alert(resp.erro || 'Nao foi possivel reprocessar.'); return; }
   await carregarEstadoInicial();
@@ -5533,8 +5526,7 @@ async function importarGcodeHibrido(input) {
     return;
   }
   const texto = await arquivo.text();
-  const usar_parametros_arquivo = document.getElementById('usar-parametros-gcode').checked;
-  const resp = await apiPost('carregar_gcode', { nome: arquivo.name, conteudo: texto, usar_parametros_arquivo });
+  const resp = await apiPost('carregar_gcode', { nome: arquivo.name, conteudo: texto });
   if (!resp.ok) {
     alert('Erro ao importar G-code: ' + (resp.erro || 'formato nao suportado'));
     return;
@@ -5791,8 +5783,11 @@ async function carregarEstadoInicial() {
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
   const seletorProf = document.getElementById('sel-profundidade');
-  seletorProf.disabled = cinzaDireto && fonteJobAtiva !== 'gcode';
-  seletorProf.title = fonteJobAtiva === 'gcode' ? 'Modo para a proxima imagem IA; nao altera o G-code.' : (cinzaDireto ? 'Tons de cinza diretos: niveis fixos, sem IA. Carregue uma imagem IA para usar estes modos.' : 'Modo de profundidade da imagem IA.');
+  imagemIAAtiva = fonteJobAtiva === 'matriz' && d.imagem_ia_ativa === true;
+  seletorProf.disabled = false;
+  if (imagemIAAtiva && ['distancia','luminancia','binario'].includes(d.modo_profundidade_ia)) seletorProf.value = d.modo_profundidade_ia;
+  document.getElementById('lbl-profundidade-ia').textContent = imagemIAAtiva ? 'Prof. IA:' : 'Próxima IA:';
+  seletorProf.title = imagemIAAtiva ? 'Reprocessar a imagem IA atual.' : 'Escolher o modo da próxima imagem IA; o trabalho atual não muda.';
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
   const info = document.getElementById('preview-gcode-info');
@@ -5819,7 +5814,6 @@ async function carregarEstadoInicial() {
   document.getElementById('badge-qtd-pinos').textContent = previaGcode
     ? String(previaGcode.pinos_ativos) + ' pinos no G-code'
     : String(d.pinos_ativos || 0) + ' pinos';
-  if (fonteJobAtiva === 'gcode' && d.gcode_importado) document.getElementById('usar-parametros-gcode').checked = !!d.usar_parametros_arquivo;
   desenharMatriz();
 }
 
@@ -6211,6 +6205,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
                 coord = obter_estado_coordenadas()
                 imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
+                imagem_ia_ativa = fonte["fonte_ativa"] == "matriz" and _modo_operacao_atual == "Imagem IA (ONNX)" and _imagem_origem is not None
+                modo_profundidade_ia = MODO_PROFUNDIDADE
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
@@ -6223,7 +6219,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
                 "imagem_cinza_direta": imagem_cinza_direta,
-                "usar_parametros_arquivo": fonte["usar_parametros_arquivo"],
+                "imagem_ia_ativa": imagem_ia_ativa,
+                "modo_profundidade_ia": modo_profundidade_ia,
                 "linhas_importadas": linhas_importadas,
                 "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
             })
@@ -6347,7 +6344,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
                 conteudo, dados.get("nome", "arquivo.gcode"),
-                usar_parametros_arquivo=dados.get("usar_parametros_arquivo", False),
+                usar_parametros_arquivo=False,
             )
             registrar_log(
                 f"G-code importado e selecionado: {estado['nome_gcode']} "
@@ -6355,11 +6352,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "ok",
             )
             self._enviar_json({"ok": True, "blocos": estado["blocos_gcode"], "fontes_job": estado})
-            return
-
-        if acao == "definir_parametros_gcode":
-            estado = definir_preferencia_parametros_gcode(dados.get("usar_parametros_arquivo"))
-            self._enviar_json({"ok": True, "fontes_job": estado})
             return
 
         if acao == "ir_xy_mm":
