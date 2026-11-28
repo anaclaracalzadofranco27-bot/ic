@@ -274,7 +274,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
       <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button></div>
-      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPrimeiroPino44()">Confirmar primeiro pino e continuar</button></div>
+      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPinoHome()">Confirmar pino no Home</button></div>
 
     </div>
     </div>
@@ -329,13 +329,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
+        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
+        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
       </div>
       <div class="row">
         <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
@@ -454,15 +454,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
             <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
             <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
           </div>
-          <div style="font-size:10px;color:var(--muted);margin-top:4px;">Velocidade solicitada; limitada pelo GRBL ($110/$111).</div>
-        </div>
-        <div class="card">
-          <div class="card-title">Sentidos do Home XY</div>
-      <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
-      <div style="font-size:10px;">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado. G54 é definido após liberar as chaves.</div>
-      <div id="v44-ref" style="font-size:10px;color:var(--muted);">Origem da grade</div>
-      <div id="lbl-avisos" style="display:none;white-space:pre-wrap;font-size:10px;color:#fbbf24;"></div>
-
         </div>
         <div class="card">
           <div class="card-title">Diagnóstico GRBL</div>
@@ -795,12 +786,9 @@ async function irXY44(){
   if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
   const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
 }
-let primeiroPinoPendente44 = null;
-async function confirmarPrimeiroPino44(){
-  const alvo = primeiroPinoPendente44;
-  if(!alvo) return;
-  if(!confirm(`O cabecote esta fisicamente alinhado ao centro do pino X${alvo[0]} Y${alvo[1]}? Ao confirmar, os pulsos Z poderao iniciar imediatamente. Se nao estiver alinhado, aborte e calibre a grade.`)) return;
-  const r=await apiPost('confirmar_primeiro_pino_job',{confirmado:true,alvo});
+async function confirmarPinoHome(){
+  if(!confirm('O cabeçote está fisicamente centralizado no primeiro pino, no Home (0,0)? Confirme somente após verificar o alinhamento.')) return;
+  const r=await apiPost('confirmar_pino_home',{confirmado:true});
   if(!r.ok)alert(r.erro); await atualizarStatus();
 }
 async function testarXY44(){
@@ -1011,7 +999,7 @@ function desenharMatriz() {
       ctx.fillText(`(${Number(xMax).toFixed(2)}, ${Number(yBase).toFixed(2)})`, W - pad - 88, H - 8);
     }
 
-    // A origem de trabalho nao e necessariamente um centro de pino.
+    // Home (0,0) e o primeiro centro da grade.
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
@@ -1022,20 +1010,8 @@ function desenharMatriz() {
     ctx.fillRect(hx-3, hy-3, 6, 6);
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText('Home (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
+    ctx.fillText('Home / pino (0,0)', Math.min(W-8,hx-8), Math.min(H-22,hy-12));
     ctx.restore();
-    // Pino de referencia e um ponto independente, nao altera o Home.
-    if (Array.isArray(configCoord.pino_ref)) {
-      const [rx,ry] = projetar(...configCoord.pino_ref);
-      ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(rx-4, ry-4, 8, 8);
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = '10px monospace';
-      ctx.fillText('Origem da grade', rx+7, ry+15);
-      ctx.restore();
-    }
     if (posCabecote.valido) {
       const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle = '#f43f5e';
@@ -1074,11 +1050,7 @@ function desenharMatriz() {
     desenharPrimeiroDeslocamento(ctx, isoXY);
     const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
     ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
-    ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
-    if (Array.isArray(configCoord.pino_ref)) {
-      const [rx,ry]=isoXY(...configCoord.pino_ref);
-      ctx.strokeStyle='#38bdf8';ctx.strokeRect(rx-4,ry-4,8,8);
-    }
+    ctx.font='11px monospace';ctx.fillText('Home / pino (0,0)',hx+8,hy+14);
     if (posCabecote.valido) {
       const [cx,cy]=isoXY(posCabecote.x_mm,posCabecote.y_mm);
       ctx.strokeStyle='#f43f5e';ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.stroke();
@@ -1117,7 +1089,6 @@ async function carregarEstadoInicial() {
   }
   if (d.coord) {
     configCoord = d.coord;
-    document.getElementById('v44-ref').textContent = 'Origem da grade: ' + d.coord.pino_ref.join(', ');
     if (d.coord.plot_x_min !== undefined) document.getElementById('inp-plot-xmin').value = d.coord.plot_x_min;
     if (d.coord.plot_x_max !== undefined) document.getElementById('inp-plot-xmax').value = d.coord.plot_x_max;
     if (d.coord.plot_y_min !== undefined) document.getElementById('inp-plot-ymin').value = d.coord.plot_y_min;
@@ -1126,9 +1097,6 @@ async function carregarEstadoInicial() {
     const janelaInvalida = d.coord.usar_janela_plotagem && !d.coord.janela_indices;
     lblJ.hidden = !janelaInvalida;
     lblJ.textContent = janelaInvalida ? '⚠ 0 pinos nessa janela! Confira os limites Z.' : '';
-    const av = document.getElementById('lbl-avisos');
-    av.style.display = (d.coord.avisos && d.coord.avisos.length) ? 'block' : 'none';
-    av.textContent = (d.coord.avisos || []).map(a => '⚠ ' + a).join('\n');
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
   const seletorProf = document.getElementById('sel-profundidade');
@@ -1179,7 +1147,6 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     renderDiagnostico(st);
-    if(st.coord) document.getElementById('v44-ref').textContent = 'Origem da grade: ' + st.coord.pino_ref.join(', ');
     const posicaoValida = st.posicao_valida === true;
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
@@ -1193,8 +1160,10 @@ async function atualizarStatus() {
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
-    primeiroPinoPendente44 = st.job?.aguardando_primeiro_pino || null;
-    document.getElementById('v44-confirmar-primeiro').style.display = primeiroPinoPendente44 ? '' : 'none';
+    const confirmarHome = !st.simulado && posicaoValida && st.estado_grbl === 'Idle'
+      && !st.home_xy?.ativo && !st.job?.ativo && !st.coord?.pino_ref_confirmado
+      && Math.hypot(st.wpos[0],st.wpos[1]) <= 0.20 && !st.pinos_ativos;
+    document.getElementById('v44-confirmar-primeiro').style.display = confirmarHome ? '' : 'none';
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -1222,8 +1191,8 @@ async function atualizarStatus() {
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
-    } else if (primeiroPinoPendente44) {
-      document.getElementById('info-progresso').textContent = 'Aguardando confirmacao do primeiro pino (ate 120 s): Z em repouso. Use o botão de confirmação no controle de plotagem.';
+    } else if (confirmarHome) {
+      document.getElementById('info-progresso').textContent = 'Home concluído. Confirme o alinhamento do primeiro pino.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {

@@ -38,7 +38,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
     linhas_gcode = [
         "G21 ; unidades em mm",
         "G90 ; posicionamento absoluto",
-        "G54 ; coordenadas LOGICAS Smart Matrix: X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
+        "G54 ; SMARTV46_HOME_PINO_0_0; X negativo = X GRBL positivo; nao enviar diretamente ao GRBL",
     ] if pontos else []
 
     trajetoria_ui = []

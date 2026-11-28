@@ -3,11 +3,10 @@
 # SmartV46: X logico negativo, X nativo GRBL positivo. Home nativo preservado.
 """
 SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
-Origem G54 (0,0). Area Z X[-211.6,-124.0], Y[44.7,177.7], passo de 3 mm.
+Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
-modo explicitamente armado; confirmacao da grade pode ocorrer no primeiro ponto
-do ciclo, antes de qualquer pulso Z. GRBL reporta
+confirmacao visual do primeiro pino no Home antes da plotagem automatica. GRBL reporta
 posicao estimada por passos, nao mede posicao mecanica real.
 """
 
@@ -86,7 +85,7 @@ def xy_logico_grbl(x, y):
     """Unica transformacao de trabalho; vale nos dois sentidos. Nao aplica ao MPos/Home."""
     return (-float(x) if float(x) != 0.0 else 0.0, float(y))
 
-MODELO_CALIBRACAO = "grade_cartesiana_3mm_X_negativo_Y_positivo"
+MODELO_CALIBRACAO = "grade_home_0_0_3mm_X_negativo_Y_positivo"
 
 def ponto_home_xy():
     return (0.0, 0.0)
@@ -101,22 +100,19 @@ def ponto_home_xy():
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
-PLOT_X_MIN = -211.6   # GRBL X = +124.0 + 87.6
-PLOT_X_MAX = -124.0   # GRBL X = +124.0 (distancia ate o inicio do eixo X)
-PLOT_Y_MIN = 44.7
-PLOT_Y_MAX = 177.7    # 44.7 + 133.0
-# Envelope conservador de transito entre origem e area Z; nao e curso mecanico medido.
+# Mesma extensao Z anterior, ancorada no canto inferior direito (Home).
+PLOT_X_MIN, PLOT_X_MAX = -87.6, 0.0
+PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
+# Envelope de transito anterior preservado; nao autoriza curso de 297 mm.
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
-AREA_Z_MAXIMA = (-211.6, -124.0, 44.7, 177.7)
-# Referencia PROVISORIA para previa; nunca libera Z real sem confirmacao.
-PINO_REF_X, PINO_REF_Y = -211.6, 44.7
+AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
+# Confirmacao visual no Home; invalidada em novo Home/reset/reconexao.
 PINO_REF_CONFIRMADO = False
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
-TEMPO_CONFIRMACAO_PINO_S = 120.0
 
 TIMEOUT_OK_GRBL = 5.0
 TIMEOUT_IDLE_GRBL = 10.0
@@ -249,10 +245,10 @@ def indice_para_mm_fisico(x_idx, y_idx):
 
 
 def origem_grade_cartesiana():
-    # Ancoragem em um pino medido, com passo fixo e sem escala/interpolacao.
-    p = PASSO_NOMINAL_MALHA_MM
-    return (PINO_REF_X + math.ceil((-297.0-PINO_REF_X)/p)*p,
-            PINO_REF_Y + math.floor((297.0-PINO_REF_Y)/p)*p)
+    # O pixel inferior direito (99,99) e o primeiro pino: G54 X0 Y0.
+    hx, hy = ponto_home_xy()
+    return (hx - (TAMANHO_MATRIZ[1]-1)*PASSO_NOMINAL_MALHA_MM,
+            hy + (TAMANHO_MATRIZ[0]-1)*PASSO_NOMINAL_MALHA_MM)
 
 
 def mm_fisico_para_indice(x_mm, y_mm):
@@ -287,10 +283,14 @@ def obter_indices_janela_plotagem():
     x0, y0 = origem_grade_cartesiana()
     p = PASSO_NOMINAL_MALHA_MM
     m = MARGEM_PLOTAGEM_MM
+    # Margem nos limites da janela; as linhas dos eixos do Home sao centros
+    # calibrados, nao uma borda externa da grade.
+    xmax = PLOT_X_MAX if PLOT_X_MAX == 0.0 else PLOT_X_MAX-m
+    ymin = PLOT_Y_MIN if PLOT_Y_MIN == 0.0 else PLOT_Y_MIN+m
     cols = [c for c in range(TAMANHO_MATRIZ[1])
-            if PLOT_X_MIN + m - 1e-9 <= x0+p*c <= PLOT_X_MAX-m+1e-9]
+            if PLOT_X_MIN + m - 1e-9 <= x0+p*c <= xmax+1e-9]
     rows = [r for r in range(TAMANHO_MATRIZ[0])
-            if PLOT_Y_MIN + m - 1e-9 <= y0-p*r <= PLOT_Y_MAX-m+1e-9]
+            if ymin - 1e-9 <= y0-p*r <= PLOT_Y_MAX-m+1e-9]
     if not cols or not rows:
         return None
     return cols[0], cols[-1], rows[0], rows[-1], len(cols)*len(rows)
@@ -334,7 +334,6 @@ def obter_estado_coordenadas():
     return {
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
         "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
-        "pino_ref": [PINO_REF_X,PINO_REF_Y],
         "envelope_xy": [XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX],
         "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
@@ -355,7 +354,6 @@ def obter_estado_coordenadas():
         "plot_y_min": PLOT_Y_MIN,
         "plot_y_max": PLOT_Y_MAX,
         "janela_indices": list(ind_j) if ind_j else None,
-        "avisos": avisos_referencia_grade(),
     }
 
 

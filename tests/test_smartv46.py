@@ -7,9 +7,23 @@ class SmartV46Tests(unittest.TestCase):
     def test_coordenadas(self):
         self.assertEqual(m.xy_logico_grbl(-124, 44.7), (124, 44.7))
         self.assertEqual(m.xy_logico_grbl(124, 44.7), (-124, 44.7))
-        self.assertEqual(m.obter_indices_janela_plotagem()[-1], 1276)
+        self.assertEqual(m.obter_indices_janela_plotagem()[-1], 1350)
+        self.assertEqual(m.indice_para_mm_fisico(99,99), (0,0))
+        self.assertEqual(m.indice_para_mm_fisico(0,0), (-297,297))
+        self.assertTrue(m.ponto_na_janela_plotagem(0,0))
+        self.assertFalse(m.ponto_na_janela_plotagem(-124,44.7))
         self.assertFalse(m.fora_dos_limites(-124, 44.7))
         self.assertTrue(m.fora_dos_limites(124, 44.7))
+
+    def test_home_pino_0_0_gera_z_e_rejeita_gcode_antigo(self):
+        mat = np.zeros(m.TAMANHO_MATRIZ, dtype=np.uint8)
+        mat[99,99] = 1
+        linhas,pontos,_ = m.compilar_matriz_para_estudio(mat)
+        self.assertEqual((pontos[0]['x_mm'],pontos[0]['y_mm']), (0,0))
+        programa=m.analisar_gcode_hibrido('\n'.join(linhas))
+        self.assertEqual(m.gerar_preview_gcode_malha(programa)['matriz'][99][99], 1)
+        with self.assertRaises(ValueError):
+            m.analisar_gcode_hibrido('G54 ; coordenadas LOGICAS Smart Matrix: X negativo = X GRBL positivo\nG1 X-124 Y44.7\nZ1')
 
     def test_matriz_e_parser(self):
         c, _, r, _, _ = m.obter_indices_janela_plotagem()
@@ -219,7 +233,8 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('Carregue um trabalho, faça o Home XY e confira o mapa antes de iniciar.', html)
         self.assertNotIn('Isole a alimentação dos atuadores antes dos testes individuais.', html)
         self.assertIn('Desligue fisicamente a alimentação dos atuadores antes de testar.', html)
-        for el in ('v44-ref', 'lbl-avisos', 'estado-modo-z', 'lbl-status-janela'):
+        self.assertNotIn('Sentidos do Home XY',html)
+        for el in ('estado-modo-z', 'lbl-status-janela'):
             self.assertEqual(html.count(f'id="{el}"'), 1)
 
     def test_cabecote_z_compacto_e_feed_20000(self):
@@ -306,13 +321,12 @@ class SmartV46Tests(unittest.TestCase):
         self.assertAlmostEqual(pontos[1]['y_mm']-pontos[0]['y_mm'], 3.0)
         self.assertEqual(m.xy_logico_grbl(-124.6,47.7), (124.6,47.7))
 
-    def test_home_independente_e_posicao_sem_snap(self):
+    def test_home_primeiro_pino_e_posicao_sem_snap(self):
         home = m.ponto_home_xy()
         self.assertEqual(home, (0.0,0.0))
-        centro = m.indice_para_mm_fisico(57,83)
-        self.assertAlmostEqual(centro[0], -124.6)
-        self.assertAlmostEqual(centro[1], 47.7)
-        alvo = (-124.7,47.8)
+        centro = m.indice_para_mm_fisico(71,83)
+        self.assertEqual(centro, (-84,48))
+        alvo = (-84.1,48.1)
         col,lin = m.mm_fisico_para_indice(*alvo)
         self.assertNotEqual(col, round(col))
         self.assertNotEqual(lin, round(lin))
@@ -322,14 +336,12 @@ class SmartV46Tests(unittest.TestCase):
         self.assertAlmostEqual(m.desvio_centro_malha_mm(*alvo), 2**0.5*0.1)
         self.assertIsNone(m.indice_continuo_na_grade(-703.573,728.323))
         self.assertLess(m.mm_fisico_para_indice(-703.573,728.323)[0],0)
-        with patch.object(m,'PINO_REF_X',-210.8), patch.object(m,'PINO_REF_Y',45.1):
-            self.assertEqual(m.ponto_home_xy(),home)
-            a=m.indice_para_mm_fisico(40,60)
-            b=m.indice_para_mm_fisico(41,61)
-            self.assertAlmostEqual(b[0]-a[0],3)
-            self.assertAlmostEqual(b[1]-a[1],-3)
-            self.assertNotEqual(m.indice_para_mm_fisico(57,83),centro)
-        programa=m.analisar_gcode_hibrido('G21\nG90\nG54\nG1 X-124.7 Y47.8\nZ3')
+        a=m.indice_para_mm_fisico(40,60)
+        b=m.indice_para_mm_fisico(41,61)
+        self.assertAlmostEqual(b[0]-a[0],3)
+        self.assertAlmostEqual(b[1]-a[1],-3)
+        self.assertEqual(m.indice_para_mm_fisico(99,99),home)
+        programa=m.analisar_gcode_hibrido('G21\nG90\nG54\nG1 X-84.1 Y48.1\nZ3')
         previa=m.gerar_preview_gcode_malha(programa)
         self.assertEqual(len(previa['pontos_z_continuos']),1)
         self.assertAlmostEqual(previa['pontos_z_continuos'][0][0],col)
@@ -1061,7 +1073,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl.modo_simulacao=False
         grbl.porta_atual='TESTE_FISICO_VIRTUAL'
         grbl._serial_sincronizada=True
-        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        self.assertTrue(grbl._parse_status('<Idle|MPos:84,48,0,0|WCO:0,0,0,0>'))
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
         reles=[Mock() for _ in m.PINOS_GPIO_Z]
         def tentar_mover():
@@ -1071,7 +1083,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertIn('Z esta em acionamento',msg)
         reles[0].on.side_effect=tentar_mover
         with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'PINO_REF_CONFIRMADO',True), patch.object(m,'reles_z',reles), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
-            ok,info=m.acionar_eixo_z(1,pulsos_override=5,on_ms_override=1,off_ms_override=1,alvo_xy=(-211.6,44.7))
+            ok,info=m.acionar_eixo_z(1,pulsos_override=5,on_ms_override=1,off_ms_override=1,alvo_xy=(-84,48))
             self.assertTrue(ok,info)
             self.assertEqual(info['pulsos'],5)
             self.assertEqual(reles[0].on.call_count,5)
@@ -1082,7 +1094,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(ok,info)
                 self.assertEqual(info['pulsos'],2)
                 self.assertEqual(reles[0].on.call_count,7)
-                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-211.6,44.7))
+                ok,info=m.acionar_eixo_z(1,pulsos_override=2,on_ms_override=1,off_ms_override=1,alvo_xy=(-84,48))
                 self.assertFalse(ok)
                 self.assertIn('Plotagem:',info['erro'])
                 self.assertEqual(reles[0].on.call_count,7)
@@ -1099,7 +1111,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl.modo_simulacao=False
         grbl.porta_atual='TESTE_FISICO_VIRTUAL'
         grbl._serial_sincronizada=True
-        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        self.assertTrue(grbl._parse_status('<Idle|MPos:84,48,0,0|WCO:0,0,0,0>'))
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
         reles=[Mock() for _ in m.PINOS_GPIO_Z]
         fabricante=Mock(side_effect=reles)
@@ -1117,12 +1129,12 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(m.PINO_REF_CONFIRMADO)
             self.assertFalse(m.z_em_execucao.is_set())
             grbl.ser.write.assert_not_called()
-            ok,info=m.acionar_eixo_z(1,alvo_xy=(-211.6,44.7))
+            ok,info=m.acionar_eixo_z(1,alvo_xy=(-84,48))
             self.assertFalse(ok)
             self.assertEqual(reles[0].on.call_count,2)
             self.assertEqual(fabricante.call_count,len(m.PINOS_GPIO_Z))
 
-    def test_gpio_eletrico_isolado_no_home_sem_geometria_de_plotagem(self):
+    def test_gpio_eletrico_isolado_fora_da_geometria_de_plotagem(self):
         import threading
         from unittest.mock import Mock
         grbl=m.ControladorGRBL()
@@ -1131,7 +1143,7 @@ class SmartV46Tests(unittest.TestCase):
         grbl.modo_simulacao=False
         grbl.porta_atual='TESTE_FISICO_VIRTUAL'
         grbl._serial_sincronizada=True
-        self.assertTrue(grbl._parse_status('<Idle|MPos:0,0.001,0,0|WCO:0,0,0,0>'))
+        self.assertTrue(grbl._parse_status('<Idle|MPos:120,3,0,0|WCO:0,0,0,0>'))
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0))
         reles=[Mock() for _ in m.PINOS_GPIO_Z]
         with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'MODO_Z_FISICO_HABILITADO',True), patch.object(m,'PINO_REF_CONFIRMADO',False), patch.object(m,'reles_z',reles), patch.object(m, '_tipo_operacao', None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'consultar_status_para_z',side_effect=AssertionError('consulta redundante')):
@@ -1153,7 +1165,7 @@ class SmartV46Tests(unittest.TestCase):
         from unittest.mock import Mock
         grbl=m.ControladorGRBL()
         grbl._serial_sincronizada=True
-        self.assertTrue(grbl._parse_status('<Idle|MPos:211.6,44.7,0,0|WCO:0,0,0,0>'))
+        self.assertTrue(grbl._parse_status('<Idle|MPos:84,48,0,0|WCO:0,0,0,0>'))
         grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(0.0,0.0),ultimo_status_ts=time.monotonic()-4.0)
         with patch.object(m,'consultar_status_para_z',return_value=('',grbl.capturar_posicao())) as consulta:
             status,_=m.obter_status_xy_para_z(grbl)

@@ -46,7 +46,6 @@ def fora_dos_limites(x_mm, y_mm):
                 XY_Y_MIN-0.000001 <= y_mm <= XY_Y_MAX+0.000001)
 
 
-def avisos_referencia_grade():
-    return [] if PINO_REF_CONFIRMADO else ["Grade provisoria: o ciclo pode iniciar no Home; confirme o alinhamento no primeiro ponto antes de pulsar Z."]
+
 
 

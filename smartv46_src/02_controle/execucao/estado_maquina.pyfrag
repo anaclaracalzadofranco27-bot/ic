@@ -60,7 +60,6 @@ _job_progresso = {
     "gpio_atual": 0,
     "pulsos_atuais": 0,
     "inicio_ts": 0.0,
-    "aguardando_primeiro_pino": None,
 }
 
 

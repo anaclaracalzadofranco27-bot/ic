@@ -1,7 +1,7 @@
 def assinatura_geometria_execucao():
     """Assinatura da geometria, janela e GPIO usada durante um job."""
     return (
-        (PINO_REF_X, PINO_REF_Y, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
+        (ponto_home_xy(), PASSO_NOMINAL_MALHA_MM, TAMANHO_MATRIZ, XY_X_MIN,XY_X_MAX,XY_Y_MIN,XY_Y_MAX),
         bool(USAR_JANELA_PLOTAGEM),
         float(PLOT_X_MIN), float(PLOT_X_MAX), float(PLOT_Y_MIN), float(PLOT_Y_MAX),
         tuple(PINOS_GPIO_Z),
@@ -75,59 +75,24 @@ def aguardar_apos_z(segundos):
         abortar_job_evento.wait(min(0.05, restante))
 
 
-def aguardar_confirmacao_primeiro_pino(grbl, x, y):
-    """Permite transito desde Home sem liberar pulsos em grade nao confirmada."""
-    if obter_modo_z_efetivo() != "completo" or PINO_REF_CONFIRMADO:
-        return
-    alvo = [float(x), float(y)]
-    _job_progresso["aguardando_primeiro_pino"] = alvo
-    registrar_log(f"Primeiro ponto X{x:.3f} Y{y:.3f}: confirme alinhamento visual na interface. Z em repouso.", "aviso")
-    limite = time.monotonic() + TEMPO_CONFIRMACAO_PINO_S
-    proxima_leitura = 0.0
-    try:
-        while not PINO_REF_CONFIRMADO:
-            if abortar_job_evento.wait(0.05) or not sistema_ativo.is_set():
-                raise RuntimeError("Confirmacao do primeiro pino cancelada.")
-            if not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
-                raise RuntimeError("Referencia Home ou modo Z invalido durante confirmacao.")
-            if time.monotonic() >= limite:
-                raise RuntimeError("Tempo de confirmacao do primeiro pino expirado (120 s). Z nao acionado; reinicie o ciclo.")
-            if not _job_pausado and time.monotonic() >= proxima_leitura:
-                st = ler_status_com_retentativa(grbl)
-                leitura = grbl.capturar_posicao()
-                if (not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st
-                        or not grbl.posicao_trabalho_confirmada(leitura)
-                        or math.hypot(leitura.wpos[0]-x,leitura.wpos[1]-y)>TOL_POSICAO_XY_MM):
-                    raise RuntimeError("Primeiro pino: GRBL nao confirmou posicao parada e chaves livres.")
-                proxima_leitura = time.monotonic() + 0.5
-        if abortar_job_evento.is_set():
-            raise RuntimeError("Job abortado antes do primeiro pulso.")
-    finally:
-        _job_progresso["aguardando_primeiro_pino"] = None
-
-
-def confirmar_primeiro_pino_job(grbl, confirmado, alvo_esperado):
-    """Confirma a grade planejada sem alterar coordenadas ou recompilar o job."""
+def confirmar_pino_home(grbl, confirmado):
+    """Confirmacao visual explicita em G54 (0,0), sem mover nem acionar Z."""
     global PINO_REF_CONFIRMADO
-    alvo = _job_progresso.get("aguardando_primeiro_pino")
-    if confirmado is not True or _tipo_operacao != "job" or alvo is None or alvo_esperado != alvo:
-        raise ValueError("Nao ha primeiro pino deste ciclo aguardando confirmacao.")
-    if abortar_job_evento.is_set() or not grbl.home_xy_referenciado or obter_modo_z_efetivo() != "completo":
-        raise RuntimeError("Ciclo interrompido ou Z nao armado.")
+    if confirmado is not True or _tipo_operacao != "manual" or operacao_cancelada():
+        raise ValueError("Confirme o alinhamento no Home com a maquina parada.")
+    if not grbl.home_xy_referenciado:
+        raise RuntimeError("Execute Home XY antes de confirmar o primeiro pino.")
     st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
-    if not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY") or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
-        raise RuntimeError("GRBL deve confirmar Idle, coordenadas e chaves livres.")
-    x, y = leitura.wpos[:2]
-    if not ponto_na_janela_plotagem(x, y) or desvio_centro_malha_mm(x,y) > TOL_CENTRO_PINO_MM or math.hypot(x-alvo[0],y-alvo[1]) > TOL_POSICAO_XY_MM:
-        raise RuntimeError("Posicao reportada nao coincide com o primeiro pino planejado.")
+    if (not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY")
+            or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura)
+            or math.hypot(*leitura.wpos[:2]) > TOL_POSICAO_XY_MM):
+        raise RuntimeError("Confirme Idle, chaves livres e posicao (0,0).")
     with _job_lock:
-        if (_job_progresso.get("aguardando_primeiro_pino") is not alvo or _tipo_operacao != "job"
-                or abortar_job_evento.is_set() or not grbl.home_xy_referenciado
-                or obter_modo_z_efetivo() != "completo" or not grbl.posicao_trabalho_confirmada(leitura)):
-            raise RuntimeError("Confirmacao expirada; ciclo interrompido.")
+        if operacao_cancelada() or not grbl.posicao_trabalho_confirmada(leitura):
+            raise RuntimeError("Home invalidado durante confirmacao.")
         PINO_REF_CONFIRMADO = True
-    registrar_log("Grade confirmada no primeiro ponto. Pulsos Z sujeitos aos intertravamentos normais.", "ok")
+    registrar_log("Primeiro pino confirmado no Home (0,0).", "ok")
     return True
 
 
@@ -175,7 +140,6 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError("Z interrompido durante pausa de assentamento.")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z bloqueado por pausa/abortamento.")
-        aguardar_confirmacao_primeiro_pino(grbl, x, y)
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido antes do pulso.")
         nivel = int(bloco["nivel"])
@@ -232,6 +196,9 @@ class MotorExecucaoGCode:
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
+                if modo_z != "simulacao" and not PINO_REF_CONFIRMADO:
+                    registrar_log("Confirme o primeiro pino no Home (0,0) antes da plotagem.", "erro")
+                    return False
                 if modo_z not in ("simulacao", "completo", "teste_xy"):
                     registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
@@ -277,7 +244,7 @@ class MotorExecucaoGCode:
                 "pulsos_por_nivel": list(config_job.pulsos_por_nivel),
                 "espera_apos_z_ms": config_job.espera_apos_z_ms,
             },
-            "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
+            "erro": "", "concluido": False,
         })
         try:
             if operacao_cancelada():
@@ -333,7 +300,7 @@ class MotorExecucaoGCode:
             # que o operador altere um modo manual entre trabalhos.
             if MODO_Z_FISICO_HABILITADO or reles_z:
                 bloquear_z_fisico("Operacao encerrada")
-            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0, "aguardando_primeiro_pino": None})
+            _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0})
             liberar_operacao()
 
 

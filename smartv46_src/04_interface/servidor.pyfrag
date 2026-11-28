@@ -149,7 +149,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("confirmar_primeiro_pino_job", "testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -222,8 +222,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
-        if acao == "confirmar_primeiro_pino_job":
-            confirmar_primeiro_pino_job(_grbl_global, dados.get("confirmado"), dados.get("alvo"))
+        if acao == "confirmar_pino_home":
+            confirmar_pino_home(_grbl_global, dados.get("confirmado"))
             self._enviar_json({"ok": True})
             return
         if acao == "config_janela_plotagem":

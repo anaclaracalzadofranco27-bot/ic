@@ -297,7 +297,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     # referencia XY, area e centro nominal do pino.
     plotagem = (_tipo_operacao == "job") or alvo_xy is not None
     if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
-        return False, "Plotagem: confirme a referencia da grade no primeiro pino."
+        return False, "Plotagem: confirme o primeiro pino no Home (0,0)."
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]

@@ -8,6 +8,8 @@ def analisar_gcode_hibrido(texto):
         raise ValueError("Arquivo G-code vazio.")
     if len(texto.encode("utf-8")) > 3_000_000:
         raise ValueError("Arquivo G-code excede 3 MB.")
+    if "coordenadas LOGICAS Smart Matrix:" in texto:
+        raise ValueError("G-code gerado com origem antiga. Recompile a imagem usando Home = primeiro pino (0,0).")
     linhas = texto.splitlines()
     if len(linhas) > 80_000:
         raise ValueError("Limite de 80.000 linhas excedido.")
