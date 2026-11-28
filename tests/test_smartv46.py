@@ -176,6 +176,23 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('.slice(0, 180)', html)
         self.assertIn('readonly aria-label="G-code do trabalho atual"', html)
 
+    def test_profundidade_ia_disponivel_e_sem_opcao_z_do_arquivo(self):
+        from unittest.mock import Mock
+        html = m.HTML_CONCEITUAL
+        self.assertNotIn("usar-parametros-gcode", html)
+        self.assertNotIn("alterarPreferenciaGcode", html)
+        self.assertIn("seletorProf.disabled = false", html)
+        self.assertIn("if (!imagemIAAtiva) return", html)
+        self.assertIn("modo_profundidade: modo, processamento", html)
+        for opcao in ("distancia", "luminancia", "binario"):
+            self.assertIn(f'<option value="{opcao}">', html)
+        handler = Mock()
+        estado = {"nome_gcode":"teste.gcode", "blocos_gcode":2}
+        with patch.object(m, "carregar_gcode_importado", return_value=estado) as importar:
+            m.StudioRequestHandler._executar_acao_POST(handler, "carregar_gcode",
+                {"nome":"teste.gcode","conteudo":"G21","usar_parametros_arquivo":True})
+            self.assertFalse(importar.call_args.kwargs["usar_parametros_arquivo"])
+
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
         for aba in ('operacao', 'posicionamento', 'area', 'z', 'config'):

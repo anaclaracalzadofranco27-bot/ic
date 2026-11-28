@@ -64,7 +64,7 @@ Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot
 
 ## Importar imagem em tons de cinza (sem IA)
 
-Use o botao "Carregar imagem em tons de cinza" para converter diretamente a luminancia em niveis discretos: preto = Z0 (nao plotar), branco = Z8, valores intermediarios arredondados para Z1 a Z7. Pixels transparentes sao tratados como fundo preto. A imagem mantem a proporcao e passa pelo encaixe na janela fisica existente, sem segmentacao, ONNX ou normalizacao de contraste. O compilador ignora todos os pontos de nivel zero. O seletor de profundidade da IA fica desabilitado enquanto esta matriz estiver carregada. Importe uma imagem IA para voltar aos modos de profundidade.
+Use o botao "Carregar imagem em tons de cinza" para converter diretamente a luminancia em niveis discretos: preto = Z0 (nao plotar), branco = Z8, valores intermediarios arredondados para Z1 a Z7. Pixels transparentes sao tratados como fundo preto. A imagem mantem a proporcao e passa pelo encaixe na janela fisica existente, sem segmentacao, ONNX ou normalizacao de contraste. O compilador ignora todos os pontos de nivel zero. O seletor de profundidade permanece disponivel para escolher o modo da proxima imagem IA; nao modifica a imagem em tons de cinza nem o G-code ativo. Ao carregar uma imagem IA, o seletor reprocessa a imagem atual. O G-code importado pela interface usa os tempos e pulsos Z configurados no painel, preservando os niveis Z do arquivo.
 
 ## Trabalho atual
 

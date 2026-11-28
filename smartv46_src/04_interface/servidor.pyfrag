@@ -60,6 +60,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
                 coord = obter_estado_coordenadas()
                 imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
+                imagem_ia_ativa = fonte["fonte_ativa"] == "matriz" and _modo_operacao_atual == "Imagem IA (ONNX)" and _imagem_origem is not None
+                modo_profundidade_ia = MODO_PROFUNDIDADE
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
@@ -72,7 +74,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
                 "imagem_cinza_direta": imagem_cinza_direta,
-                "usar_parametros_arquivo": fonte["usar_parametros_arquivo"],
+                "imagem_ia_ativa": imagem_ia_ativa,
+                "modo_profundidade_ia": modo_profundidade_ia,
                 "linhas_importadas": linhas_importadas,
                 "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
             })
@@ -196,7 +199,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
                 conteudo, dados.get("nome", "arquivo.gcode"),
-                usar_parametros_arquivo=dados.get("usar_parametros_arquivo", False),
+                usar_parametros_arquivo=False,
             )
             registrar_log(
                 f"G-code importado e selecionado: {estado['nome_gcode']} "
@@ -204,11 +207,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "ok",
             )
             self._enviar_json({"ok": True, "blocos": estado["blocos_gcode"], "fontes_job": estado})
-            return
-
-        if acao == "definir_parametros_gcode":
-            estado = definir_preferencia_parametros_gcode(dados.get("usar_parametros_arquivo"))
-            self._enviar_json({"ok": True, "fontes_job": estado})
             return
 
         if acao == "ir_xy_mm":
