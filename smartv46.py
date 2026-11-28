@@ -202,11 +202,15 @@ ERROS_GRBL = {
     "22": "Feed rate ainda nao definido",
 }
 
+MODAIS_GRBL_XY = "G21 G90 G54"
+CONSULTAS_GRBL_LEITURA = ("$$", "$G", "$#", "$I", "$N")
+RE_AJUSTE_XY_GRBL = re.compile(r"\$(100|101|110|111|120|121)\s*=\s*(.*)", re.DOTALL)
+MODAIS_GRBL_XY_INDIVIDUAIS = tuple(MODAIS_GRBL_XY.split())
+
 DICA_FIM_DE_CURSO = (
-    "Dica: com a fonte dos motores desligada, empurre o carro pra longe do fim de curso, "
-    "ate o canto da origem (0,0), e reinicie a placa do GRBL pra ela zerar ali. Se o Pn: "
-    "continuar aparecendo com o carro longe da chave, confira a fiacao e o $5 "
-    "(inversao dos fins de curso)."
+    "Fim de curso ativo: confira a posicao e a leitura Pn no diagnostico. "
+    "Verifique a fiacao e a configuracao $5 com a bancada desenergizada. "
+    "Nao mova o carro manualmente; siga o procedimento de Home XY."
 )
 
 ESTADO_ESTUDIO = {
@@ -2368,41 +2372,39 @@ class ControladorGRBL:
         if not self.ser or (self.conexao_real == self.modo_simulacao) or (SIMULADO and self.conexao_real):
             registrar_log("Conexao GRBL ausente ou estados fisico/simulado inconsistentes.", "erro")
             return ""
-        status = ler_status_com_retentativa(self)
-        pronto, motivo = avaliar_status_para_mover(status)
-        if not pronto:
-            registrar_log(f"GRBL nao esta pronto: {motivo}; corrija manualmente.", "erro")
-            if "fim de curso" in motivo:
-                registrar_log(DICA_FIM_DE_CURSO, "aviso")
-            return ""
-        comando = "G21 G90 G54"
-        ok, msg = self.enviar_comando(comando, logar=False)
-        if not ok:
-            registrar_log(f"GRBL recusou {comando}: {msg}", "erro")
-            return ""
-        status = ler_status_com_retentativa(self)
-        pronto, motivo = avaliar_status_para_mover(status)
-        if not pronto:
-            registrar_log(f"GRBL nao esta pronto apos preparacao: {motivo}", "erro")
-            if "fim de curso" in motivo:
-                registrar_log(DICA_FIM_DE_CURSO, "aviso")
-            return ""
-        return status
 
-    def enviar_byte_tempo_real(self, byte_cmd, descricao=""):
+        def validar_status(etapa):
+            status = ler_status_com_retentativa(self)
+            pronto, motivo = avaliar_status_para_mover(status)
+            if pronto:
+                return status
+            registrar_log(f"GRBL nao esta pronto {etapa}: {motivo}", "erro")
+            if "fim de curso" in motivo:
+                registrar_log(DICA_FIM_DE_CURSO, "aviso")
+            return ""
+
+        if not validar_status("antes da preparacao"):
+            return ""
+        ok, msg = self.enviar_comando(MODAIS_GRBL_XY, logar=False)
+        if not ok:
+            registrar_log(f"GRBL recusou {MODAIS_GRBL_XY}: {msg}", "erro")
+            return ""
+        return validar_status("apos preparacao")
+
+    def _cancelar_jog_home(self, descricao):
+        """Cancela somente $J do Home; nao substitui a parada geral."""
         if not self.ser:
             return False
         try:
             with self._write_lock:
-                # Cancelamento interno de $J permanece permitido em falha.
-                if operacao_cancelada() or (not self._serial_sincronizada and byte_cmd != b"\x85"):
+                # Jog Cancel permanece permitido em falha serial.
+                if operacao_cancelada():
                     return False
-                enviados = self.ser.write(byte_cmd)
-                if enviados is not None and enviados != len(byte_cmd):
+                enviados = self.ser.write(b"\x85")
+                if enviados is not None and enviados != 1:
                     raise OSError("Escrita parcial realtime")
-            if descricao:
-                registrar_log(descricao, "info")
-                registrar_terminal("RT", descricao, "info")
+            registrar_log(descricao, "info")
+            registrar_terminal("RT", descricao, "info")
             return True
         except Exception:
             return False
@@ -2504,16 +2506,18 @@ class ControladorGRBL:
         if re.search(r"Z\s*[+-]?(?:\d|\.)", cmd_upper):
             return False, "GRBL bloqueou coordenada cartesiana Z; use comandos discretos Z1..Z8."
 
-        ajuste_xy = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:\.\d+)?)", cmd_limpo)
-        if re.match(r"^\$(?:100|101|110|111|120|121)\s*=", cmd_limpo) and (
-                not ajuste_xy or not 0 < float(ajuste_xy[2]) < math.inf):
-            return False, "Parametro de calibracao XY deve ser positivo e finito."
+        consulta_somente_leitura = cmd_upper in CONSULTAS_GRBL_LEITURA
+        consulta_eeprom = cmd_upper == "$$"
+        ajuste_xy = RE_AJUSTE_XY_GRBL.fullmatch(cmd_limpo)
+        if ajuste_xy:
+            valor = ajuste_xy[2]
+            if not re.fullmatch(r"\d+(?:\.\d+)?", valor) or not 0 < float(valor) < math.inf:
+                return False, "Parametro de calibracao XY deve ser positivo e finito."
         timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
-        registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
 
         linhas_resposta = []
         with self.lock:
-            if z_em_execucao.is_set() and cmd_upper not in ("$$", "$G", "$#", "$I", "$N"):
+            if z_em_execucao.is_set() and not consulta_somente_leitura:
                 return False, "Comando GRBL bloqueado enquanto Z esta em acionamento."
             if operacao_cancelada():
                 return False, "Comando cancelado antes do envio."
@@ -2529,14 +2533,14 @@ class ControladorGRBL:
                         or self._comando_pendente is not None or operacao_cancelada()):
                     return False, "Aguarde GRBL em Idle para alterar a calibracao XY."
             if self._status_pendente:
-                consulta = cmd_upper in ("$$", "$G", "$#", "$I", "$N", "$X")
-                status = self._status_parado_nolock() if consulta else self._ler_status_nolock(0.7)
+                consulta_parado = consulta_somente_leitura or cmd_upper == "$X"
+                status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(0.7)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return False, "Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial
             epoch = self._serial_epoch
             enviado = False
             cfg_nova = {}
-            if cmd_limpo == "$$":
+            if consulta_eeprom:
                 self.config_eeprom = {}
             try:
                 while True:
@@ -2552,13 +2556,14 @@ class ControladorGRBL:
                             n = self.ser.write(dados)
                             if n is not None and n != len(dados):
                                 raise OSError("Escrita serial parcial")
+                            registrar_terminal("TX", f">>> {cmd_limpo}", "cmd")
                             if (cmd_upper.startswith("$J=")
                                     or re.search(r"\bG0?[01](?![\d.])", cmd_upper)):
                                 self._invalidar_leitura_posicao()
                             break
                     abortar_job_evento.wait(0.05)
                 limite = time.perf_counter() + timeout
-                while sistema_ativo.is_set() and not operacao_cancelada() and epoch == self._serial_epoch:
+                while not operacao_cancelada() and epoch == self._serial_epoch:
                     linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return False, "Comando interrompido; confirmacao descartada."
@@ -2569,30 +2574,31 @@ class ControladorGRBL:
                         return False, "GRBL reiniciou durante comando; refaca Home."
                     if linha.startswith("<"):
                         if linha.startswith(("<Alarm", "<Door", "<Sleep")):
-                            if cmd_upper in ("$$", "$G", "$#", "$I", "$N") and linha.startswith("<Alarm"):
+                            if consulta_somente_leitura and linha.startswith("<Alarm"):
                                 self.invalidar_home_xy("Alarme durante consulta somente leitura.", estado_grbl="ALARM")
                             else:
                                 self._falha_protocolo_nolock("Estado inseguro durante comando: " + linha, epoch)
                                 return False, linha
                         registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                         continue
-                    if linha == "ok" or linha.startswith("error:"):
+                    ack_ok = linha == "ok"
+                    if ack_ok or linha.startswith("error:"):
                         with self._write_lock:
                             if (epoch != self._serial_epoch or operacao_cancelada()
                                     or not self._serial_sincronizada or self._comando_pendente != cmd_limpo):
                                 return False, "Confirmacao de sessao anterior descartada."
                             self._comando_pendente = None
                             enviado = False
-                            if linha == "ok":
-                                if cmd_limpo == "$$":
+                            if ack_ok:
+                                if consulta_eeprom:
                                     self.config_eeprom = cfg_nova
                                 if ajuste_xy:
                                     self.config_eeprom["$" + ajuste_xy[1]] = ajuste_xy[2]
                                     if ajuste_xy[1] in ("100", "101"):
                                         self.invalidar_home_xy("Passos/mm XY alterados; execute novo Home.")
-                                if re.match(r"^(?:G10\b|G92\b|G92\.1\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
+                                if re.match(r"^(?:G10\b|G92\b|\$X\b|\$2[012]=)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
-                        if linha == "ok":
+                        if ack_ok:
                             registrar_terminal("RX", "ok", "ok")
                             if logar:
                                 registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
@@ -2607,7 +2613,7 @@ class ControladorGRBL:
                         return False, msg
                     linhas_resposta.append(linha)
                     registrar_terminal("RX", linha, "info")
-                    if cmd_limpo == "$$":
+                    if consulta_eeprom:
                         m_cfg = re.match(r"^\$(\d+)=([+-]?\d+(?:\.\d+)?)\s*(?:\(.*\))?$", linha)
                         if m_cfg:
                             cfg_nova["$" + m_cfg.group(1)] = m_cfg.group(2)
@@ -2656,7 +2662,7 @@ class ControladorGRBL:
         """Prazo conservador: F solicitado nao implica velocidade fisica igual."""
         dist = math.hypot(dx, dy)
         tempo_s = dist / feed * 60.0
-        cfg = getattr(self, "config_eeprom", {}) or {}
+        cfg = self.config_eeprom
         for desloc, codigo_v, codigo_a in ((abs(dx), "$110", "$120"), (abs(dy), "$111", "$121")):
             if desloc <= 0:
                 continue
@@ -2702,7 +2708,7 @@ class ControladorGRBL:
         if timeout is None:
             timeout=self.estimar_timeout_xy(x_mm-wx, y_mm-wy, vel)
         gx, gy = xy_logico_grbl(x_mm, y_mm)
-        comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
+        comando=f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
         ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
         if not ok:
             if not operacao_cancelada():
@@ -2747,7 +2753,7 @@ class ControladorGRBL:
         pos_ref = pos or self.capturar_posicao().wpos[:2]
         timeout = self.estimar_timeout_xy(alvo_x - pos_ref[0], alvo_y - pos_ref[1], FEED_RATE)
         t0 = time.perf_counter()
-        registrar_terminal("TX", f">>> Ir a origem (G90 G1 X{alvo_x:.3f} Y{alvo_y:.3f})", "cmd")
+        registrar_terminal("SYS", f"Ir a origem XY: X{alvo_x:.3f} Y{alvo_y:.3f}", "info")
         ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y, timeout=timeout)
         if ok:
             registrar_log(f"Cabecote na origem ({alvo_x:.2f}, {alvo_y:.2f}) em {time.perf_counter() - t0:.2f}s.", "ok")
@@ -2863,8 +2869,7 @@ class ControladorGRBL:
                 novos = set(deslocamentos).intersection(pinos_ativos(estado))
                 contatos.update(novos)
                 if novos and not cancelado and estado.startswith(("<Jog", "<Run")):
-                    if not self.enviar_byte_tempo_real(
-                        b"\x85", f"Home XY: contato {','.join(sorted(novos))}, cancelar jog"
+                    if not self._cancelar_jog_home(f"Home XY: contato {','.join(sorted(novos))}, cancelar jog"
                     ):
                         raise RuntimeError("Falhou o cancelamento de jog no contato.")
                     cancelado = True
@@ -2875,7 +2880,7 @@ class ControladorGRBL:
             # Consultas mais frequentes durante o segmento longo reduzem a
             # latencia ate o cancelamento por contato. Nao e um hard limit.
             time.sleep(0.05)
-        self.enviar_byte_tempo_real(b"\x85", "Home XY: timeout, cancelar jog")
+        self._cancelar_jog_home("Home XY: timeout, cancelar jog")
         raise RuntimeError("Timeout esperando parar jog do Home XY.")
 
     def _jog_passo_home_xy(self, eixo, deslocamento, feed, passo_max=5.0,
@@ -3048,8 +3053,7 @@ class ControladorGRBL:
                     "HOME XY SENSOR EM MOVIMENTO: " + "/".join(sorted(contatos)) +
                     "; cancelando fila de jogs antes do recuo.", "info"
                 )
-                if not self.enviar_byte_tempo_real(
-                    b"\x85", "Home XY: contato detectado, cancelar todos os jogs"
+                if not self._cancelar_jog_home("Home XY: contato detectado, cancelar todos os jogs"
                 ):
                     raise RuntimeError("Falha ao cancelar jog do Home no contato.")
                 limite_parada = time.monotonic() + 6.0
@@ -3120,7 +3124,7 @@ class ControladorGRBL:
                 ultimo_log = agora
             time.sleep(0.04)
 
-        self.enviar_byte_tempo_real(b"\x85", "Timeout do fluxo Home XY: cancelar jog")
+        self._cancelar_jog_home("Timeout do fluxo Home XY: cancelar jog")
         raise RuntimeError(
             "Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento."
         )
@@ -3259,7 +3263,7 @@ class ControladorGRBL:
             mpos_home = self.capturar_posicao().mpos[:2]
             self._estado_home_xy("Gravando origem G54 (sem G92)")
             # Limpa offsets temporarios G92 legados, depois registra somente G54.
-            for comando in ("G21", "G90", "G54", "G92.1",
+            for comando in (MODAIS_GRBL_XY, "G92.1",
                             f"G10 L20 P1 X{coord_x:.3f} Y{coord_y:.3f}"):
                 ok, msg = self.enviar_comando(comando, timeout=5.0, logar=False)
                 if not ok:
@@ -3435,7 +3439,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         bloquear_z_fisico("Movimento manual pelo terminal")
         ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
         return {"ok":ok,"resposta":det or st}
-    ajuste = re.fullmatch(r"\$(100|101|110|111|120|121)\s*=\s*(\d+(?:[.,]\d+)?)", up)
+    ajuste = RE_AJUSTE_XY_GRBL.fullmatch(up)
     if ajuste:
         codigo, valor = ajuste[1], ajuste[2].replace(",", ".")
         ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=5.0, logar=True)
@@ -3446,12 +3450,12 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
             registrar_terminal("SYS", msg, "ok")
             return {"ok": True, "resposta": msg}
         return {"ok": False, "resposta": resp}
-    if up not in ("$$","$#","$G","$I","$N","$X","G21","G90","G54"):
+    if up not in (*CONSULTAS_GRBL_LEITURA, "$X", *MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $100/$101/$110/$111/$120/$121."}
     timeout_cmd = 8.0
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
-    if up not in ("$$", "$#", "$G", "$I", "$N"):
+    if up not in CONSULTAS_GRBL_LEITURA:
         ctrl_grbl.atualizar_status()
     return {"ok": ok, "resposta": resp}
 
@@ -3946,7 +3950,7 @@ def analisar_gcode_hibrido(texto):
         if not corpo:
             continue
         bloco = {"linha": indice, "texto": linha.rstrip()}
-        if corpo in ("G21", "G90", "G54"):
+        if corpo in (*MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
             bloco.update(tipo="config", comando=corpo)
         elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo) or corpo in ("M3 S1000", "M3S1000", "M5"):
             continue  # marcadores legados sem efeito
@@ -4236,9 +4240,10 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
         cfg_job = capturar_snapshot_parametros_job()  # chamadas diretas sem job
     validar_snapshot_geometria_job(cfg_job)
     if tipo == "config":
-        ok, resp = grbl.enviar_comando(bloco["comando"], logar=False)
-        if not ok:
-            raise RuntimeError(f"GRBL nao aceitou {bloco['comando']}: {resp}")
+        # O executor ja confirmou os modais fixos em preparar_grbl().
+        # Os cabecalhos aceitos pelo parser nao alteram esse modo.
+        if bloco["comando"] not in (*MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
+            raise RuntimeError("Configuracao modal fora do programa validado.")
         return
     if tipo == "xy":
         anterior = contexto.get("posicao_xy", tuple(grbl.capturar_posicao().wpos[:2]))
@@ -5141,7 +5146,7 @@ async function jog(dxSign, dySign) {
 }
 
 async function acaoUGS(tipo) {
-  if (tipo === 'abort' || tipo === 'jog_cancel' || tipo === 'soft_reset') {
+  if (tipo === 'abort' || tipo === 'soft_reset') {
     // Nao espera atualizarStatus(), fetch de telemetria ou animacao.
     const painel = document.getElementById('info-progresso');
     if (painel) painel.textContent = 'ABORTAR solicitado: aguarde confirmacao do GRBL; use E-stop fisico se necessario.';
@@ -5974,7 +5979,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
         simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
-            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "jog_cancel", "soft_reset")
+            acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
         )
@@ -6109,7 +6114,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ok, mensagem = _grbl_global.controlar_pausa(cmd == "hold")
                 self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
                 return
-            elif cmd in ("abort", "jog_cancel", "soft_reset"):
+            elif cmd in ("abort", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
                 mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
                             if ok_parada else
