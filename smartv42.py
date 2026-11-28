@@ -57,7 +57,6 @@ PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
 BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
-JOG_FEED_RATE = 900.0
 
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
@@ -110,6 +109,8 @@ XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
 AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
+TOL_ENVELOPE_ATUAL_XY_MM = 0.20  # tolerancia da posicao inicial, nao amplia o alvo
+MAX_DIVERGENCIAS_IDLE_XY = 3
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
 
@@ -117,6 +118,7 @@ TIMEOUT_OK_GRBL = 5.0
 TIMEOUT_IDLE_GRBL = 10.0
 FATOR_TIMEOUT_MOV = 1.5
 MARGEM_TIMEOUT_MOV_S = 5.0
+VELOCIDADE_FALLBACK_GRBL_MM_MIN = 900.0  # estimativa sem EEPROM, nao altera feed
 
 # Tempos de pulso em segundos (padrão 10 ms = 0.01 s, configuráveis pelo usuário em ms)
 PAUSA_ANTES_Z_S = 0.01
@@ -132,14 +134,13 @@ NUM_PULSOS_Z = 7
 PULSOS_POR_NIVEL = [1, 2, 3, 4, 5, 6, 7, 8]
 USAR_PULSOS_FIXOS = False
 
-CONFIRMAR_IDLE = True
-INTERVALO_POLL_IDLE_S = 0.02
 
 TIMEOUT_LEITURA_SERIAL_S = 0.05
 STATUS_INTERVALO_MIN_S = 0.20  # no maximo cinco consultas ? por segundo
 TIMEOUT_STATUS_PARADO_S = 3.0  # diagnostico, nunca monitoramento em movimento
 TIMEOUT_STATUS_HOME_IDLE_S = 10.0  # somente Home com ultimo Idle e sem jog pendente
 TENTATIVAS_STATUS_PARADO = 5
+TIMEOUT_STATUS_XY_MOV_S = 0.5  # prazo apos envio de consulta em movimento XY
 TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
@@ -1558,6 +1559,7 @@ class ControladorGRBL:
         self.erro_serial = "Conecte ao GRBL."
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
+        self._assinatura_home_xy = None
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -1581,7 +1583,7 @@ class ControladorGRBL:
 
     def conectar(self, porta=None, baud=None):
         global SIMULADO
-        self._assinatura_home_xy=None
+        self._assinatura_home_xy = None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD
         bloquear_z_fisico("Troca/reconexao da porta GRBL")
@@ -2499,7 +2501,7 @@ class ControladorGRBL:
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True):
+    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None):
         if not self.ser:
             return False, "Desconectado"
         cmd_limpo = comando.strip()
@@ -2556,6 +2558,10 @@ class ControladorGRBL:
                         if self._comando_pendente is not None:
                             return False, "Ja existe comando serial pendente."
                         if not _job_pausado:
+                            # Revalida a leitura usada para calcular o alvo, sem nova consulta.
+                            if leitura_xy is not None and (not self.posicao_trabalho_confirmada(leitura_xy)
+                                    or leitura_xy.estado != "IDLE" or any(p in leitura_xy.pinos_pn for p in "XY")):
+                                return False, "Posicao inicial mudou antes do envio; movimento bloqueado."
                             dados = (cmd_limpo + "\n").encode()
                             self._comando_pendente = cmd_limpo
                             enviado = True
@@ -2641,131 +2647,147 @@ class ControladorGRBL:
         return True, resp, dict(self.config_eeprom)
 
 
-    def executar_jog_ugs(self, dx=0.0, dy=0.0, dz=0.0, feed=None):
-        if dz or not all(math.isfinite(v) for v in (dx,dy)):
-            return False,"Jog somente XY."
-        if not self.capturar_posicao().home_xy_referenciado:
-            return False,"Execute Home antes do jog."
-        status=ler_status_com_retentativa(self)
-        leitura = self.capturar_posicao()
-        if not avaliar_status_para_mover(status)[0] or leitura.ultimo_status_raw != status or not self.posicao_trabalho_confirmada(leitura):
-            return False,"GRBL sem posicao de trabalho confirmada."
-        bloquear_z_fisico("Jog manual XY")
-        x=leitura.wpos[0]+dx
-        y=leitura.wpos[1]+dy
-        ok,st,det=self.mover_xy_e_aguardar(x,y,feed=feed)
-        return ok,det or st
+    def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
+        ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
+        return ok, detalhe or estado
 
     def validar_sentido_home_plotagem(self):
-        # O recuo se afasta da chave: busca nativa negativa nos dois eixos
-        # para uma area nativa X+/Y+. Nao alterar a rotina de busca.
-        assinatura = getattr(self, "_assinatura_home_xy", None)
-        if assinatura is None or tuple(assinatura[:2]) != (-1, -1):
+        # Busca nativa negativa nos dois eixos para area nativa X+/Y+.
+        if self._assinatura_home_xy != (-1, -1):
             return False, "Sentido Home incompativel com a area: X logico negativo = X GRBL positivo; Y positivo. Confira os sentidos nativos e a bancada antes de mover."
         return True, ""
 
     def estimar_timeout_xy(self, dx, dy, feed):
         """Prazo conservador: F solicitado nao implica velocidade fisica igual."""
-        dist = math.hypot(dx, dy)
-        tempo_s = dist / feed * 60.0
-        cfg = self.config_eeprom
+        tempo_s = math.hypot(dx, dy) / feed * 60.0
+
+        def parametro_positivo(codigo, fallback):
+            try:
+                valor = float(self.config_eeprom.get(codigo, fallback))
+            except (TypeError, ValueError, OverflowError):
+                return fallback
+            return valor if math.isfinite(valor) and valor > 0 else fallback
+
         for desloc, codigo_v, codigo_a in ((abs(dx), "$110", "$120"), (abs(dy), "$111", "$121")):
             if desloc <= 0:
                 continue
-            try:
-                vmax = float(cfg.get(codigo_v, 0))
-            except (TypeError, ValueError):
-                vmax = 0
-            if not math.isfinite(vmax) or vmax <= 0:
-                # Sem cache valido, nao encurte o prazo ao aumentar F acima do nominal antigo.
-                vmax = 900.0
+            vmax = parametro_positivo(codigo_v, VELOCIDADE_FALLBACK_GRBL_MM_MIN)
+            acel = parametro_positivo(codigo_a, 0.0)
             tempo_s = max(tempo_s, desloc / vmax * 60.0)
-            try:
-                acel = float(cfg.get(codigo_a, 0))
-            except (TypeError, ValueError):
-                acel = 0
-            if math.isfinite(acel) and acel > 0:
+            if acel > 0:
                 tempo_s = max(tempo_s, desloc / vmax * 60.0 + vmax / 60.0 / acel,
                               2.0 * math.sqrt(desloc / acel))
         return max(TIMEOUT_IDLE_GRBL, tempo_s * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
 
-    def mover_xy_e_aguardar(self,x_mm,y_mm,timeout=None,feed=None):
+    def mover_xy_e_aguardar(self, x_mm, y_mm, timeout=None, feed=None, *, relativo=False):
+        """Executor unico: valida uma leitura inicial, resolve alvo e confirma chegada."""
         if not self.capturar_posicao().home_xy_referenciado:
-            return False,"sem referencia XY","Execute Home pelas chaves."
-        sentido_ok, motivo_sentido = self.validar_sentido_home_plotagem()
+            return False, "sem referencia XY", "Execute Home pelas chaves."
+        sentido_ok, motivo = self.validar_sentido_home_plotagem()
         if not sentido_ok:
-            return False,"sentido Home incompativel",motivo_sentido
-        if not self.ser or self.conexao_real==self.modo_simulacao or (SIMULADO and self.conexao_real):
-            return False,"Desconectado","Conexao GRBL inconsistente."
-        if abortar_job_evento.is_set():
-            return False,"abortado","Movimento bloqueado pelo abortamento."
-        x_mm,y_mm=float(x_mm),float(y_mm)
-        vel=float(FEED_RATE if feed is None else feed)
-        if fora_dos_limites(x_mm,y_mm) or not math.isfinite(vel) or not 0 < vel <= FEED_MAX_MM_MIN:
-            return False,"alvo/feed invalido",f"Alvo X{x_mm:.3f} Y{y_mm:.3f} fora do envelope ou feed invalido."
-        status=ler_status_com_retentativa(self)
-        leitura = self.capturar_posicao()
-        pronto,motivo=avaliar_status_para_mover(status)
-        if not pronto or leitura.ultimo_status_raw != status or not self.posicao_trabalho_confirmada(leitura):
-            return False,"GRBL nao pronto",motivo or "Sem coordenadas de trabalho confirmadas."
-        wx, wy = leitura.wpos[:2]
-        if fora_dos_limites(wx,wy) and not (XY_X_MIN-.20<=wx<=XY_X_MAX+.20 and XY_Y_MIN-.20<=wy<=XY_Y_MAX+.20):
-            return False,"posicao atual fora dos limites","Refaca Home e confira as coordenadas antes de continuar."
-        if timeout is None:
-            timeout=self.estimar_timeout_xy(x_mm-wx, y_mm-wy, vel)
-        gx, gy = xy_logico_grbl(x_mm, y_mm)
-        comando=f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
-        ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
-        if not ok:
-            if not operacao_cancelada():
-                self.parar_grbl()
-            return False,"movimento nao aceito",resp
-        limite=time.monotonic()+timeout
-        divergencias_idle=0
-        while sistema_ativo.is_set() and not abortar_job_evento.is_set():
-            if _job_pausado:
-                time.sleep(.05);limite+=.05;continue
-            if time.monotonic()>limite:
-                self.parar_grbl();return False,"timeout",f"GRBL nao concluiu {comando}"
-            st=self.ler_status_grbl(timeout=.5)
-            if operacao_cancelada():
-                return False,"interrompido","Movimento cancelado."
-            if not st:
-                self.parar_grbl()
-                return False,"sem status",f"Status ausente durante movimento para X{x_mm:.3f} Y{y_mm:.3f}; parada solicitada, refaca Home."
-            if any(p in pinos_ativos(st) for p in "XY") or st.startswith(("<Alarm","ALARM","<Door","<Sleep","<Check")):
-                self.parar_grbl();return False,"movimento interrompido",st
-            if st.startswith("<Idle"):
-                leitura = self.capturar_posicao()
-                erro_xy = math.hypot(leitura.wpos[0]-x_mm,leitura.wpos[1]-y_mm)
-                if leitura.ultimo_status_raw != st or not self.posicao_trabalho_confirmada(leitura) or erro_xy>TOL_POSICAO_XY_MM:
-                    divergencias_idle += 1
-                    if divergencias_idle < 3:
-                        # Pode ser um relatorio antigo anterior ao movimento. Nao reenviar G1.
-                        time.sleep(INTERVALO_POLL_IDLE_S)
-                        continue
-                    detalhe=f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas ({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; limite={TOL_POSICAO_XY_MM:.2f} mm."
-                    self.parar_grbl();return False,"posicao divergente",detalhe
-                if operacao_cancelada():
-                    return False,"interrompido","Movimento cancelado."
-                return True,"ok",""
-            divergencias_idle = 0
-            time.sleep(INTERVALO_POLL_IDLE_S)
-        return False,"interrompido","Movimento cancelado."
+            return False, "sentido Home incompativel", motivo
+        if not self.ser or self.conexao_real == self.modo_simulacao or (SIMULADO and self.conexao_real):
+            return False, "Desconectado", "Conexao GRBL inconsistente."
+        if operacao_cancelada():
+            return False, "abortado", "Movimento bloqueado pelo abortamento."
+        try:
+            x_mm, y_mm = float(x_mm), float(y_mm)
+            vel = float(FEED_RATE if feed is None else feed)
+            if timeout is not None:
+                timeout = float(timeout)
+        except (TypeError, ValueError, OverflowError):
+            return False, "alvo/feed invalido", "Coordenadas, feed ou prazo invalidos."
+        if (not all(math.isfinite(v) for v in (x_mm, y_mm, vel))
+                or not 0 < vel <= FEED_MAX_MM_MIN
+                or (timeout is not None and (not math.isfinite(timeout) or timeout <= 0))
+                or (not relativo and fora_dos_limites(x_mm, y_mm))):
+            return False, "alvo/feed invalido", "Coordenadas fora do envelope, feed ou prazo invalido."
 
-    def voltar_origem(self, pos=None):
-        # Retorna a origem fisica de trabalho, independente da grade.
-        alvo_x, alvo_y = (float(v) for v in ponto_home_xy())
-        pos_ref = pos or self.capturar_posicao().wpos[:2]
-        timeout = self.estimar_timeout_xy(alvo_x - pos_ref[0], alvo_y - pos_ref[1], FEED_RATE)
+        status = ler_status_com_retentativa(self)
+        leitura = self.capturar_posicao()
+        pronto, motivo = avaliar_status_para_mover(status)
+        if not pronto or leitura.ultimo_status_raw != status or not self.posicao_trabalho_confirmada(leitura):
+            return False, "GRBL nao pronto", motivo or "Sem coordenadas de trabalho confirmadas."
+        wx, wy = leitura.wpos[:2]
+        tol = TOL_ENVELOPE_ATUAL_XY_MM
+        if not (XY_X_MIN-tol <= wx <= XY_X_MAX+tol and XY_Y_MIN-tol <= wy <= XY_Y_MAX+tol):
+            return False, "posicao atual fora dos limites", "Refaca Home e confira as coordenadas antes de continuar."
+        if relativo:
+            x_mm, y_mm = wx + x_mm, wy + y_mm
+            if fora_dos_limites(x_mm, y_mm):
+                return False, "alvo/feed invalido", f"Alvo X{x_mm:.3f} Y{y_mm:.3f} fora do envelope."
+            bloquear_z_fisico("Jog manual XY")
+        if timeout is None:
+            timeout = self.estimar_timeout_xy(x_mm-wx, y_mm-wy, vel)
+        gx, gy = xy_logico_grbl(x_mm, y_mm)
+        comando = f"{MODAIS_GRBL_XY} G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
+        epoch = leitura.sessao
+
+        def falha_movimento(estado, detalhe):
+            if not operacao_cancelada():
+                if not self.parar_grbl():
+                    detalhe += " Falha ao enviar parada; acione a parada eletrica."
+            return False, estado, detalhe
+
+        ok, resp = self.enviar_comando(comando, timeout=TIMEOUT_OK_GRBL, logar=False,
+                                       leitura_xy=leitura)
+        if not ok:
+            return falha_movimento("movimento nao aceito", resp)
+        limite = time.monotonic() + timeout
+        divergencias_idle = 0
+        while not operacao_cancelada():
+            if epoch != self._serial_epoch or not self._serial_sincronizada:
+                return falha_movimento("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+            if _job_pausado:
+                inicio_pausa = time.monotonic()
+                while _job_pausado and not operacao_cancelada():
+                    abortar_job_evento.wait(0.05)
+                limite += time.monotonic() - inicio_pausa
+                continue
+            if time.monotonic() > limite:
+                return falha_movimento("timeout", f"GRBL nao concluiu {comando}")
+            st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            if operacao_cancelada():
+                break
+            if epoch != self._serial_epoch or not self._serial_sincronizada:
+                return falha_movimento("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+            if not st:
+                return falha_movimento("sem status", f"Status ausente durante movimento para X{x_mm:.3f} Y{y_mm:.3f}; parada solicitada, refaca Home.")
+            leitura = self.capturar_posicao()
+            if any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD"):
+                return falha_movimento("movimento interrompido", st)
+            if (leitura.ultimo_status_raw != st or leitura.sessao != epoch
+                    or not self.posicao_trabalho_confirmada(leitura)):
+                return falha_movimento("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; refaca Home.")
+            if leitura.estado == "IDLE":
+                erro_xy = math.hypot(leitura.wpos[0]-x_mm, leitura.wpos[1]-y_mm)
+                if erro_xy <= TOL_POSICAO_XY_MM:
+                    if operacao_cancelada():
+                        break
+                    return True, "ok", ""
+                divergencias_idle += 1
+                if divergencias_idle >= MAX_DIVERGENCIAS_IDLE_XY:
+                    detalhe = (f"Alvo ({x_mm:.3f},{y_mm:.3f}); GRBL convertido para coordenadas logicas "
+                               f"({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; "
+                               f"limite={TOL_POSICAO_XY_MM:.2f} mm.")
+                    return falha_movimento("posicao divergente", detalhe)
+            else:
+                # Hold pode ser transitorio apos Retomar; prazo geral continua ativo.
+                divergencias_idle = 0
+            # A cadencia das consultas pertence ao leitor serial, sem sleep duplicado.
+        return False, "interrompido", "Movimento cancelado."
+
+    def voltar_origem(self):
+        alvo_x, alvo_y = ponto_home_xy()
         t0 = time.perf_counter()
         registrar_terminal("SYS", f"Ir a origem XY: X{alvo_x:.3f} Y{alvo_y:.3f}", "info")
-        ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y, timeout=timeout)
+        ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y)
         if ok:
             registrar_log(f"Cabecote na origem ({alvo_x:.2f}, {alvo_y:.2f}) em {time.perf_counter() - t0:.2f}s.", "ok")
             return True, ""
-        registrar_log(detalhe, "erro")
-        return False, status
+        registrar_log(detalhe or status, "erro")
+        return False, detalhe or status
+
 
     def invalidar_home_xy(self, motivo="Referencia XY invalidada", estado_grbl=None):
         """Publica posicao invalida na sessao atual e desarma a referencia.
@@ -3319,7 +3341,7 @@ class ControladorGRBL:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
                 if not self._confirmar_home_posicao(leitura, estado, mpos_home):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
-                self._assinatura_home_xy = (direcao_x,direcao_y,recuo,recuo_y)
+                self._assinatura_home_xy = (direcao_x, direcao_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
             msg = (f"Home XY realizado: chaves X/Y detectadas, recuo "
                    f"X={recuo:.1f} mm, Y={recuo_y:.1f} mm; "
@@ -3468,7 +3490,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     m = re.fullmatch(r"(?:G21\s+)?(?:G54\s+)?(?:G90\s+)?G0?[01]\s+X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)(?:\s+F(\d+(?:\.\d+)?))?",up)
     if m:
         bloquear_z_fisico("Movimento manual pelo terminal")
-        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3] or 100))
+        ok,st,det=ctrl_grbl.mover_xy_e_aguardar(float(m[1]),float(m[2]),feed=float(m[3]) if m[3] else FEED_RATE)
         return {"ok":ok,"resposta":det or st}
     ajuste = RE_AJUSTE_XY_GRBL.fullmatch(up)
     if ajuste:
@@ -6079,7 +6101,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if acao == "ir_xy_mm":
             x,y=float(dados["x"]),float(dados["y"])
             bloquear_z_fisico("Movimento manual XY")
-            ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
+            ok,st,det=_grbl_global.mover_xy_e_aguardar(x, y, feed=FEED_RATE)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
             return
         if acao == "config_janela_plotagem":
