@@ -80,7 +80,7 @@ O mapa 2D/3D ocupa a maior parte do painel direito, com proporcao quadrada prese
 
 ## Abas laterais
 
-A navegacao lateral tem duas abas: Operacao, que reune posicionamento XY, area de plotagem, cabecote Z e configuracoes em uma lista de secoes com rolagem, e Simulacao, que aparece somente com a porta virtual. Posicao, Home XY, desbloqueio de alarme, reinicio GRBL e comandos de plotagem ficam no painel fixo compartilhado, inclusive durante diagnosticos virtuais. Teste XY e velocidade ficam na aba Operacao. Consulte os parametros GRBL pelo terminal. O bloco de simulacao e separado do painel de operacao. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
+A navegacao lateral tem duas abas: Operacao, que reune area de plotagem, movimentacao manual, mover para coordenadas XY, teste e velocidade XY, e cabecote Z em uma lista de secoes com rolagem, e Simulacao, que aparece somente com a porta virtual. Posicao, Home XY, desbloqueio de alarme, reinicio GRBL e comandos de plotagem ficam no painel fixo compartilhado, inclusive durante diagnosticos virtuais. Teste XY e velocidade ficam na aba Operacao. Consulte os parametros GRBL pelo terminal. O bloco de simulacao e separado do painel de operacao. As selecoes fixas G54 e encaixe obrigatorio nao precisam de controles visuais. Os parametros e protecoes fisicas permanecem inalterados.
 
 ## Referencia de posicao
 

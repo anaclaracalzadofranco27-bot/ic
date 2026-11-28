@@ -388,17 +388,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">Aplicar parâmetros Z</button>
     </div>
         </section>
-        <section class="secao-operacao" id="sec-config" aria-label="Configurações">
-        <div class="card">
-          <div class="card-title">Diagnóstico GRBL</div>
-        <div class="dro-axis" style="font-size:11px;color:var(--muted);">
-          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
-        </div>
-
-        </div>
-        </section>
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
         <div class="card">
@@ -1116,9 +1105,6 @@ async function atualizarStatus() {
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
-    document.getElementById('dro-mx').textContent = st.mpos_valido ? st.mpos[0].toFixed(2)+' mm' : '—';
-    document.getElementById('dro-gx').textContent = st.wpos_valido ? st.wpos_grbl[0].toFixed(2)+' mm (bruto)' : '—';
-    document.getElementById('dro-my').textContent = st.mpos_valido ? st.mpos[1].toFixed(2)+' mm' : '—';
     const estado = document.getElementById('grbl-state-badge');
     estado.textContent = !st.serial_sincronizada ? 'Serial não sincronizada' : !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';

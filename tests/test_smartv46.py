@@ -301,11 +301,11 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(html.count('role="tab" aria-selected='), 2)
         self.assertEqual(html.count('role="tabpanel"'), 2)
         principal = html.split('<div id="aba-operacao"',1)[1].split('<div id="aba-simulacao"',1)[0]
-        for secao in ('posicionamento', 'area', 'z', 'config'):
+        for secao in ('posicionamento', 'area', 'z'):
             self.assertNotIn(f'id="tab-{secao}"', html)
             self.assertNotIn(f'id="aba-{secao}"', html)
             self.assertEqual(principal.count(f'id="sec-{secao}"'), 1)
-        ordem = ('id="sec-area"', 'Movimentação manual', 'Mover para coordenadas XY', 'onclick="testarXY44()"', 'id="inp-feed"', 'id="sec-z"', 'Diagnóstico GRBL')
+        ordem = ('id="sec-area"', 'Movimentação manual', 'Mover para coordenadas XY', 'onclick="testarXY44()"', 'id="inp-feed"', 'id="sec-z"')
         indices = [principal.index(item) for item in ordem]
         self.assertEqual(indices, sorted(indices))
         linha_xy = principal.split('class="card teste-feed-xy"',1)[1].split('</section>',1)[0]
@@ -313,6 +313,9 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('id="inp-feed"', linha_xy)
         self.assertIn('onclick="salvarFeedXY()"', linha_xy)
         self.assertNotIn('id="diag-op"', principal)
+        self.assertNotIn('Diagnóstico GRBL', principal)
+        for removido in ('dro-mx','dro-my','dro-gx','sec-config'):
+            self.assertNotIn(removido, html)
         self.assertIn('id="diag-op"', html.split('<div id="aba-simulacao"',1)[1])
         self.assertIn('class="controles-fixos"', html)
         for funcao in ('iniciarJob()', 'homeAutomatico()', 'alternarVista()', "acaoUGS('ir_zero_trabalho')", "abrirModal('modal-terminal')"):
