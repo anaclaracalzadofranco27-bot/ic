@@ -6,7 +6,7 @@ SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
 Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
-confirmacao visual do primeiro pino no Home antes da plotagem automatica. GRBL reporta
+Home XY concluido e coordenadas validas antes da plotagem automatica. GRBL reporta
 posicao estimada por passos, nao mede posicao mecanica real.
 """
 
@@ -107,8 +107,6 @@ PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
 AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
-# Confirmacao visual no Home; invalidada em novo Home/reset/reconexao.
-PINO_REF_CONFIRMADO = False
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
@@ -335,7 +333,6 @@ def obter_estado_coordenadas():
         "grade_top_left": list(indice_para_mm_fisico(0,0)),
         "grade_bottom_right": list(indice_para_mm_fisico(99,99)),
         "envelope_xy": [XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX],
-        "pino_ref_confirmado": PINO_REF_CONFIRMADO,
         "margem_plotagem_mm": MARGEM_PLOTAGEM_MM,
         "tolerancia_xy_mm": TOL_POSICAO_XY_MM,
         "ponto_home_xy": [round(float(v), 3) for v in ponto_home_xy()],
@@ -737,12 +734,8 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
-    # A confirmacao da grade pertence ao job de plotagem, nao ao teste
-    # manual dos GPIOs. O teste manual conserva as checagens de repouso,
-    # referencia XY, area e centro nominal do pino.
+    # O Home referenciado e as coordenadas validas substituem a confirmacao visual.
     plotagem = (_tipo_operacao == "job") or alvo_xy is not None
-    if modo != "simulacao" and plotagem and not PINO_REF_CONFIRMADO:
-        return False, "Plotagem: confirme o primeiro pino no Home (0,0)."
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
@@ -1578,8 +1571,7 @@ class ControladorGRBL:
         return portas
 
     def conectar(self, porta=None, baud=None):
-        global SIMULADO, PINO_REF_CONFIRMADO
-        PINO_REF_CONFIRMADO=False
+        global SIMULADO
         self._assinatura_home_xy=None
         porta = (porta or PORTA_GRBL).strip()
         baud = baud or BAUD
@@ -2881,8 +2873,7 @@ class ControladorGRBL:
 
     def _desarmar_referencia(self, motivo):
         """Desarma Z/grade sem adquirir lock GPIO sob lock serial."""
-        global MODO_Z_FISICO_HABILITADO, PINO_REF_CONFIRMADO
-        PINO_REF_CONFIRMADO = False
+        global MODO_Z_FISICO_HABILITADO
         MODO_Z_FISICO_HABILITADO = False
         estado = getattr(self, "home_xy_estado", None)
         if estado is not None:
@@ -4354,27 +4345,6 @@ def aguardar_apos_z(segundos):
         abortar_job_evento.wait(min(0.05, restante))
 
 
-def confirmar_pino_home(grbl, confirmado):
-    """Confirmacao visual explicita em G54 (0,0), sem mover nem acionar Z."""
-    global PINO_REF_CONFIRMADO
-    if confirmado is not True or _tipo_operacao != "manual" or operacao_cancelada():
-        raise ValueError("Confirme o alinhamento no Home com a maquina parada.")
-    if not grbl.home_xy_referenciado:
-        raise RuntimeError("Execute Home XY antes de confirmar o primeiro pino.")
-    st = ler_status_com_retentativa(grbl)
-    leitura = grbl.capturar_posicao()
-    if (not st.startswith("<Idle") or any(p in pinos_ativos(st) for p in "XY")
-            or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura)
-            or math.hypot(*leitura.wpos[:2]) > TOL_POSICAO_XY_MM):
-        raise RuntimeError("Confirme Idle, chaves livres e posicao (0,0).")
-    with _job_lock:
-        if operacao_cancelada() or not grbl.posicao_trabalho_confirmada(leitura):
-            raise RuntimeError("Home invalidado durante confirmacao.")
-        PINO_REF_CONFIRMADO = True
-    registrar_log("Primeiro pino confirmado no Home (0,0).", "ok")
-    return True
-
-
 def executar_bloco_hibrido(grbl, bloco, contexto):
     """Executa instrucoes validadas, sem encaminhar Z/M42 ao GRBL."""
     tipo = bloco["tipo"]
@@ -4475,9 +4445,6 @@ class MotorExecucaoGCode:
                 return False
             if any(b.get("tipo") == "z" for b in self.programa):
                 modo_z = obter_modo_z_efetivo()
-                if modo_z != "simulacao" and not PINO_REF_CONFIRMADO:
-                    registrar_log("Confirme o primeiro pino no Home (0,0) antes da plotagem.", "erro")
-                    return False
                 if modo_z not in ("simulacao", "completo", "teste_xy"):
                     registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
@@ -4867,7 +4834,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
       <div class="row"><button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button></div>
-      <div class="row"><button id="v44-confirmar-primeiro" class="btn btn-emerald" style="display:none;" onclick="confirmarPinoHome()">Confirmar pino no Home</button></div>
 
     </div>
     </div>
@@ -5379,11 +5345,6 @@ async function irXY44(){
   if(!confirm(`Mover XY para X${x} Y${y}, com Z desligado? Confirme caminho livre.`))return;
   const r=await apiPost('ir_xy_mm',{x,y}); if(!r.ok)alert(r.erro); atualizarStatus();
 }
-async function confirmarPinoHome(){
-  if(!confirm('O cabeçote está fisicamente centralizado no primeiro pino, no Home (0,0)? Confirme somente após verificar o alinhamento.')) return;
-  const r=await apiPost('confirmar_pino_home',{confirmado:true});
-  if(!r.ok)alert(r.erro); await atualizarStatus();
-}
 async function testarXY44(){
   if(!confirm('Percorrer a imagem sem pulsos Z, a F100? Confirme caminho livre e parada fisica.'))return;
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
@@ -5753,10 +5714,6 @@ async function atualizarStatus() {
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
-    const confirmarHome = !st.simulado && posicaoValida && String(st.estado_grbl).toUpperCase() === 'IDLE'
-      && !st.home_xy?.ativo && !st.job?.ativo && !st.coord?.pino_ref_confirmado
-      && Math.hypot(st.wpos[0],st.wpos[1]) <= 0.20 && !st.pinos_ativos;
-    document.getElementById('v44-confirmar-primeiro').style.display = confirmarHome ? '' : 'none';
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -5784,13 +5741,11 @@ async function atualizarStatus() {
 
     if (st.home_xy && st.home_xy.ativo) {
       document.getElementById('info-progresso').textContent = 'Home XY: ' + st.home_xy.fase;
-    } else if (confirmarHome) {
-      document.getElementById('info-progresso').textContent = 'Home concluído. Confirme o alinhamento do primeiro pino.';
     } else if (st.job && st.job.ativo) {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
       document.getElementById('info-progresso').textContent =
-        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY confirmado · G54' : 'Execute Home XY'));
+        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Execute Home XY'));
     }
     if (st.logs) {
       const lb = document.getElementById('box-logs');
@@ -6261,10 +6216,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             bloquear_z_fisico("Movimento manual XY")
             ok,st,det=_grbl_global.mover_xy_e_aguardar(x,y,feed=100.0)
             self._enviar_json({"ok":ok,"erro":None if ok else det or st},200 if ok else 409)
-            return
-        if acao == "confirmar_pino_home":
-            confirmar_pino_home(_grbl_global, dados.get("confirmado"))
-            self._enviar_json({"ok": True})
             return
         if acao == "config_janela_plotagem":
             estado = configurar_janela_plotagem(
