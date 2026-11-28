@@ -76,7 +76,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 primeiro_deslocamento = (gcode_preview["primeiro_deslocamento"] if gcode_preview is not None else
                     [list(partida), [_trajetoria_atual[0]["x_mm"], _trajetoria_atual[0]["y_mm"]]] if _trajetoria_atual else None)
             self._enviar_json({
-                "config_z": obter_estado_config_z(),
+                "feed_rate": FEED_RATE, "config_z": obter_estado_config_z(),
                 "primeiro_deslocamento": primeiro_deslocamento,
                 "partida_previa_confirmada": partida_confirmada,
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
@@ -192,7 +192,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, MODO_PROFUNDIDADE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "simulacao_diagnostico":
             porta = obter_porta_diagnostico_virtual(_grbl_global)
@@ -347,6 +347,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if _matriz_atual is not None:
                 atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({"ok": True})
+            return
+
+        if acao == "config_feed_xy":
+            feed_novo = float(dados["feed"])
+            if not math.isfinite(feed_novo) or not 50 <= feed_novo <= FEED_MAX_MM_MIN:
+                raise ValueError(f"Feed deve estar entre 50 e {FEED_MAX_MM_MIN:g} mm/min.")
+            anterior = FEED_RATE
+            FEED_RATE = feed_novo
+            try:
+                if _matriz_atual is not None:
+                    atualizar_matriz_global(_matriz_bruta)
+            except Exception:
+                FEED_RATE = anterior
+                raise
+            registrar_log(f"Feed XY configurado: {FEED_RATE:g} mm/min (limitado pelo GRBL).", "ok")
+            self._enviar_json({"ok": True, "feed_rate": FEED_RATE})
             return
 
         if acao == "testar_trajetoria_xy":

@@ -218,7 +218,7 @@ class SmartV46Tests(unittest.TestCase):
         for el in ('v44-ref', 'lbl-avisos', 'estado-modo-z', 'lbl-status-janela'):
             self.assertEqual(html.count(f'id="{el}"'), 1)
 
-    def test_cabecote_z_compacto_sem_ajuste_feed(self):
+    def test_cabecote_z_compacto_e_feed_20000(self):
         from unittest.mock import Mock
         html = m.HTML_CONCEITUAL
         z = html.split('<div id="aba-z"',1)[1].split('<div id="aba-simulacao"',1)[0]
@@ -227,15 +227,31 @@ class SmartV46Tests(unittest.TestCase):
             self.assertIn(f'id="p-nv-{nivel}"', z)
         for antigo in ('inp-feed','inp-pulsos-fixo','Todos=N','preencherPulsos','Acionamento protegido',"Teste 't'"):
             self.assertNotIn(antigo,z)
-        for antigo in ('inp-feed', 'salvarFeedXY', 'config_feed_xy'):
-            self.assertNotIn(antigo, html)
+        config = html.split('<div id="aba-config"',1)[1]
+        self.assertIn('id="inp-feed" value="900" step="0.001" min="50" max="20000"',config)
+        self.assertIn('salvarFeedXY()',config)
         self.assertIn('Testar sequência Z1–Z8',z)
         handler = Mock()
         with patch.object(m,'FEED_RATE',900.0), patch.object(m,'_matriz_atual',None), patch.object(m,'configurar_parametros_pulsos_z') as configurar:
             m.StudioRequestHandler._executar_acao_POST(handler,'config_cabecote',{'on_ms':10,'off_ms':0,'pausa_ms':5,'pulsos_por_nivel':list(range(1,9))})
             self.assertEqual(m.FEED_RATE,900.0)
             configurar.assert_called_once()
-            self.assertEqual(m.FEED_RATE, 900.0)
+            m.StudioRequestHandler._executar_acao_POST(handler,'config_feed_xy',{'feed':20000.0})
+            self.assertEqual(m.FEED_RATE,20000.0)
+            configurar.assert_called_once()
+            with self.assertRaises(ValueError):
+                m.StudioRequestHandler._executar_acao_POST(handler,'config_feed_xy',{'feed':20000.001})
+            self.assertEqual(m.FEED_RATE,20000.0)
+        self.assertEqual(m.analisar_gcode_hibrido('G1 X-124.6 Y44.7 F20000.000')[0]['feed'],20000.0)
+        with self.assertRaises(ValueError):
+            m.analisar_gcode_hibrido('G1 X-124.6 Y44.7 F20000.001')
+
+    def test_timeout_feed_alto_respeita_limite_da_placa(self):
+        grbl = m.ControladorGRBL()
+        grbl.config_eeprom = {"$110":"2000", "$111":"2000", "$120":"50", "$121":"50"}
+        self.assertGreaterEqual(grbl.estimar_timeout_xy(200, 0, 20000), 6.0 * m.FATOR_TIMEOUT_MOV + m.MARGEM_TIMEOUT_MOV_S)
+        grbl.config_eeprom = {"$110":"150","$111":"2000"}
+        self.assertGreaterEqual(grbl.estimar_timeout_xy(200, 0, 20000), 80.0 * m.FATOR_TIMEOUT_MOV + m.MARGEM_TIMEOUT_MOV_S)
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL

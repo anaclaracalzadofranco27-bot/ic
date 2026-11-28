@@ -57,6 +57,7 @@ except ImportError:
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
 BAUD = 115200
 FEED_RATE = 900.0
+FEED_MAX_MM_MIN = 20000.0
 JOG_FEED_RATE = 900.0
 
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).

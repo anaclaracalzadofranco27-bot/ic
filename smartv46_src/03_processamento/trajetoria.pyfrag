@@ -49,7 +49,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
         qtd_pulsos = obter_pulsos_para_nivel(nivel)
 
         linhas_gcode.append(
-            f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.0f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
+            f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.3f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
         )
         linhas_gcode.append(
             f"Z{nivel} ; pino_img=({x_i},{y_i})"
