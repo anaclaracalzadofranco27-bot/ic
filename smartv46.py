@@ -2848,6 +2848,103 @@ class ControladorGRBL:
         return True, resp, dict(self.config_eeprom)
 
 
+    def diagnosticar_movimento_xy(self, direcao, distancia, feed, seguranca_confirmada=False):
+        """Um unico Jog nativo limitado, sem origem de trabalho nem repeticao.
+        MPos confirma passos comandados, nao movimento mecanico. O operador
+        deve verificar folga fisica e parada eletrica antes de cada teste.
+        """
+        sentidos = {"X-": (-1, 0), "X+": (1, 0), "Y-": (0, -1), "Y+": (0, 1),
+                    "XY-": (-1, -1), "XY+": (1, 1)}
+        if (seguranca_confirmada is not True or not isinstance(direcao, str)
+                or direcao not in sentidos or isinstance(distancia, bool) or isinstance(feed, bool)
+                or distancia not in (0.5, 1.0, 2.0) or feed not in (30, 60, 120)):
+            return False, "Confirme a bancada e selecione deslocamento e velocidade permitidos.", None
+        if not reservar_operacao("manual"):
+            return False, "Maquina ocupada.", None
+        tentou = False
+        try:
+            if (SIMULADO or self.modo_simulacao or not self.conexao_real or not self.ser
+                    or not getattr(self.ser, "is_open", False)):
+                raise RuntimeError("Diagnostico fisico exige GRBL real conectado.")
+            bloquear_z_fisico("Diagnostico fisico XY")
+            if z_em_execucao.is_set():
+                raise RuntimeError("Z em acionamento; teste bloqueado.")
+            self.invalidar_home_xy("Diagnostico fisico XY; novo Home necessario.")
+            with self.lock:
+                status = self._status_parado_nolock()
+            leitura = self.capturar_posicao()
+            if (not status or leitura.estado != "IDLE" or not leitura.mpos_valido
+                    or not leitura.recente() or leitura.ultimo_status_raw != status
+                    or any(p in leitura.pinos_pn for p in "XY")):
+                raise RuntimeError("Exige Idle, MPos atual e chaves XY livres.")
+            epoch = self._serial_epoch
+            ok, detalhe, cfg = self.consultar_configuracoes_grbl(home_epoch=epoch)
+            if not ok or float(cfg.get("$13", "nan")) != 0:
+                raise RuntimeError("Nao foi possivel confirmar unidades em mm: " + str(detalhe))
+            passos = [float(cfg.get(k, "nan")) for k in ("$100", "$101")]
+            if any(not math.isfinite(v) or v <= 0 or v * distancia < 5 for v in passos):
+                raise RuntimeError("Resolucao de passos/mm insuficiente ou invalida.")
+            delta = tuple(v * distancia for v in sentidos[direcao])
+            tol = tuple(max(0.002, 1.5/v + 0.001) for v in passos)
+            status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            leitura = self.capturar_posicao()
+            if (not self._serial_sincronizada or epoch != self._serial_epoch or not status
+                    or leitura.sessao != epoch or not leitura.recente() or not leitura.mpos_valido
+                    or leitura.ultimo_status_raw != status or leitura.estado != "IDLE"
+                    or any(p in leitura.pinos_pn for p in "XY")
+                    or self._status_pendente or self._comando_pendente is not None
+                    or operacao_cancelada()):
+                raise RuntimeError("Posicao/estado inicial nao confirmado; nenhum Jog enviado.")
+            inicio = leitura.mpos[:2]
+
+            def supervisionar(report):
+                estado, mp, _, _ = self._interpretar_report_grbl(report)
+                if estado not in ("IDLE", "JOG") or mp is None or any(p in pinos_ativos(report) for p in "XY"):
+                    raise RuntimeError("Chave acionada ou estado inseguro: " + report)
+                atual = tuple(mp[i]-inicio[i] for i in (0,1))
+                if any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
+                    raise RuntimeError("Deslocamento reportado fora do trecho de diagnostico.")
+                return estado, atual
+
+            comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
+            tentou = True
+            ok, detalhe = self.enviar_comando(comando, timeout=HOME_TIMEOUT_ACK_JOG_S,
+                                             home_epoch=epoch, leitura_home=leitura,
+                                             contato_home=supervisionar)
+            if not ok:
+                raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
+            prazo = time.monotonic() + math.hypot(*delta)*60/feed + 3.0
+            while time.monotonic() < prazo:
+                if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
+                    raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
+                status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
+                                              prazo_absoluto=prazo)
+                leitura = self.capturar_posicao()
+                if (not status or not self._serial_sincronizada or epoch != self._serial_epoch
+                        or leitura.sessao != epoch or not leitura.recente() or not leitura.mpos_valido
+                        or leitura.ultimo_status_raw != status or operacao_cancelada()):
+                    raise RuntimeError("Status perdido durante diagnostico.")
+                estado, atual = supervisionar(status)
+                if estado == "IDLE":
+                    if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
+                        raise RuntimeError("Idle sem deslocamento MPos esperado.")
+                    self._home_movimento_pendente = False
+                    self.invalidar_home_xy("Diagnostico concluido; novo Home necessario.")
+                    registrar_log("Diagnostico XY: deslocamento MPos " + str(atual), "info")
+                    return True, "Jog concluido. Confira o movimento fisico; Home continua invalido.", list(atual)
+            raise RuntimeError("Prazo de diagnostico esgotado.")
+        except Exception as exc:
+            detalhe = str(exc)
+            if tentou and not operacao_cancelada():
+                if not self.parar_grbl():
+                    detalhe += " Falha de parada USB; ACIONE A PARADA ELETRICA."
+                else:
+                    detalhe += " Parada serial solicitada; confirme a parada fisica."
+            self.invalidar_home_xy("Diagnostico XY interrompido; novo Home necessario.")
+            return False, detalhe, None
+        finally:
+            liberar_operacao()
+
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
         return ok, detalhe or estado
@@ -5124,6 +5221,27 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         </section>
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
+        <div id="diag-fisico" hidden>
+          <div class="card">
+            <div class="card-title">Diagnóstico físico XY</div>
+            <div style="font-size:11px;color:var(--muted)">Teste individual antes do Home. Sentidos nativos GRBL (X−/Y− são os sentidos de busca). Distância comandada, não medida.</div>
+            <div class="grid-2">
+              <div><label for="diag-distancia">Distância por eixo (mm)</label><select id="diag-distancia"><option value="0.5">0,5</option><option value="1" selected>1</option><option value="2">2</option></select></div>
+              <div><label for="diag-feed">Velocidade (mm/min)</label><select id="diag-feed"><option value="30">30</option><option value="60" selected>60</option><option value="120">120</option></select></div>
+            </div>
+            <div class="grid-2" id="diag-fisico-botoes">
+              <button class="btn" onclick="testarFisicoXY('X-')">X−</button>
+              <button class="btn" onclick="testarFisicoXY('X+')">X+</button>
+              <button class="btn" onclick="testarFisicoXY('Y-')">Y−</button>
+              <button class="btn" onclick="testarFisicoXY('Y+')">Y+</button>
+              <button class="btn" onclick="testarFisicoXY('XY-')">X− Y−</button>
+              <button class="btn" onclick="testarFisicoXY('XY+')">X+ Y+</button>
+            </div>
+            <button class="btn btn-amber" style="width:100%;margin-top:6px" onclick="acaoUGS('abort')">■ Parar movimento</button>
+            <div id="diag-fisico-resultado" role="status" style="font-size:11px;margin-top:6px">Aguardando teste. Z isolado; mantenha a emergência física acessível.</div>
+          </div>
+        </div>
+        <div id="diag-virtual" hidden>
         <div class="card">
           <div class="card-title"><span>Diagnóstico da simulação</span><span style="color:var(--emerald)">VIRTUAL</span></div>
           <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Observe o estado real do Python e as respostas do GRBL virtual, sem hardware.</div>
@@ -5168,6 +5286,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           </div>
           <pre class="diag-trafego" id="diag-trafego" aria-label="Histórico da comunicação virtual">Sem tráfego.</pre>
           <div style="font-size:10px;color:var(--muted);margin-top:5px">Últimos 400 eventos. TX = Python → placa virtual; RX = placa → Python; SIM = falha injetada.</div>
+        </div>
         </div>
       </div>
     </div>
@@ -5319,10 +5438,13 @@ function renderDiagnostico(st) {
   const d = st.diagnostico_simulacao;
   const tab = document.getElementById('tab-simulacao');
   if (!tab || !document.getElementById('aba-simulacao')) return;
-  tab.hidden = !d;
+  const fisico = st.diagnostico_fisico_disponivel === true;
+  document.getElementById('diag-fisico').hidden = !fisico;
+  document.getElementById('diag-virtual').hidden = !d;
+  tab.hidden = !d && !fisico;
   if (!d) {
     ultimoDiag = null;
-    if (tab.classList.contains('active')) abrirAba('operacao');
+    if (tab.hidden && tab.classList.contains('active')) abrirAba('operacao');
     return;
   }
   ultimoDiag = d;
@@ -5357,8 +5479,33 @@ async function acaoDiag(acao_diag, valor=null, eixo=null) {
   } catch(e) { alert('Falha de comunicação com o simulador.'); }
   finally { diagEmCurso = false; await atualizarStatus(); }
 }
+let diagFisicoEmCurso = false;
+async function testarFisicoXY(direcao) {
+  if (diagFisicoEmCurso || document.getElementById('diag-fisico').hidden) return;
+  const distancia = Number(document.getElementById('diag-distancia').value);
+  const feed = Number(document.getElementById('diag-feed').value);
+  if (!confirm('Teste nativo ' + direcao + ': ' + distancia + ' mm por eixo, F' + feed +
+      '. Confirme Z isolado, cabeçote longe das extremidades, percurso livre com ampla folga (calibração ainda não verificada), pessoas afastadas e parada elétrica independente testada e ao alcance.')) return;
+  diagFisicoEmCurso = true;
+  const resultado = document.getElementById('diag-fisico-resultado');
+  const botoes = document.querySelectorAll('#diag-fisico-botoes button');
+  botoes.forEach(b => b.disabled = true);
+  resultado.textContent = 'Teste em andamento. Observe o motor e mantenha a emergência acessível.';
+  try {
+    const r = await apiPost('diagnostico_fisico_xy', {direcao, distancia, feed, seguranca_confirmada:true});
+    resultado.textContent = r.ok ? r.mensagem + ' MPos ΔX/Y: ' + r.delta_mpos.map(v=>v.toFixed(3)).join(' / ') + ' mm.'
+                                : (r.erro || 'Teste interrompido.');
+  } catch(e) {
+    resultado.textContent = 'Sem resposta do servidor. Use a parada física e confirme repouso antes de novo teste.';
+  } finally {
+    diagFisicoEmCurso = false;
+    botoes.forEach(b => b.disabled = false);
+    atualizarStatus();
+  }
+}
+
 function abrirAba(id) {
-  if (id === 'simulacao' && !ultimoDiag) return;
+  if (id === 'simulacao' && document.getElementById('tab-simulacao').hidden) return;
   document.querySelectorAll('.painel-aba').forEach(p => { p.hidden = p.id !== 'aba-' + id; });
   document.querySelectorAll('.sidebar [role="tab"]').forEach(b => {
     const ativo = b.id === 'tab-' + id;
@@ -6237,6 +6384,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "job": dict(_job_progresso),
                 "home_xy": dict(_grbl_global.home_xy_estado, referenciado=leitura.home_xy_referenciado),
                 "diagnostico_simulacao": obter_diagnostico_simulacao(_grbl_global, leitura),
+                "diagnostico_fisico_disponivel": bool(_grbl_global.conexao_real
+                    and not _grbl_global.modo_simulacao and not SIMULADO
+                    and _grbl_global.ser and getattr(_grbl_global.ser, "is_open", False)),
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -6262,7 +6412,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -6315,6 +6465,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             porta.configurar_diagnostico(dados.get("acao_diag"), dados.get("valor"), dados.get("eixo"))
             self._enviar_json({"ok": True})
+            return
+
+        if acao == "diagnostico_fisico_xy":
+            ok, detalhe, delta = _grbl_global.diagnosticar_movimento_xy(
+                dados.get("direcao"), dados.get("distancia"), dados.get("feed"),
+                dados.get("seguranca_confirmada"))
+            self._enviar_json({"ok": ok, "mensagem": detalhe, "erro": None if ok else detalhe,
+                               "delta_mpos": delta}, 200 if ok else 409)
             return
 
         if acao == "carregar_gcode":
