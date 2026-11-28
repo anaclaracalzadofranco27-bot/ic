@@ -152,12 +152,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     background: #1e2b4d; color: #fff; font-weight: 700; font-size: 11px; cursor: pointer;
   }
   .jog-btn:hover { background: #2d4073; }
-  .gpio-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 6px; }
+  .gpio-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 6px; }
   .gpio-btn {
     padding: 5px 3px; font-size: 10.5px; border-radius: 5px;
     background: #0f3a36; border: 1px solid #14b8a6; color: #ccfbf1; cursor: pointer; font-weight: 700;
   }
-  .pulsos-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; margin: 5px 0; }
+  .pulsos-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin: 5px 0; }
   .pulsos-cell { text-align: center; font-size: 9.5px; color: var(--muted); }
   .pulsos-cell input { text-align: center; padding: 3px 2px; font-size: 11px; font-weight: 700; margin-top: 2px; }
   .right-panel {
@@ -348,55 +348,41 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
       </div>
       <div id="aba-z" class="painel-aba" role="tabpanel" aria-labelledby="tab-z" hidden>
-    <!-- CABECOTE Z: ORDEM EXATA [5, 6, 16, 27, 23, 17, 24, 25] -->
     <div class="card">
-      <div class="card-title">
-        <span>Cabeçote Z</span>
-        <span style="font-size:10px;color:var(--accent);">Acionamento protegido</span>
-      </div>
-      <div id="estado-modo-z" style="font-size:10px;color:var(--accent);">Cabeçote Z em repouso</div>
-      <div style="font-size:10px;color:var(--muted);margin:5px 0 9px;">Teste elétrico dos GPIOs (1–8): isole fisicamente a alimentação dos atuadores antes de clicar. Teste 't' e Seq 1..8 continuam sendo testes físicos na área Z.</div>
+      <div class="card-title">Cabeçote Z</div>
+      <div id="estado-modo-z" style="font-size:10px;color:var(--accent);margin-bottom:6px;">Cabeçote Z em repouso</div>
+      <div style="font-size:11px;font-weight:600;margin:6px 0;">Teste elétrico individual</div>
+      <div style="font-size:10px;color:var(--muted);margin-bottom:6px;">Isole a alimentação dos atuadores antes dos testes individuais.</div>
       <div class="gpio-grid">
-        <button class="gpio-btn" onclick="testarNivelZ(1)">1:GPIO5</button>
-        <button class="gpio-btn" onclick="testarNivelZ(2)">2:GPIO6</button>
-        <button class="gpio-btn" onclick="testarNivelZ(3)">3:GPIO16</button>
-        <button class="gpio-btn" onclick="testarNivelZ(4)">4:GPIO27</button>
-        <button class="gpio-btn" onclick="testarNivelZ(5)">5:GPIO23</button>
-        <button class="gpio-btn" onclick="testarNivelZ(6)">6:GPIO17</button>
-        <button class="gpio-btn" onclick="testarNivelZ(7)">7:GPIO24</button>
-        <button class="gpio-btn" onclick="testarNivelZ(8)">8:GPIO25</button>
-        <button class="gpio-btn" style="background:#1e3a8a;border-color:#3b82f6;" onclick="acaoUGS('teste_t')">Teste 't'</button>
-        <button class="gpio-btn" style="background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')">Seq 1..8</button>
+        <button class="gpio-btn" title="GPIO 5 — teste elétrico isolado" onclick="testarNivelZ(1)">Z1</button>
+        <button class="gpio-btn" title="GPIO 6 — teste elétrico isolado" onclick="testarNivelZ(2)">Z2</button>
+        <button class="gpio-btn" title="GPIO 16 — teste elétrico isolado" onclick="testarNivelZ(3)">Z3</button>
+        <button class="gpio-btn" title="GPIO 27 — teste elétrico isolado" onclick="testarNivelZ(4)">Z4</button>
+        <button class="gpio-btn" title="GPIO 23 — teste elétrico isolado" onclick="testarNivelZ(5)">Z5</button>
+        <button class="gpio-btn" title="GPIO 17 — teste elétrico isolado" onclick="testarNivelZ(6)">Z6</button>
+        <button class="gpio-btn" title="GPIO 24 — teste elétrico isolado" onclick="testarNivelZ(7)">Z7</button>
+        <button class="gpio-btn" title="GPIO 25 — teste elétrico isolado" onclick="testarNivelZ(8)">Z8</button>
       </div>
-      <div class="row" style="font-size:11px;">
-        <span>ON(ms):</span><input type="number" id="inp-on-ms" value="10" step="1" min="1" max="2000">
-        <span>OFF(ms):</span><input type="number" id="inp-off-ms" value="10" step="1" min="1" max="2000">
-        <span>PausaZ:</span><input type="number" id="inp-pausa-ms" value="10" step="1" min="0" max="2000">
-        <span>Feed:</span><input type="number" id="inp-feed" value="900" step="50" min="50" max="5000">
+      <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico na área Z, usando os pulsos configurados">Testar sequência Z1–Z8</button>
+      <div style="font-size:11px;font-weight:600;margin:12px 0 6px;">Tempos de acionamento</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;">
+        <label style="font-size:10px;">Ligado (ms)<input style="width:100%;" type="number" id="inp-on-ms" value="10" step="1" min="1" max="2000"></label>
+        <label style="font-size:10px;">Desligado (ms)<input style="width:100%;" type="number" id="inp-off-ms" value="10" step="1" min="0" max="2000"></label>
+        <label style="font-size:10px;">Pausa antes (ms)<input style="width:100%;" type="number" id="inp-pausa-ms" value="10" step="1" min="0" max="2000"></label>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;margin-top:4px;">
-        <span>Quantidade de Pulsos em Cada Nivel (Z1 a Z8):</span>
-        <div style="display:flex;gap:3px;align-items:center;">
-          <span>Fixo:</span>
-          <input type="number" id="inp-pulsos-fixo" value="7" style="width:42px;padding:2px 4px;">
-          <button class="btn" style="padding:2px 5px;font-size:10px;" onclick="preencherPulsosFixo()">Todos=N</button>
-          <button class="btn" style="padding:2px 5px;font-size:10px;" onclick="preencherPulsosEscada()">1..8</button>
-        </div>
-      </div>
+      <div style="font-size:11px;font-weight:600;margin-top:12px;">Pulsos por nível</div>
       <div class="pulsos-grid">
-        <div class="pulsos-cell">Z1(P5)<input type="number" id="p-nv-1" value="1" min="1" max="50"></div>
-        <div class="pulsos-cell">Z2(P6)<input type="number" id="p-nv-2" value="2" min="1" max="50"></div>
-        <div class="pulsos-cell">Z3(P16)<input type="number" id="p-nv-3" value="3" min="1" max="50"></div>
-        <div class="pulsos-cell">Z4(P27)<input type="number" id="p-nv-4" value="4" min="1" max="50"></div>
-        <div class="pulsos-cell">Z5(P23)<input type="number" id="p-nv-5" value="5" min="1" max="50"></div>
-        <div class="pulsos-cell">Z6(P17)<input type="number" id="p-nv-6" value="6" min="1" max="50"></div>
-        <div class="pulsos-cell">Z7(P24)<input type="number" id="p-nv-7" value="7" min="1" max="50"></div>
-        <div class="pulsos-cell">Z8(P25)<input type="number" id="p-nv-8" value="8" min="1" max="50"></div>
+        <label class="pulsos-cell">Z1<input type="number" id="p-nv-1" value="1" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z2<input type="number" id="p-nv-2" value="2" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z3<input type="number" id="p-nv-3" value="3" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z4<input type="number" id="p-nv-4" value="4" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z5<input type="number" id="p-nv-5" value="5" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z6<input type="number" id="p-nv-6" value="6" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z7<input type="number" id="p-nv-7" value="7" min="1" max="50" step="1"></label>
+        <label class="pulsos-cell">Z8<input type="number" id="p-nv-8" value="8" min="1" max="50" step="1"></label>
       </div>
       <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">Aplicar parâmetros Z</button>
     </div>
-
-
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
         <div class="card">
@@ -464,6 +450,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
 
 
+        <div class="card">
+          <div class="card-title">Velocidade XY</div>
+          <div class="row">
+            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
+            <input type="number" id="inp-feed" value="900" step="50" min="50" max="5000">
+            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
+          </div>
+        </div>
         <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
@@ -747,8 +741,7 @@ function obterPassoJog() {
 
 async function jog(dxSign, dySign) {
   const passo = obterPassoJog();
-  const feed = parseFloat(document.getElementById('inp-feed').value) || 900;
-  const resp = await apiPost('jog', { dx: dxSign * passo, dy: dySign * passo, feed });
+  const resp = await apiPost('jog', { dx: dxSign * passo, dy: dySign * passo });
   if (!resp.ok) alert(resp.erro || 'Jog bloqueado; confira estado GRBL e logs.');
   atualizarStatus();
 }
@@ -822,26 +815,26 @@ async function testarNivelZ(nv) {
   if (!resultado.ok) alert('Falha no acionamento Z: ' + ((resultado.info && resultado.info.erro) || resultado.erro || 'consulte os logs'));
 }
 
-function preencherPulsosFixo() {
-  const v = parseInt(document.getElementById('inp-pulsos-fixo').value) || 7;
-  for (let i = 1; i <= 8; i++) document.getElementById('p-nv-' + i).value = v;
-}
-
-function preencherPulsosEscada() {
-  for (let i = 1; i <= 8; i++) document.getElementById('p-nv-' + i).value = i;
-}
-
 async function salvarConfigCabecote() {
-  const pulsos = [];
-  for (let i = 1; i <= 8; i++) {
-    pulsos.push(parseInt(document.getElementById('p-nv-' + i).value) || i);
+  const pulsos = Array.from({length:8}, (_,i) => document.getElementById('p-nv-' + (i+1)).valueAsNumber);
+  const on_ms = document.getElementById('inp-on-ms').valueAsNumber;
+  const off_ms = document.getElementById('inp-off-ms').valueAsNumber;
+  const pausa_ms = document.getElementById('inp-pausa-ms').valueAsNumber;
+  if (!pulsos.every(v=>Number.isInteger(v)&&v>=1&&v<=50) ||
+      !Number.isFinite(on_ms)||on_ms<1||on_ms>2000 ||
+      ![off_ms,pausa_ms].every(v=>Number.isFinite(v)&&v>=0&&v<=2000)) {
+    alert('Confira os tempos e a quantidade de pulsos.'); return;
   }
-  const on_ms = lerNumeroInput('inp-on-ms', 10);
-  const off_ms = lerNumeroInput('inp-off-ms', 10);
-  const pausa_ms = lerNumeroInput('inp-pausa-ms', 10);
-  const feed = lerNumeroInput('inp-feed', 900);
-  const resp = await apiPost('config_cabecote', { on_ms, off_ms, pausa_ms, feed, pulsos_por_nivel: pulsos });
+  const resp = await apiPost('config_cabecote', { on_ms, off_ms, pausa_ms, pulsos_por_nivel: pulsos });
   if (!resp.ok) { alert(resp.erro || 'Parametros Z invalidos'); return; }
+  await carregarEstadoInicial();
+}
+
+async function salvarFeedXY() {
+  const feed = document.getElementById('inp-feed').valueAsNumber;
+  if (!Number.isFinite(feed)||feed<50||feed>5000) { alert('Informe o Feed entre 50 e 5000 mm/min.'); return; }
+  const resp = await apiPost('config_feed_xy', {feed});
+  if (!resp.ok) { alert(resp.erro || 'Feed invalido'); return; }
   await carregarEstadoInicial();
 }
 
@@ -1106,6 +1099,14 @@ function desenharPrimeiroDeslocamento(ctx, projetar) {
 async function carregarEstadoInicial() {
   const res = await fetch('/api/matrix');
   const d = await res.json();
+  if (Number.isFinite(d.feed_rate)) document.getElementById('inp-feed').value = d.feed_rate;
+  if (d.config_z) {
+    const z = d.config_z;
+    document.getElementById('inp-on-ms').value = z.z_on_ms;
+    document.getElementById('inp-off-ms').value = z.z_off_ms;
+    document.getElementById('inp-pausa-ms').value = z.pausa_z_ms;
+    for (let i=1;i<=8;i++) document.getElementById('p-nv-'+i).value = z.pulsos_por_nivel[i-1];
+  }
   if (d.fontes_job) {
     const f = d.fontes_job;
     fonteJobAtiva = f.fonte_ativa;

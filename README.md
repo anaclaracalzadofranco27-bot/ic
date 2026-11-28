@@ -141,3 +141,7 @@ Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo def
 ### Calibracao GRBL pelo terminal
 
 O terminal integrado aceita ajustes $100/$101 (passos/mm), $110/$111 (velocidade maxima) e $120/$121 (aceleracao), com valores positivos e finitos, ponto ou virgula decimal. O comando e enviado apenas com GRBL em Idle, sem job/Home ou parada em andamento; nenhum ajuste e repetido automaticamente. A gravacao de passos/mm invalida a referencia XY, exigindo novo Home. Consulte $$ para confirmar os valores na placa. Nao ha gravacao automatica de valores calculados ao iniciar o programa. Os recuos padrao do Home sao X=2 mm e Y=6 mm, editaveis na interface; a liberacao das chaves permanece obrigatoria. Confira o deslocamento fisico e a grade apos calibrar.
+
+### Painel Cabeçote Z
+
+Testes elétricos individuais Z1–Z8 (isolar alimentação dos atuadores) e sequência física Z1–Z8, tempos ligado/desligado/pausa e pulsos por nível. O Feed XY fica em Configurações > Velocidade XY, com aplicação independente; não altera o feed de Home nem os parâmetros EEPROM da placa. Movimentos manuais usam o feed aplicado. G-code importado conserva feeds explícitos.
