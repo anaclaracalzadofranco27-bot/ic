@@ -167,8 +167,6 @@ _input_hw_onnx = (513, 513)
 _processo_atual = psutil.Process(os.getpid()) if psutil else None
 
 RE_PINOS_GRBL = re.compile(r"Pn:([A-Za-z]+)")
-RE_FS_GRBL = re.compile(r"FS:\s*(\d+\.?\d*),(\d+\.?\d*)")
-RE_OV_GRBL = re.compile(r"Ov:\s*(\d+),(\d+),(\d+)")
 
 ALARMES_GRBL = {
     "1": "fim de curso (hard limit) acionado",
@@ -1497,7 +1495,6 @@ class EstadoPosicaoGRBL:
     sincronizada: bool = False
     estado: str = "SEM REFERENCIA"
     mpos: tuple = (0.0, 0.0, 0.0)
-    wpos_grbl: tuple = (0.0, 0.0, 0.0)
     wpos: tuple = (0.0, 0.0, 0.0)
     wco: tuple = (0.0, 0.0, 0.0)
     mpos_valido: bool = False
@@ -1544,10 +1541,6 @@ class ControladorGRBL:
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
         self.wcs_ativo = "G54"
-        self.feed_override = 100
-        self.rapid_override = 100
-        self.spindle_override = 100
-        self.fs_atual = [0.0, 0.0]
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -2264,12 +2257,12 @@ class ControladorGRBL:
         return self._atualizar_posicao(**campos)
 
     def posicao_trabalho_confirmada(self, leitura=None):
-        leitura = self.capturar_posicao() if leitura is None else leitura
         atual = self.capturar_posicao()
+        leitura = atual if leitura is None else leitura
         return (leitura is atual and self._serial_sincronizada
                 and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
 
-    def _leitura_home_valida(self, leitura, status, mpos_home, coord_xy):
+    def _leitura_home_valida(self, leitura, status, mpos_home):
         """Valida G54 sem enviar comandos nem publicar nova posicao."""
         return (leitura.ultimo_status_raw == status
                 and leitura.sessao == self._serial_epoch and self._serial_sincronizada
@@ -2278,13 +2271,13 @@ class ControladorGRBL:
                 and leitura.estado == "IDLE" and not any(p in leitura.pinos_pn for p in "XY")
                 and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
                 and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                and all(abs(leitura.wpos[i]-coord_xy[i]) <= 0.15 for i in (0,1)))
+                and all(abs(v) <= 0.15 for v in leitura.wpos[:2]))
 
-    def _confirmar_home_posicao(self, leitura, status, mpos_home, coord_xy):
+    def _confirmar_home_posicao(self, leitura, status, mpos_home):
         """Revalida a mesma leitura sob lock antes de confirmar G54."""
         with self._estado_lock:
             if (leitura is not self._posicao or operacao_cancelada()
-                    or not self._leitura_home_valida(leitura, status, mpos_home, coord_xy)):
+                    or not self._leitura_home_valida(leitura, status, mpos_home)):
                 return False
             self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
             return True
@@ -2362,7 +2355,6 @@ class ControladorGRBL:
                 self._atualizar_posicao(
                     estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
                     mpos=mp if mp is not None else (0.0,0.0,0.0),
-                    wpos_grbl=wp if wp is not None else (0.0,0.0,0.0),
                     wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
                     mpos_valido=mp is not None, wpos_valido=wp is not None,
                     wco_valido=wco is not None, status_valido=True,
@@ -2371,14 +2363,6 @@ class ControladorGRBL:
             except (ValueError, OverflowError):
                 self._invalidar_leitura_posicao()
                 return False
-            m_fs = RE_FS_GRBL.search(linha)
-            if m_fs:
-                self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
-            m_ov = RE_OV_GRBL.search(linha)
-            if m_ov:
-                self.feed_override = int(m_ov.group(1))
-                self.rapid_override = int(m_ov.group(2))
-                self.spindle_override = int(m_ov.group(3))
             return True
 
     def preparar_grbl(self):
@@ -3328,7 +3312,7 @@ class ControladorGRBL:
                 if not estado.startswith("<Idle") or any(e in pinos_ativos(estado) for e in "XY"):
                     raise RuntimeError("GRBL nao confirmou Idle e chaves livres apos gravar G54.")
                 leitura = self.capturar_posicao()
-                if self._leitura_home_valida(leitura, estado, mpos_home, (coord_x, coord_y)):
+                if self._leitura_home_valida(leitura, estado, mpos_home):
                     break
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
@@ -3336,7 +3320,7 @@ class ControladorGRBL:
             with _job_lock:
                 if operacao_cancelada() or _paradas_em_curso:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
-                if not self._confirmar_home_posicao(leitura, estado, mpos_home, (coord_x, coord_y)):
+                if not self._confirmar_home_posicao(leitura, estado, mpos_home):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
                 self._assinatura_home_xy = (direcao_x,direcao_y,recuo,recuo_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})
@@ -5991,23 +5975,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({
                 "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
-                "revisao_posicao": leitura.revisao,
-                "sessao_serial": leitura.sessao,
                 "status_recente": recente,
-                "mpos_valido": leitura.mpos_valido and recente,
-                "wpos_valido": leitura.wpos_valido and recente,
-                "wco_valido": leitura.wco_valido and recente,
                 "posicao_valida": posicao_valida,
                 "porta_grbl": _grbl_global.porta_atual,
                 "simulado": bool(_grbl_global.modo_simulacao and not _grbl_global.conexao_real),
                 "modo_z": obter_estado_modo_z(),
                 "estado_grbl": leitura.estado,
                 "wpos": leitura.wpos if posicao_valida else None,
-                "wpos_grbl": leitura.wpos_grbl if recente and leitura.wpos_valido else None,
-                "mpos": leitura.mpos if recente and leitura.mpos_valido else None,
-                "wco": leitura.wco if recente and leitura.wco_valido else None,
                 "pinos_ativos": leitura.pinos_pn if recente else None,
-                "wcs": _grbl_global.wcs_ativo,
                 "coord": obter_estado_coordenadas(),
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
                 "job": dict(_job_progresso),
