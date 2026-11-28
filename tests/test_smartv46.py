@@ -1332,6 +1332,14 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(any(x.args[0].startswith(b'G10') for x in escrever.call_args_list))
                 self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
+    def test_porta_grbl_padrao_acm1_interface(self):
+        grbl = m.ControladorGRBL()
+        self.assertEqual(grbl.porta_atual, m.PORTA_GRBL)
+        self.assertEqual(grbl.listar_portas_disponiveis().index('/dev/ttyACM1')+1,
+                         grbl.listar_portas_disponiveis().index('/dev/ttyACM0'))
+        self.assertIn('<option value="/dev/ttyACM1" selected>', m.HTML_CONCEITUAL)
+        self.assertIn('<option value="/dev/ttyACM0">', m.HTML_CONCEITUAL)
+
     def test_codigo_legado_removido(self):
         import inspect
         for nome in ('executar_job_em_background','configurar_sistema_coordenadas',

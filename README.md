@@ -11,7 +11,7 @@ python -m pip install numpy Pillow
 python smartv46.py --simulado
 ```
 
-O navegador abre a interface local; o terminal informa a URL. Para hardware real, configure as dependencias da bancada (pyserial, gpiozero e demais bibliotecas opcionais), portas e protecoes antes de iniciar. O arquivo utiliza /dev/ttyACM0 por padrao e permite --porta. O modelo ONNX e dependencias de IA sao opcionais e nao estao inclusos no repositorio.
+O navegador abre a interface local; o terminal informa a URL. Para hardware real, configure as dependencias da bancada (pyserial, gpiozero e demais bibliotecas opcionais), portas e protecoes antes de iniciar. O arquivo utiliza /dev/ttyACM1 por padrao e permite --porta. O modelo ONNX e dependencias de IA sao opcionais e nao estao inclusos no repositorio.
 
 ## Diagnostico de simulacao
 
