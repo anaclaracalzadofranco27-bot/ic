@@ -472,6 +472,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
 
+def configurar_area_inicial_simulacao(grbl):
+    """Preset apenas no processo forcado como virtual; nunca no hardware real."""
+    global AREA_Z_MAXIMA
+    if not SIMULADO or not grbl.modo_simulacao or grbl.conexao_real:
+        return False
+    # No modo --simulado a janela pode ser editada dentro do envelope XY virtual.
+    anterior = AREA_Z_MAXIMA
+    AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
+    try:
+        configurar_janela_plotagem(True, "encaixar", -211.6, -124.0, 44.7, 177.7)
+    except (ValueError, RuntimeError):
+        AREA_Z_MAXIMA = anterior
+        raise
+    return True
+
+
 def main():
     global _grbl_global, SIMULADO
 
@@ -485,6 +501,8 @@ def main():
         SIMULADO = True
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
+    if grbl_conectado and args.simulado:
+        configurar_area_inicial_simulacao(_grbl_global)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")

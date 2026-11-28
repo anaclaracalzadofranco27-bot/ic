@@ -15,6 +15,26 @@ class SmartV46Tests(unittest.TestCase):
         self.assertFalse(m.fora_dos_limites(-124, 44.7))
         self.assertTrue(m.fora_dos_limites(124, 44.7))
 
+    def test_area_inicial_apenas_simulacao_forcada(self):
+        from unittest.mock import Mock
+        grbl = Mock(modo_simulacao=True, conexao_real=False)
+        limites = (m.PLOT_X_MIN, m.PLOT_X_MAX, m.PLOT_Y_MIN, m.PLOT_Y_MAX)
+        with patch.object(m, 'SIMULADO', False):
+            self.assertFalse(m.configurar_area_inicial_simulacao(grbl))
+            self.assertEqual((m.PLOT_X_MIN,m.PLOT_X_MAX,m.PLOT_Y_MIN,m.PLOT_Y_MAX), limites)
+        with patch.multiple(m, SIMULADO=True, AREA_Z_MAXIMA=m.AREA_Z_MAXIMA,
+                            PLOT_X_MIN=limites[0], PLOT_X_MAX=limites[1],
+                            PLOT_Y_MIN=limites[2], PLOT_Y_MAX=limites[3],
+                            _matriz_bruta=None):
+            grbl.conexao_real = True
+            self.assertFalse(m.configurar_area_inicial_simulacao(grbl))
+            self.assertEqual(m.AREA_Z_MAXIMA, (-87.6,0.0,0.0,133.0))
+            grbl.conexao_real = False
+            self.assertTrue(m.configurar_area_inicial_simulacao(grbl))
+            self.assertEqual((m.PLOT_X_MIN,m.PLOT_X_MAX,m.PLOT_Y_MIN,m.PLOT_Y_MAX),(-211.6,-124.0,44.7,177.7))
+            self.assertIsNotNone(m.obter_indices_janela_plotagem())
+            self.assertEqual(m.AREA_Z_MAXIMA,(m.XY_X_MIN,m.XY_X_MAX,m.XY_Y_MIN,m.XY_Y_MAX))
+
     def test_home_pino_0_0_gera_z_e_rejeita_gcode_antigo(self):
         mat = np.zeros(m.TAMANHO_MATRIZ, dtype=np.uint8)
         mat[99,99] = 1
@@ -287,8 +307,13 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_conexao_usb_abaixo_seletor_ia(self):
         html = m.HTML_CONCEITUAL
-        painel = html.split('<section class="right-panel">',1)[1].split('<div id="trabalho-atual"',1)[0]
+        painel = html.split('<section class="right-panel">',1)[1].split('<div class="viz-split">',1)[0]
         self.assertLess(painel.index('id="sel-profundidade"'), painel.index('id="sel-porta-grbl"'))
+        linha = painel.split('<div class="linha-status-trabalho">',1)[1]
+        self.assertIn('id="trabalho-atual"', linha)
+        self.assertIn('class="conexoes-usb"', linha)
+        self.assertIn('id="sel-porta-grbl"', linha)
+        self.assertNotIn('class="card conexoes-usb"', html)
         self.assertEqual(html.count('id="sel-porta-grbl"'),1)
         self.assertEqual(html.count('id="status-porta-pill"'),1)
         self.assertEqual(html.count('onclick="conectarPortas()"'),1)
