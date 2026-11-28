@@ -3,7 +3,7 @@
 # SmartV46: X logico negativo, X nativo GRBL positivo. Home nativo preservado.
 """
 SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
-Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
+Origem G54 (0,0) = primeiro pino. Area Z X[-211.6,-124], Y[44.7,177.7], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
 Home XY concluido e coordenadas validas antes da plotagem automatica. GRBL reporta
@@ -100,13 +100,13 @@ def ponto_home_xy():
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
-# Mesma extensao Z anterior, ancorada no canto inferior direito (Home).
-PLOT_X_MIN, PLOT_X_MAX = -87.6, 0.0
-PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
+# Area de testes fisica informada pelo operador; mesma janela no simulador.
+PLOT_X_MIN, PLOT_X_MAX = -211.6, -124.0
+PLOT_Y_MIN, PLOT_Y_MAX = 44.7, 177.7
 # Envelope de transito anterior preservado; nao autoriza curso de 297 mm.
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
-AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
+AREA_Z_MAXIMA = (PLOT_X_MIN, PLOT_X_MAX, PLOT_Y_MIN, PLOT_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35

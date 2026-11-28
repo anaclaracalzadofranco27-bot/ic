@@ -299,13 +299,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
+        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
+        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
       </div>
       <div class="row">
         <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
@@ -668,10 +668,10 @@ async function aplicarJanelaPlotagem() {
   const r = await apiPost('config_janela_plotagem', {
     usar_janela_plotagem: usar,
     modo_janela_plotagem: modo,
-    plot_x_min: lerNumeroInput('inp-plot-xmin', 246),
-    plot_x_max: lerNumeroInput('inp-plot-xmax', 270),
-    plot_y_min: lerNumeroInput('inp-plot-ymin', 29),
-    plot_y_max: lerNumeroInput('inp-plot-ymax', 50)
+    plot_x_min: lerNumeroInput('inp-plot-xmin', -211.6),
+    plot_x_max: lerNumeroInput('inp-plot-xmax', -124),
+    plot_y_min: lerNumeroInput('inp-plot-ymin', 44.7),
+    plot_y_max: lerNumeroInput('inp-plot-ymax', 177.7)
   });
   if (!r.ok) { alert(r.erro || 'Erro ao aplicar area de plotagem.'); return; }
   if (r.coord) configCoord = r.coord;
