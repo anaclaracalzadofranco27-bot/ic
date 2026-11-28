@@ -364,7 +364,8 @@ class ControladorGRBL:
                         continue
                     registrar_terminal("RX","Diagnostico: descartado " + linha,"aviso")
                     if linha.startswith("Grbl ") and self._registrar_banner_nolock(linha,epoch):
-                        return True
+                        # Banner confirma reinicio, nao confirma repouso apos Jog.
+                        return not cancelar_jog
                     if not linha.startswith(("<","ALARM:","[MSG:")):
                         raise RuntimeError("Linha inesperada antes do diagnostico: " + linha)
                     silencio = time.perf_counter()+0.25

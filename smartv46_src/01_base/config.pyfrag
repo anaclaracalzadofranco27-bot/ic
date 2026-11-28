@@ -144,6 +144,11 @@ TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
 
+
+class HomeStatusRecuperado(RuntimeError):
+    """Jog cancelado e repouso confirmado pelo diagnostico; Home nao concluido."""
+
+
 VOLTAR_ORIGEM = True
 
 RELE_ATIVO_ALTO = False

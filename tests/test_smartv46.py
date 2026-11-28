@@ -1001,6 +1001,39 @@ class SmartV46Tests(unittest.TestCase):
             grbl.ser.write.assert_not_called()
             self.assertFalse(grbl._serial_sincronizada)
 
+    def test_home_recuperacao_independe_da_mensagem(self):
+        import threading
+        for exc, espera_parada in (
+            (m.HomeStatusRecuperado("Texto novo sem frase antiga"), False),
+            (RuntimeError("Jog cancelado e comunicacao recuperada."), True),
+        ):
+            grbl = m.ControladorGRBL()
+            with patch.object(m, 'SIMULADO', False), patch.object(m, '_grbl_global', grbl), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+                self.assertTrue(grbl.conectar('SIMULADO'))
+                cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
+                with patch.object(grbl, '_home_xy_busca_sincronizada', side_effect=exc), patch.object(grbl, 'parar_grbl') as parar:
+                    ok, msg = grbl.executar_home_xy_chaves(**vars(cfg))
+                    self.assertFalse(ok)
+                    self.assertEqual(msg, str(exc))
+                    self.assertEqual(parar.called, espera_parada)
+                    self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+
+    def test_home_movimento_rejeita_troca_de_sessao(self):
+        import threading
+        grbl = m.ControladorGRBL()
+        with patch.object(m, 'SIMULADO', False), patch.object(m, '_grbl_global', grbl), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            def ler(**kwargs):
+                with grbl._write_lock:
+                    grbl._nova_sessao_serial_nolock(sincronizada=True)
+                    status = "<Jog|MPos:1,2,0>"
+                    self.assertTrue(grbl._parse_status(status))
+                return status
+            with patch.object(grbl, 'ler_status_grbl', side_effect=ler), patch.object(grbl, 'recuperar_perda_status_home') as recuperar:
+                with self.assertRaisesRegex(RuntimeError, "sessao serial mudou"):
+                    grbl._status_home_xy()
+                recuperar.assert_not_called()
+
     def test_perda_status_home_cancela_e_recupera_sem_retomar(self):
         import threading
         from unittest.mock import patch
@@ -1020,6 +1053,8 @@ class SmartV46Tests(unittest.TestCase):
             ok,msg=grbl.executar_home_xy_chaves(**vars(cfg))
             self.assertFalse(ok,msg)
             self.assertIn('comunicacao recuperada',msg)
+            self.assertIn('prazo de resposta=0.500s',msg)
+            self.assertIn('pendente=True',msg)
             self.assertEqual(sum(d.startswith(b'$J=') for d in enviados),1)
             self.assertIn(b'\x85',enviados)
             self.assertNotIn(b'\x18',enviados)
