@@ -3,7 +3,7 @@
 # SmartV46: X logico negativo, X nativo GRBL positivo. Home nativo preservado.
 """
 SMART MATRIX STUDIO V45 - Home XY pelas chaves e plotagem em grade cartesiana.
-Origem G54 (0,0) = primeiro pino. Area Z X[-87.6,0], Y[0,133], passo de 3 mm.
+Origem G54 (0,0) = primeiro pino. Area Z X[-211.6,-124], Y[44.7,177.7], passo de 3 mm.
 Envelope XY conservador da origem ate a area Z. Nenhuma mudanca automatica na EEPROM real.
 Home preserva busca/recuos do V43 e nao percorre perimetro. Z fisico exige
 Home XY concluido e coordenadas validas antes da plotagem automatica. GRBL reporta
@@ -100,13 +100,13 @@ def ponto_home_xy():
 # =============================================================================
 USAR_JANELA_PLOTAGEM = True
 MODO_JANELA_PLOTAGEM = "encaixar"
-# Mesma extensao Z anterior, ancorada no canto inferior direito (Home).
-PLOT_X_MIN, PLOT_X_MAX = -87.6, 0.0
-PLOT_Y_MIN, PLOT_Y_MAX = 0.0, 133.0
+# Area de testes fisica informada pelo operador; mesma janela no simulador.
+PLOT_X_MIN, PLOT_X_MAX = -211.6, -124.0
+PLOT_Y_MIN, PLOT_Y_MAX = 44.7, 177.7
 # Envelope de transito anterior preservado; nao autoriza curso de 297 mm.
 XY_X_MIN, XY_X_MAX = -211.6, 0.0
 XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
-AREA_Z_MAXIMA = (-87.6, 0.0, 0.0, 133.0)
+AREA_Z_MAXIMA = (PLOT_X_MIN, PLOT_X_MAX, PLOT_Y_MIN, PLOT_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
 TOL_POSICAO_XY_MM = 0.20
 TOL_CENTRO_PINO_MM = 0.35
@@ -4859,13 +4859,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>X mín/máx</span>
-        <input type="number" id="inp-plot-xmin" value="-87.6" step="0.5">
-        <input type="number" id="inp-plot-xmax" value="0" step="0.5">
+        <input type="number" id="inp-plot-xmin" value="-211.6" step="0.5">
+        <input type="number" id="inp-plot-xmax" value="-124" step="0.5">
       </div>
       <div class="row" style="font-size:10px;gap:4px;">
         <span>Y mín/máx</span>
-        <input type="number" id="inp-plot-ymin" value="0" step="0.5">
-        <input type="number" id="inp-plot-ymax" value="133" step="0.5">
+        <input type="number" id="inp-plot-ymin" value="44.7" step="0.5">
+        <input type="number" id="inp-plot-ymax" value="177.7" step="0.5">
       </div>
       <div class="row">
         <button class="btn btn-emerald" style="white-space:nowrap;" onclick="aplicarJanelaPlotagem()">✓ Aplicar</button>
@@ -5228,10 +5228,10 @@ async function aplicarJanelaPlotagem() {
   const r = await apiPost('config_janela_plotagem', {
     usar_janela_plotagem: usar,
     modo_janela_plotagem: modo,
-    plot_x_min: lerNumeroInput('inp-plot-xmin', 246),
-    plot_x_max: lerNumeroInput('inp-plot-xmax', 270),
-    plot_y_min: lerNumeroInput('inp-plot-ymin', 29),
-    plot_y_max: lerNumeroInput('inp-plot-ymax', 50)
+    plot_x_min: lerNumeroInput('inp-plot-xmin', -211.6),
+    plot_x_max: lerNumeroInput('inp-plot-xmax', -124),
+    plot_y_min: lerNumeroInput('inp-plot-ymin', 44.7),
+    plot_y_max: lerNumeroInput('inp-plot-ymax', 177.7)
   });
   if (!r.ok) { alert(r.erro || 'Erro ao aplicar area de plotagem.'); return; }
   if (r.coord) configCoord = r.coord;
@@ -6422,22 +6422,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
 
-def configurar_area_inicial_simulacao(grbl):
-    """Preset apenas no processo forcado como virtual; nunca no hardware real."""
-    global AREA_Z_MAXIMA
-    if not SIMULADO or not grbl.modo_simulacao or grbl.conexao_real:
-        return False
-    # No modo --simulado a janela pode ser editada dentro do envelope XY virtual.
-    anterior = AREA_Z_MAXIMA
-    AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
-    try:
-        configurar_janela_plotagem(True, "encaixar", -211.6, -124.0, 44.7, 177.7)
-    except (ValueError, RuntimeError):
-        AREA_Z_MAXIMA = anterior
-        raise
-    return True
-
-
 def main():
     global _grbl_global, SIMULADO
 
@@ -6451,8 +6435,6 @@ def main():
         SIMULADO = True
     _grbl_global = ControladorGRBL()
     grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
-    if grbl_conectado and args.simulado:
-        configurar_area_inicial_simulacao(_grbl_global)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
