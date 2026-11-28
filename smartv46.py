@@ -57,6 +57,7 @@ except ImportError:
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
 BAUD = 115200
 FEED_RATE = 900.0
+FEED_MAX_MM_MIN = 20000.0
 JOG_FEED_RATE = 900.0
 
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
@@ -2773,6 +2774,31 @@ class ControladorGRBL:
             return False, "Sentido Home incompativel com a area: X logico negativo = X GRBL positivo; Y positivo. Confira os sentidos nativos e a bancada antes de mover."
         return True, ""
 
+    def estimar_timeout_xy(self, dx, dy, feed):
+        """Prazo conservador: F solicitado nao implica velocidade fisica igual."""
+        dist = math.hypot(dx, dy)
+        tempo_s = dist / feed * 60.0
+        cfg = getattr(self, "config_eeprom", {}) or {}
+        for desloc, codigo_v, codigo_a in ((abs(dx), "$110", "$120"), (abs(dy), "$111", "$121")):
+            if desloc <= 0:
+                continue
+            try:
+                vmax = float(cfg.get(codigo_v, 0))
+            except (TypeError, ValueError):
+                vmax = 0
+            if not math.isfinite(vmax) or vmax <= 0:
+                # Sem cache valido, nao encurte o prazo ao aumentar F acima do nominal antigo.
+                vmax = 900.0
+            tempo_s = max(tempo_s, desloc / vmax * 60.0)
+            try:
+                acel = float(cfg.get(codigo_a, 0))
+            except (TypeError, ValueError):
+                acel = 0
+            if math.isfinite(acel) and acel > 0:
+                tempo_s = max(tempo_s, desloc / vmax * 60.0 + vmax / 60.0 / acel,
+                              2.0 * math.sqrt(desloc / acel))
+        return max(TIMEOUT_IDLE_GRBL, tempo_s * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
+
     def mover_xy_e_aguardar(self,x_mm,y_mm,timeout=None,feed=None):
         if not self.home_xy_referenciado:
             return False,"sem referencia XY","Execute Home pelas chaves."
@@ -2785,7 +2811,7 @@ class ControladorGRBL:
             return False,"abortado","Movimento bloqueado pelo abortamento."
         x_mm,y_mm=float(x_mm),float(y_mm)
         vel=float(FEED_RATE if feed is None else feed)
-        if fora_dos_limites(x_mm,y_mm) or not math.isfinite(vel) or vel<=0:
+        if fora_dos_limites(x_mm,y_mm) or not math.isfinite(vel) or not 0 < vel <= FEED_MAX_MM_MIN:
             return False,"alvo/feed invalido",f"Alvo X{x_mm:.3f} Y{y_mm:.3f} fora do envelope ou feed invalido."
         status=ler_status_com_retentativa(self)
         leitura = self.capturar_posicao()
@@ -2795,11 +2821,10 @@ class ControladorGRBL:
         wx, wy = leitura.wpos[:2]
         if fora_dos_limites(wx,wy) and not (XY_X_MIN-.20<=wx<=XY_X_MAX+.20 and XY_Y_MIN-.20<=wy<=XY_Y_MAX+.20):
             return False,"posicao atual fora dos limites","Refaca Home e confira as coordenadas antes de continuar."
-        dist=math.hypot(x_mm-wx,y_mm-wy)
         if timeout is None:
-            timeout=max(TIMEOUT_IDLE_GRBL,dist/vel*60*FATOR_TIMEOUT_MOV+MARGEM_TIMEOUT_MOV_S)
+            timeout=self.estimar_timeout_xy(x_mm-wx, y_mm-wy, vel)
         gx, gy = xy_logico_grbl(x_mm, y_mm)
-        comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:g}"
+        comando=f"G21 G54 G90 G1 X{gx:.3f} Y{gy:.3f} F{vel:.3f}"
         ok,resp=self.enviar_comando(comando,timeout=TIMEOUT_OK_GRBL,logar=False)
         if not ok:
             if not operacao_cancelada():
@@ -2842,8 +2867,7 @@ class ControladorGRBL:
         # Retorna a origem fisica de trabalho, independente da grade.
         alvo_x, alvo_y = (float(v) for v in ponto_home_xy())
         pos_ref = pos or self.capturar_posicao().wpos[:2]
-        dist = math.hypot(alvo_x - pos_ref[0], alvo_y - pos_ref[1])
-        timeout = max(TIMEOUT_IDLE_GRBL, dist / FEED_RATE * 60.0 * FATOR_TIMEOUT_MOV + MARGEM_TIMEOUT_MOV_S)
+        timeout = self.estimar_timeout_xy(alvo_x - pos_ref[0], alvo_y - pos_ref[1], FEED_RATE)
         t0 = time.perf_counter()
         registrar_terminal("TX", f">>> Ir a origem (G90 G1 X{alvo_x:.3f} Y{alvo_y:.3f})", "cmd")
         ok, status, detalhe = self.mover_xy_e_aguardar(alvo_x, alvo_y, timeout=timeout)
@@ -3926,7 +3950,7 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
         qtd_pulsos = obter_pulsos_para_nivel(nivel)
 
         linhas_gcode.append(
-            f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.0f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
+            f"G1 X{x_mm:.3f} Y{y_mm:.3f} F{FEED_RATE:.3f} ; pino_img=({x_i},{y_i}) nivel={nivel}"
         )
         linhas_gcode.append(
             f"Z{nivel} ; pino_img=({x_i},{y_i})"
@@ -4091,8 +4115,8 @@ def analisar_gcode_hibrido(texto):
                 if not math.isfinite(numero_float):
                     raise ValueError(f"Linha {indice}: valor nao finito.")
                 parametros[eixo] = numero_float
-            if "F" in parametros and not (0 < parametros["F"] <= 5000):
-                raise ValueError(f"Linha {indice}: Feed deve estar em (0,5000] mm/min.")
+            if "F" in parametros and not (0 < parametros["F"] <= FEED_MAX_MM_MIN):
+                raise ValueError(f"Linha {indice}: Feed deve estar em (0,{FEED_MAX_MM_MIN:g}] mm/min.")
             if "X" not in parametros and "Y" not in parametros:
                 raise ValueError(f"Linha {indice}: movimento sem X/Y.")
             bloco.update(tipo="xy", x=parametros.get("X"),
@@ -5055,6 +5079,15 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 
 
         <div class="card">
+          <div class="card-title">Velocidade XY</div>
+          <div class="row">
+            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
+            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
+            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
+          </div>
+          <div style="font-size:10px;color:var(--muted);margin-top:4px;">Velocidade solicitada; limitada pelo GRBL ($110/$111).</div>
+        </div>
+        <div class="card">
           <div class="card-title">Sentidos do Home XY</div>
       <div class="row"><span>Busca nativa GRBL: X− / Y−</span></div>
       <div style="font-size:10px;">Home inicia ao clicar. Mantenha o percurso livre, drivers alimentados e parada elétrica independente disponível. Z desligado. G54 é definido após liberar as chaves.</div>
@@ -5426,6 +5459,14 @@ async function salvarConfigCabecote() {
   await carregarEstadoInicial();
 }
 
+async function salvarFeedXY() {
+  const feed = document.getElementById('inp-feed').valueAsNumber;
+  if (!Number.isFinite(feed)||feed<50||feed>20000) { alert('Informe o Feed entre 50 e 20000 mm/min.'); return; }
+  const resp = await apiPost('config_feed_xy', {feed});
+  if (!resp.ok) { alert(resp.erro || 'Feed invalido'); return; }
+  await carregarEstadoInicial();
+}
+
 async function iniciarJob() {
   if (revisaoProjeto === null) { alert('Atualize o estado antes de iniciar uma plotagem.'); return; }
   if (!descricaoTrabalho) { alert('Carregue uma imagem ou um G-code antes de iniciar.'); return; }
@@ -5687,6 +5728,7 @@ function desenharPrimeiroDeslocamento(ctx, projetar) {
 async function carregarEstadoInicial() {
   const res = await fetch('/api/matrix');
   const d = await res.json();
+  if (Number.isFinite(d.feed_rate)) document.getElementById('inp-feed').value = d.feed_rate;
   if (d.config_z) {
     const z = d.config_z;
     document.getElementById('inp-on-ms').value = z.z_on_ms;
@@ -6143,7 +6185,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 primeiro_deslocamento = (gcode_preview["primeiro_deslocamento"] if gcode_preview is not None else
                     [list(partida), [_trajetoria_atual[0]["x_mm"], _trajetoria_atual[0]["y_mm"]]] if _trajetoria_atual else None)
             self._enviar_json({
-                "config_z": obter_estado_config_z(),
+                "feed_rate": FEED_RATE, "config_z": obter_estado_config_z(),
                 "primeiro_deslocamento": primeiro_deslocamento,
                 "partida_previa_confirmada": partida_confirmada,
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
@@ -6259,7 +6301,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, MODO_PROFUNDIDADE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
 
         if acao == "simulacao_diagnostico":
             porta = obter_porta_diagnostico_virtual(_grbl_global)
@@ -6414,6 +6456,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if _matriz_atual is not None:
                 atualizar_matriz_global(_matriz_bruta)
             self._enviar_json({"ok": True})
+            return
+
+        if acao == "config_feed_xy":
+            feed_novo = float(dados["feed"])
+            if not math.isfinite(feed_novo) or not 50 <= feed_novo <= FEED_MAX_MM_MIN:
+                raise ValueError(f"Feed deve estar entre 50 e {FEED_MAX_MM_MIN:g} mm/min.")
+            anterior = FEED_RATE
+            FEED_RATE = feed_novo
+            try:
+                if _matriz_atual is not None:
+                    atualizar_matriz_global(_matriz_bruta)
+            except Exception:
+                FEED_RATE = anterior
+                raise
+            registrar_log(f"Feed XY configurado: {FEED_RATE:g} mm/min (limitado pelo GRBL).", "ok")
+            self._enviar_json({"ok": True, "feed_rate": FEED_RATE})
             return
 
         if acao == "testar_trajetoria_xy":
