@@ -1093,12 +1093,13 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('recuo_x:x,recuo_y:y', funcao)
 
     def test_verificar_g54_quatro_eixos(self):
+        import threading
         grbl = m.ControladorGRBL()
-        with patch.object(grbl,'enviar_comando',side_effect=[
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(grbl,'enviar_comando',side_effect=[
                 (True,'[G54:-703.573,-728.323,0.000,0.000]\\n[G92:0,0,0,0]'.replace('\\n','\n')),
                 (True,'[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]')]):
             grbl._verificar_origem_home((-703.573,-728.323))
-        with patch.object(grbl,'enviar_comando',return_value=(True,'[G54:-703.573,-728.323,0,0]\\n[G92:0,0,0,0]'.replace('\\n','\n'))):
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(grbl,'enviar_comando',return_value=(True,'[G54:-703.573,-728.323,0,0]\\n[G92:0,0,0,0]'.replace('\\n','\n'))):
             with self.assertRaises(RuntimeError):
                 grbl._verificar_origem_home((5,15))
 
@@ -1193,6 +1194,92 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 self.assertFalse(grbl.enviar_comando('G10 L20 P1 X0 Y0',home_epoch=epoch)[0])
                 escrever.assert_not_called()
+
+    def test_home_falha_antes_de_jog_nao_reinicia(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl,'_home_xy_busca_sincronizada',side_effect=RuntimeError("Falha antes do Jog")), patch.object(grbl,'parar_grbl') as parar:
+                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
+                self.assertFalse(ok)
+                self.assertIn("Falha antes do Jog",msg)
+                parar.assert_not_called()
+
+    def test_home_reserva_exclusiva_entrada_direta(self):
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'_tipo_operacao','job'), patch.object(grbl,'_preparar_estado_home') as preparar:
+            self.assertFalse(grbl.executar_home_xy_chaves(seguranca_confirmada=True)[0])
+            preparar.assert_not_called()
+
+    def test_home_falha_parada_incluida_no_erro(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            def falhar(*args,**kwargs):
+                grbl._home_movimento_pendente=True
+                raise RuntimeError("Jog incerto")
+            with patch.object(grbl,'_home_xy_busca_sincronizada',side_effect=falhar), patch.object(grbl,'parar_grbl',return_value=False):
+                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
+                self.assertFalse(ok)
+                self.assertIn("Falha ao transmitir parada",msg)
+
+    def test_home_ack_atrasado_supervisiona_status(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.03):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.escala_tempo_jog=1.0
+            grbl.ser.atraso_proximo_ack_jog_s=0.20
+            grbl.ser.home_simulado_x=-0.1
+            contatos=[]
+            def contato(report):
+                if "X" in m.pinos_ativos(report):
+                    contatos.append(report)
+                    self.assertTrue(grbl._cancelar_jog_home("Teste contato ACK"))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok,msg=grbl.enviar_comando('$J=G91 G21 X-3 F300',home_epoch=grbl._serial_epoch,contato_home=contato)
+                self.assertTrue(ok,msg)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertIn(b'?',dados)
+                self.assertTrue(contatos)
+                self.assertIn(b'\x85',dados)
+                self.assertFalse(grbl._status_pendente)
+                self.assertIsNone(grbl._comando_pendente)
+
+    def test_home_reposo_sem_status_nao_cancela_jog(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl,'ler_status_grbl',return_value='') as ler, patch.object(grbl,'recuperar_perda_status_home') as recuperar:
+                with self.assertRaisesRegex(RuntimeError,"em repouso"):
+                    grbl._status_home_xy(repouso=True)
+                self.assertEqual(ler.call_count,2)
+                recuperar.assert_not_called()
+
+    def test_home_prazo_absoluto_nao_envia_consulta_apos_limite(self):
+        import threading,time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertEqual(grbl.ler_status_grbl(timeout=0.5,prazo_apos_envio=True,prazo_absoluto=time.monotonic()-1),'')
+                escrever.assert_not_called()
+
+    def test_home_sem_progresso_reportado_para_sem_reenviar_indefinidamente(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'HOME_TIMEOUT_SEM_PROGRESSO_S',0.08):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl.ser,'_atualizar_jogs'), patch.object(grbl,'parar_grbl',return_value=True) as parar, patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
+                self.assertFalse(ok)
+                self.assertIn("sem progresso",msg)
+                parar.assert_called_once()
+                jogs=[x.args[0] for x in escrever.call_args_list if x.args[0].startswith(b'$J=')]
+                self.assertLessEqual(len(jogs),2)
 
     def test_codigo_legado_removido(self):
         import inspect
@@ -1307,7 +1394,10 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(m, 'SIMULADO', False), patch.object(m, '_grbl_global', grbl), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
                 self.assertTrue(grbl.conectar('SIMULADO'))
                 cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
-                with patch.object(grbl, '_home_xy_busca_sincronizada', side_effect=exc), patch.object(grbl, 'parar_grbl') as parar:
+                def falhar(*args, **kwargs):
+                    grbl._home_movimento_pendente = True
+                    raise exc
+                with patch.object(grbl, '_home_xy_busca_sincronizada', side_effect=falhar), patch.object(grbl, 'parar_grbl', return_value=True) as parar:
                     ok, msg = grbl.executar_home_xy_chaves(**vars(cfg))
                     self.assertFalse(ok)
                     self.assertEqual(msg, str(exc))

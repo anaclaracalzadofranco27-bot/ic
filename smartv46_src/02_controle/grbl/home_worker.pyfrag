@@ -19,7 +19,7 @@ class ConfiguracaoHomeXY:
         cfg = cls(**parametros)
         if cfg.seguranca_confirmada is not True:
             raise ValueError("Confirme percurso livre, alimentacao dos drivers e parada eletrica independente.")
-        if (cfg.direcao_x, cfg.direcao_y) != HOME_DIRECOES_GRBL:
+        if (cfg.direcao_x, cfg.direcao_y) != HOME_DIRECOES_GRBL or any(isinstance(d,bool) for d in (cfg.direcao_x,cfg.direcao_y)):
             raise ValueError("Home desta bancada exige busca nativa X- e Y-. Nenhum movimento enviado.")
         if not all(isinstance(v, (int,float)) and not isinstance(v,bool) and math.isfinite(v)
                    for v in (cfg.curso_x,cfg.curso_y,cfg.passo,cfg.feed,cfg.recuo,cfg.recuo_y)):
@@ -50,15 +50,14 @@ def iniciar_home_xy_em_background(grbl, **parametros):
             else:
                 grbl.home_xy_estado.update({"fase": "Home cancelado antes do inicio", "erro": "Abortado"})
         finally:
-            grbl.home_xy_estado["ativo"] = False
-            liberar_operacao()
+            grbl._finalizar_operacao_home()
     try:
         grbl._preparar_estado_home()
         threading.Thread(target=_worker, daemon=True, name="home-xy-chaves").start()
     except Exception as exc:
         grbl.home_xy_estado.update({"ativo": False, "concluido": False, "erro": str(exc),
                                     "fase": "Home nao iniciado"})
-        liberar_operacao()
+        grbl._finalizar_operacao_home()
         return False, f"Nao foi possivel iniciar Home XY: {exc}"
     return True, "Home XY iniciou; acompanhe o estado e use Abortar para interromper."
 

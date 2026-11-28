@@ -2,7 +2,11 @@ class PortaSimulada:
     """Simulador fiel ao GRBL 1.1h + todos os comandos e registradores do UGS."""
     TEMPO_MOVIMENTO_S = 0.05
 
-    def __init__(self, papel="grbl"):
+    def __init__(self, papel="grbl", *, escala_tempo_jog=12.0):
+        if not math.isfinite(escala_tempo_jog) or escala_tempo_jog <= 0:
+            raise ValueError("Escala temporal de Jog invalida.")
+        self.escala_tempo_jog = escala_tempo_jog  # 1.0 = tempo teorico real
+        self.atraso_proximo_ack_jog_s = 0.0
         self.papel = papel
         self.fila = deque([("Grbl 1.1h ['$' for help]", 0.0)])
         self.is_open = True
@@ -203,7 +207,12 @@ class PortaSimulada:
                 self.atraso_proximo_status_s = 0.0
             if atraso:
                 self._diag_registrar("SIM", f"Resposta ? atrasada em {atraso:g} s")
-            self.fila.append((status, agora+atraso if atraso else 0.0))
+            report = (status, agora+atraso if atraso else 0.0)
+            # Realtime pode responder antes do ACK de linha atrasado.
+            if self.fila and self.fila[0][0] == "ok" and self.fila[0][1] > agora and not atraso:
+                self.fila.appendleft(report)
+            else:
+                self.fila.append(report)
             return
         if dados == b"!":
             # Home usa parada/reset, nao retoma fila de Jog apos Hold.
@@ -402,11 +411,13 @@ class PortaSimulada:
                         destino[indice] = origem[indice]+v if inc else v+self.wco[indice]
                 inicio = max(agora, self._jogs[-1][1]) if self._jogs else agora
                 # Duracao acelerada, proporcional ao deslocamento; permite testar cancelamento parcial.
-                duracao = max(self.TEMPO_MOVIMENTO_S, math.dist(origem,destino)*60.0/max(self.feed_atual, 1.0)/12.0)
+                duracao = max(self.TEMPO_MOVIMENTO_S, math.dist(origem,destino)*60.0/max(self.feed_atual, 1.0)/self.escala_tempo_jog)
                 self.ocupado_ate = inicio+duracao
                 self._jogs.append((inicio,self.ocupado_ate,origem,tuple(destino)))
                 self.estado = "Jog"
-                self.fila.append(("ok", 0.0))
+                atraso = self.atraso_proximo_ack_jog_s
+                self.atraso_proximo_ack_jog_s = 0.0
+                self.fila.append(("ok", agora+atraso if atraso else 0.0))
                 continue
 
             if re.search(r"\bG0?[01]\b", up):

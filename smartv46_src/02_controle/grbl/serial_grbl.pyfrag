@@ -53,6 +53,7 @@ class ControladorGRBL:
         self._posicao = EstadoPosicaoGRBL()
         self._assinatura_home_xy = None
         self._home_epoch = None
+        self._home_movimento_pendente = False
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
@@ -482,12 +483,12 @@ class ControladorGRBL:
             return self._aguardar_grbl_pronto_nolock(timeout-0.35, interromper_se_abortado=False)
         return False
 
-    def ler_status_grbl(self, timeout=1.2, prazo_apos_envio=False):
+    def ler_status_grbl(self, timeout=1.2, prazo_apos_envio=False, *, prazo_absoluto=None):
         if not self.ser:
             self._invalidar_leitura_posicao()
             return ""
         with self.lock:
-            return self._ler_status_nolock(timeout, prazo_apos_envio=prazo_apos_envio)
+            return self._ler_status_nolock(timeout, prazo_apos_envio=prazo_apos_envio, prazo_absoluto=prazo_absoluto)
 
     def _consultar_status_nolock(self, limite, epoch):
         """Um unico limitador para todos os '?' normais (inclusive Home)."""
@@ -500,7 +501,7 @@ class ControladorGRBL:
                 time.sleep(espera)
         with self._write_lock:
             if (epoch != self._serial_epoch or not self._serial_sincronizada
-                    or _paradas_em_curso or self._comando_pendente is not None
+                    or operacao_cancelada() or _paradas_em_curso or self._comando_pendente is not None
                     or time.perf_counter() >= limite):
                 return False
             self._status_pendente = True
@@ -554,13 +555,20 @@ class ControladorGRBL:
         return ""
 
     def _ler_status_nolock(self, timeout=0.5, diagnostico_parado=False,
-                            prazo_apos_envio=False):
+                            prazo_apos_envio=False, prazo_absoluto=None):
         self._invalidar_leitura_posicao()
-        limite = time.perf_counter() + timeout
+        # Converte o prazo monotonic uma vez; nao soma cadencia ao limite global.
+        teto = (math.inf if prazo_absoluto is None else
+                time.perf_counter()+max(0.0,prazo_absoluto-time.monotonic()))
+        limite = min(teto, time.perf_counter() + timeout)
+        if time.perf_counter() >= limite:
+            return ""
         if not self._serial_sincronizada:
+            if prazo_absoluto is not None:
+                return ""
             if not self._garantir_sessao_nolock(max(0.0, limite-time.perf_counter())):
                 return ""
-            limite = time.perf_counter() + timeout
+            limite = min(teto, time.perf_counter() + timeout)
         epoch = self._serial_epoch
         # Somente consulta nova: a cadencia nao desconta o prazo de resposta.
         # Nunca amplia a espera de um report pendente em movimento.
@@ -577,13 +585,13 @@ class ControladorGRBL:
             if diagnostico_parado:
                 # A espera da resposta anterior e a cadencia nao consomem
                 # o prazo de resposta da nova consulta.
-                limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
+                limite = min(teto, time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S)
             if prazo_novo and not diagnostico_parado:
-                limite = time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S
+                limite = min(teto, time.perf_counter()+timeout+STATUS_INTERVALO_MIN_S)
             if not self._consultar_status_nolock(limite, epoch):
                 return ""
             if diagnostico_parado or prazo_novo:
-                limite = time.perf_counter()+timeout
+                limite = min(teto, time.perf_counter()+timeout)
             linha = self._receber_status_nolock(limite, epoch, publicar=True)
             if not linha:
                 return self._status_sem_resposta_nolock(epoch)

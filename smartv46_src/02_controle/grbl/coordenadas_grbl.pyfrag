@@ -32,9 +32,9 @@
                 and leitura.recente() and leitura.wco_valido
                 and leitura.mpos_valido and leitura.wpos_valido
                 and leitura.estado == "IDLE" and not any(p in leitura.pinos_pn for p in "XY")
-                and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                and all(abs(v) <= 0.15 for v in leitura.wpos[:2]))
+                and all(abs(leitura.mpos[i]-mpos_home[i]) <= HOME_TOL_G54_MM for i in (0,1))
+                and all(abs(leitura.wco[i]-mpos_home[i]) <= HOME_TOL_G54_MM for i in (0,1))
+                and all(abs(v) <= HOME_TOL_G54_MM for v in leitura.wpos[:2]))
 
     def _confirmar_home_posicao(self, leitura, status, mpos_home):
         """Revalida a mesma leitura sob lock antes de confirmar G54."""
