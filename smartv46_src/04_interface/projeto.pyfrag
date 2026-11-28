@@ -10,7 +10,7 @@ _matriz_bruta = None
 _modo_operacao_atual = "Aguardando imagem"
 _gcode_atual = []
 _trajetoria_atual = []
-estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False}
+estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None}
 _imagem_origem = None
 _estado_projeto_lock = threading.RLock()
 # Fonte e numero de revisao pertencem somente ao RepositorioProjetoStudio.
@@ -47,7 +47,6 @@ class RepositorioProjetoStudio:
                 "gcode_importado": importado,
                 "nome_gcode": self.importacao.get("nome") if importado else None,
                 "blocos_gcode": len(self.importacao["programa"] or []),
-                "usar_parametros_arquivo": bool(self.importacao.get("usar_parametros_arquivo", False)),
                 "matriz_disponivel": _matriz_atual is not None,
             }
 
@@ -76,12 +75,12 @@ class RepositorioProjetoStudio:
             if selecionar_matriz:
                 self._fonte = "matriz"
                 self._nome_matriz = str(nome_imagem or "")[:120] or None
-                self.importacao.update({"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False})
+                self.importacao.update({"linhas": None, "programa": None, "nome": None})
             elif modo_novo in ("Aguardando imagem", "Matriz vazia"):
                 self._nome_matriz = None
             self._revisao += 1
 
-    def importar(self, conteudo, nome, usar_parametros_arquivo=False):
+    def importar(self, conteudo, nome):
         with self.lock:
             # Uma importacao invalida jamais substitui o arquivo anterior.
             programa = analisar_gcode_hibrido(conteudo)
@@ -90,21 +89,9 @@ class RepositorioProjetoStudio:
                 "linhas": linhas,
                 "programa": tuple(copy.deepcopy(programa)),
                 "nome": str(nome or "arquivo.gcode")[:120],
-                "usar_parametros_arquivo": bool(usar_parametros_arquivo),
             })
             self._fonte = "gcode"
             self._revisao += 1
-            return self.resumo()
-
-    def definir_preferencia_gcode(self, valor):
-        if not isinstance(valor, bool):
-            raise ValueError("A preferencia deve ser um booleano.")
-        with self.lock:
-            if self._fonte != "gcode" or self.importacao["programa"] is None:
-                raise ValueError("Importe um G-code antes de definir seus parametros.")
-            if self.importacao["usar_parametros_arquivo"] != valor:
-                self.importacao["usar_parametros_arquivo"] = valor
-                self._revisao += 1
             return self.resumo()
 
     def preparar_plano(self, fonte_esperada=None, revisao_esperada=None):
@@ -121,7 +108,6 @@ class RepositorioProjetoStudio:
                     return None, "Arquivo G-code selecionado nao esta disponivel."
                 programa = copy.deepcopy(list(programa_fonte))
                 nome = self.importacao.get("nome") or "arquivo.gcode"
-                usar_arquivo = bool(self.importacao["usar_parametros_arquivo"])
             else:
                 if _matriz_atual is None or not np.any(_matriz_atual):
                     return None, "Matriz vazia ou indisponivel."
@@ -129,9 +115,8 @@ class RepositorioProjetoStudio:
                     return None, "G-code da matriz ainda nao foi compilado."
                 programa = analisar_gcode_hibrido("\n".join(_gcode_atual))
                 nome = "Matriz 100x100"
-                usar_arquivo = False
             snapshot = capturar_snapshot_parametros_job()
-            return PlanoJobStudio.criar(fonte, nome, usar_arquivo, programa, snapshot), ""
+            return PlanoJobStudio.criar(fonte, nome, programa, snapshot), ""
 
 
 @dataclass(frozen=True)
@@ -139,17 +124,16 @@ class PlanoJobStudio:
     """Plano puramente de dados: nao guarda ponteiros para um projeto editavel."""
     origem: str
     nome_programa: str
-    usar_parametros_arquivo: bool
     blocos: tuple
     configuracao: ConfiguracaoExecucao
 
     @classmethod
-    def criar(cls, origem, nome, usar_arquivo, programa, configuracao):
+    def criar(cls, origem, nome, programa, configuracao):
         # Blocos do parser possuem apenas valores escalares imutaveis.
         # Tuplas de pares evitam aliasing com a lista original importada.
         blocos = tuple(tuple(sorted(b.items())) for b in programa)
         return cls(
-            origem=origem, nome_programa=nome, usar_parametros_arquivo=bool(usar_arquivo),
+            origem=origem, nome_programa=nome,
             blocos=blocos, configuracao=ConfiguracaoExecucao.de_snapshot(configuracao),
         )
 
@@ -196,12 +180,8 @@ def configurar_janela_plotagem(usar, modo, x_min, x_max, y_min, y_max):
     return obter_estado_coordenadas()
 
 
-def carregar_gcode_importado(conteudo, nome, usar_parametros_arquivo=False):
-    return _repositorio_projeto.importar(conteudo, nome, usar_parametros_arquivo)
-
-
-def definir_preferencia_parametros_gcode(valor):
-    return _repositorio_projeto.definir_preferencia_gcode(valor)
+def carregar_gcode_importado(conteudo, nome):
+    return _repositorio_projeto.importar(conteudo, nome)
 
 
 class PreparadorJobStudio:
@@ -219,7 +199,6 @@ class PreparadorJobStudio:
             ok = executar_job_gcode_em_background(
                 grbl, plano.programa(),
                 origem=plano.origem,
-                usar_parametros_arquivo=plano.usar_parametros_arquivo,
                 parametros_job=plano.configuracao,
                 nome_programa=plano.nome_programa,
             )

@@ -618,6 +618,7 @@ let modoVista3D = false;
 let posCabecote = { valido: false, x_mm: null, y_mm: null, x_idx: null, y_idx: null, nivel_z: 0 };
 let configCoord = {};
 let fonteJobAtiva = 'matriz';
+let primeiroDeslocamento = null;
 let imagemIAAtiva = false;
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
@@ -1031,6 +1032,7 @@ function desenharMatriz() {
     const [gx, gy] = configCoord.grade_top_left || [-297, 297];
     const passo = configCoord.passo_nominal_mm || 3;
     const projetar = (x,y) => [pad + ((x-gx)/passo+0.5)*cellW, pad + ((gy-y)/passo+0.5)*cellH];
+    desenharPrimeiroDeslocamento(ctx, projetar);
     const [hx,hy] = projetar(...(configCoord.ponto_home_xy || [0,0]));
     ctx.save();
     ctx.fillStyle = '#fbbf24';
@@ -1086,6 +1088,7 @@ function desenharMatriz() {
       const col=(x-gx)/passo, lin=(gy-y)/passo;
       return [cx0+(col-lin)*scale,cy0+(col+lin)*(scale*0.52)];
     };
+    desenharPrimeiroDeslocamento(ctx, isoXY);
     const [hx,hy] = isoXY(...(configCoord.ponto_home_xy || [0,0]));
     ctx.fillStyle='#fbbf24';ctx.fillRect(hx-3,hy-3,6,6);
     ctx.font='11px monospace';ctx.fillText('Home (0,0)',hx+8,hy+14);
@@ -1100,6 +1103,14 @@ function desenharMatriz() {
   }
 }
 
+function desenharPrimeiroDeslocamento(ctx, projetar) {
+  if (!Array.isArray(primeiroDeslocamento) || primeiroDeslocamento.length !== 2) return;
+  const [a,b] = primeiroDeslocamento.map(p => projetar(...p));
+  if (![...a,...b].every(Number.isFinite) || Math.hypot(b[0]-a[0],b[1]-a[1]) < 1) return;
+  ctx.save(); ctx.strokeStyle='#fbbf24'; ctx.lineWidth=1.6; ctx.setLineDash([5,4]);
+  ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(...b,3,0,Math.PI*2); ctx.stroke(); ctx.restore();
+}
 async function carregarEstadoInicial() {
   const res = await fetch('/api/matrix');
   const d = await res.json();
@@ -1146,6 +1157,7 @@ async function carregarEstadoInicial() {
   if (imagemIAAtiva && ['distancia','luminancia','binario'].includes(d.modo_profundidade_ia)) seletorProf.value = d.modo_profundidade_ia;
   document.getElementById('lbl-profundidade-ia').textContent = imagemIAAtiva ? 'Prof. IA:' : 'Próxima IA:';
   seletorProf.title = imagemIAAtiva ? 'Reprocessar a imagem IA atual.' : 'Escolher o modo da próxima imagem IA; o trabalho atual não muda.';
+  primeiroDeslocamento = d.primeiro_deslocamento || null;
   previaGcode = fonteJobAtiva === 'gcode' ? (d.gcode_preview || null) : null;
   estadoMatriz = previaGcode ? previaGcode.matriz : (d.matriz || []);
   const info = document.getElementById('preview-gcode-info');
@@ -1166,6 +1178,10 @@ async function carregarEstadoInicial() {
     info.textContent = '';
     info.style.display = 'none';
     titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+  }
+  if (primeiroDeslocamento) {
+    info.style.display = 'block';
+    info.textContent += (info.textContent ? ' ' : '') + 'Tracejado amarelo: primeiro deslocamento previsto, sem Z (partida ' + (d.partida_previa_confirmada ? 'reportada ao carregar a prévia' : 'Home estimado') + ').';
   }
   linhasGcodeAtual = Array.isArray(d.gcode) ? d.gcode : [];
   if (document.getElementById('modal-gcode').classList.contains('open')) atualizarVisualizacaoGcode();

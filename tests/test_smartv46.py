@@ -143,7 +143,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_ultima_importacao_selecionada(self):
         import threading
         import copy
-        with patch.object(m, 'estado_importacao_gcode', {"linhas": None, "programa": None, "nome": None, "usar_parametros_arquivo": False}), patch.object(m, '_matriz_atual', None), patch.object(m, '_matriz_bruta', None), patch.object(m, '_modo_operacao_atual', "Aguardando imagem"), patch.object(m, '_gcode_atual', []), patch.object(m, '_trajetoria_atual', []), patch.object(m, 'ESTADO_ESTUDIO', copy.deepcopy(m.ESTADO_ESTUDIO)):
+        with patch.object(m, 'estado_importacao_gcode', {"linhas": None, "programa": None, "nome": None}), patch.object(m, '_matriz_atual', None), patch.object(m, '_matriz_bruta', None), patch.object(m, '_modo_operacao_atual', "Aguardando imagem"), patch.object(m, '_gcode_atual', []), patch.object(m, '_trajetoria_atual', []), patch.object(m, 'ESTADO_ESTUDIO', copy.deepcopy(m.ESTADO_ESTUDIO)):
             repo = m.RepositorioProjetoStudio(threading.RLock())
             self.assertIsNone(repo.resumo()['trabalho_atual'])
             repo.publicar_matriz(np.ones((3, 3), dtype=np.uint8), "Imagem IA (ONNX)", True, "foto.png")
@@ -191,7 +191,17 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m, "carregar_gcode_importado", return_value=estado) as importar:
             m.StudioRequestHandler._executar_acao_POST(handler, "carregar_gcode",
                 {"nome":"teste.gcode","conteudo":"G21","usar_parametros_arquivo":True})
-            self.assertFalse(importar.call_args.kwargs["usar_parametros_arquivo"])
+            importar.assert_called_once_with("G21", "teste.gcode")
+
+    def test_gcode_simples_e_primeiro_deslocamento(self):
+        programa = m.analisar_gcode_hibrido("G21\nM3 S1000\nG1 X-124.6 Y44.7\nG4 P0\nM42 P1 ; Z_LEVEL=3 GPIO=16 PULSOS=999 ON_MS=9999\nM5")
+        self.assertEqual([b["tipo"] for b in programa], ["config","xy","z"])
+        self.assertEqual(programa[-1]["nivel"], 3)
+        self.assertNotIn("pulsos", programa[-1])
+        previa = m.gerar_preview_gcode_malha(programa, posicao_inicial=(-10,20))
+        self.assertEqual(previa["primeiro_deslocamento"], [[-10,20],[-124.6,44.7]])
+        self.assertEqual(m.primeiro_deslocamento_programa(programa)[0], list(m.ponto_home_xy()))
+        self.assertIn("desenharPrimeiroDeslocamento", m.HTML_CONCEITUAL)
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
@@ -338,7 +348,7 @@ class SmartV46Tests(unittest.TestCase):
             m.iniciar_solicitacao_parada()
             m.finalizar_solicitacao_parada()
             return True
-        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0), patch.object(motor, 'validar_antes_de_reservar', side_effect=preflight), patch.object(m.threading, 'Thread') as thread:
+        with patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_tipo_operacao', None), patch.object(m, '_paradas_em_curso', 0), patch.object(motor, 'validar_preflight_reservado', side_effect=preflight), patch.object(m.threading, 'Thread') as thread:
             self.assertFalse(motor.iniciar())
             thread.assert_not_called()
             self.assertTrue(m.abortar_job_evento.is_set())

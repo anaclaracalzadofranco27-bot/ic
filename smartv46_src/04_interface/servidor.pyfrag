@@ -65,12 +65,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
+                leitura = _grbl_global.capturar_posicao() if _grbl_global is not None else None
+                partida_confirmada = bool(leitura and leitura.trabalho_confirmado() and not fora_dos_limites(*leitura.wpos[:2]))
+                partida = tuple(leitura.wpos[:2]) if partida_confirmada else ponto_home_xy()
                 gcode_preview = (
-                    gerar_preview_gcode_malha(programa_importado)
+                    gerar_preview_gcode_malha(programa_importado, posicao_inicial=partida)
                     if fonte["fonte_ativa"] == "gcode" and programa_importado is not None
                     else None
                 )
+                primeiro_deslocamento = (gcode_preview["primeiro_deslocamento"] if gcode_preview is not None else
+                    [list(partida), [_trajetoria_atual[0]["x_mm"], _trajetoria_atual[0]["y_mm"]]] if _trajetoria_atual else None)
             self._enviar_json({
+                "primeiro_deslocamento": primeiro_deslocamento,
+                "partida_previa_confirmada": partida_confirmada,
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
                 "imagem_cinza_direta": imagem_cinza_direta,
@@ -199,7 +206,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             conteudo = dados.get("conteudo", "")
             estado = carregar_gcode_importado(
                 conteudo, dados.get("nome", "arquivo.gcode"),
-                usar_parametros_arquivo=False,
             )
             registrar_log(
                 f"G-code importado e selecionado: {estado['nome_gcode']} "

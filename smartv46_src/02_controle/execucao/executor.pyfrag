@@ -12,7 +12,6 @@ def assinatura_geometria_execucao():
 class ConfiguracaoExecucao:
     """Contrato imutavel do job, independente dos campos editaveis da interface.
 
-    Suporta acesso por chave para compatibilidade com o motor e testes legados.
     O mapeamento de GPIO e a calibracao sao assinaturas de verificacao, nunca
     fontes de movimentacao dinamica.
     """
@@ -23,23 +22,6 @@ class ConfiguracaoExecucao:
     pausa_ms: float
     assinatura_geometria: tuple
     espera_apos_z_ms: float = 0.0
-
-    def __getitem__(self, chave):
-        return getattr(self, chave)
-
-    def get(self, chave, default=None):
-        return getattr(self, chave, default)
-
-    def to_dict(self):
-        return {
-            "feed_rate": self.feed_rate,
-            "pulsos_por_nivel": list(self.pulsos_por_nivel),
-            "on_ms": self.on_ms,
-            "off_ms": self.off_ms,
-            "pausa_ms": self.pausa_ms,
-            "assinatura_geometria": self.assinatura_geometria,
-            "espera_apos_z_ms": self.espera_apos_z_ms,
-        }
 
     @classmethod
     def de_snapshot(cls, valores):
@@ -71,7 +53,7 @@ def capturar_snapshot_parametros_job():
 
 
 def validar_snapshot_geometria_job(snapshot):
-    if assinatura_geometria_execucao() != snapshot["assinatura_geometria"]:
+    if assinatura_geometria_execucao() != snapshot.assinatura_geometria:
         raise RuntimeError("Geometria, janela ou pinos GPIO alterados apos preparar o trabalho. Execucao interrompida.")
 
 
@@ -81,7 +63,7 @@ def aguardar_apos_z(segundos):
         return True
     fim = time.monotonic() + segundos
     while True:
-        if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+        if operacao_cancelada():
             return False
         if _job_pausado:
             abortar_job_evento.wait(0.05)
@@ -154,20 +136,18 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
     tipo = bloco["tipo"]
     cfg_job = contexto.get("config_job")
     if cfg_job is None:
-        cfg_job = capturar_snapshot_parametros_job()  # chamadas legadas fora do job
+        cfg_job = capturar_snapshot_parametros_job()  # chamadas diretas sem job
     validar_snapshot_geometria_job(cfg_job)
     if tipo == "config":
         ok, resp = grbl.enviar_comando(bloco["comando"], logar=False)
         if not ok:
             raise RuntimeError(f"GRBL nao aceitou {bloco['comando']}: {resp}")
         return
-    if tipo in ("sync", "marcador"):
-        return
     if tipo == "xy":
         anterior = contexto.get("posicao_xy", tuple(grbl.wpos[:2]))
         x = anterior[0] if bloco["x"] is None else bloco["x"]
         y = anterior[1] if bloco["y"] is None else bloco["y"]
-        feed = cfg_job["feed_rate"] if bloco["feed"] is None else bloco["feed"]
+        feed = cfg_job.feed_rate if bloco["feed"] is None else bloco["feed"]
         ok, estado, detalhe = grbl.mover_xy_e_aguardar(x, y, feed=feed)
         if not ok:
             raise RuntimeError(f"GRBL rejeitou XY: {estado}; {detalhe}")
@@ -191,23 +171,19 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
             raise RuntimeError("Z recusado fora do centro fisico de um pino (passo ~3 mm).")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido durante pausa.")
-        if cfg_job["pausa_ms"] > 0 and abortar_job_evento.wait(cfg_job["pausa_ms"] / 1000.0):
+        if cfg_job.pausa_ms > 0 and abortar_job_evento.wait(cfg_job.pausa_ms / 1000.0):
             raise RuntimeError("Z interrompido durante pausa de assentamento.")
         if not aguardar_liberacao_z():
             raise RuntimeError("Z bloqueado por pausa/abortamento.")
         aguardar_confirmacao_primeiro_pino(grbl, x, y)
         if not aguardar_liberacao_z():
             raise RuntimeError("Z interrompido antes do pulso.")
-        arquivo_prevalece = bool(contexto.get("usar_parametros_arquivo", False))
         nivel = int(bloco["nivel"])
-        pulsos = bloco.get("pulsos") if arquivo_prevalece else None
-        on_ms = bloco.get("on_ms") if arquivo_prevalece else None
-        off_ms = bloco.get("off_ms") if arquivo_prevalece else None
         ok, info = acionar_eixo_z(
             nivel,
-            pulsos_override=pulsos if pulsos is not None else cfg_job["pulsos_por_nivel"][nivel-1],
-            on_ms_override=on_ms if on_ms is not None else cfg_job["on_ms"],
-            off_ms_override=off_ms if off_ms is not None else cfg_job["off_ms"],
+            pulsos_override=cfg_job.pulsos_por_nivel[nivel-1],
+            on_ms_override=cfg_job.on_ms,
+            off_ms_override=cfg_job.off_ms,
             alvo_xy=(x,y),
         )
         if not ok:
@@ -216,7 +192,7 @@ def executar_bloco_hibrido(grbl, bloco, contexto):
                                "gpio_atual": info["pino_gpio"],
                                "pulsos_atuais": info["pulsos"]})
         # Z terminou: XY fica parado ate o cabecote subir/soltar o pino.
-        if not aguardar_apos_z(float(cfg_job.get("espera_apos_z_ms", 0.0)) / 1000.0):
+        if not aguardar_apos_z(float(cfg_job.espera_apos_z_ms) / 1000.0):
             raise RuntimeError("Job interrompido durante a espera pos-Z.")
         return
     raise RuntimeError(f"Tipo de instrucao invalido: {tipo}")
@@ -230,18 +206,17 @@ class MotorExecucaoGCode:
     O GRBL e o controlador Z continuam responsaveis pelos intertravamentos.
     """
     def __init__(self, grbl, programa, origem="gcode",
-                 usar_parametros_arquivo=False, parametros_job=None,
+                 parametros_job=None,
                  nome_programa=None):
         self.grbl = grbl
         self.programa = copy.deepcopy(list(programa)) if programa is not None else []
         self.origem = origem
-        self.usar_parametros_arquivo = bool(usar_parametros_arquivo)
         self.config_job = ConfiguracaoExecucao.de_snapshot(
             parametros_job if parametros_job is not None else capturar_snapshot_parametros_job()
         )
         self.nome_programa = nome_programa or origem
 
-    def validar_antes_de_reservar(self):
+    def validar_preflight_reservado(self):
         if not self.programa:
             return False
         try:
@@ -260,7 +235,7 @@ class MotorExecucaoGCode:
                 if modo_z not in ("simulacao", "completo", "teste_xy"):
                     registrar_log(f"Job com Z indisponivel no modo {modo_z}. Confira conexao fisica.", "erro")
                     return False
-            validar_programa_antes_movimento(self.grbl, self.programa)
+            # Validacao integral uma unica vez no worker, apos preparar GRBL.
         except (ValueError, RuntimeError) as exc:
             registrar_log(f"Programa rejeitado antes de movimentar: {exc}", "erro")
             return False
@@ -273,7 +248,7 @@ class MotorExecucaoGCode:
             return False
         iniciou = False
         try:
-            if operacao_cancelada() or not self.validar_antes_de_reservar() or operacao_cancelada():
+            if operacao_cancelada() or not self.validar_preflight_reservado() or operacao_cancelada():
                 return False
             threading.Thread(target=self.executar, daemon=True).start()
             iniciou = True
@@ -288,22 +263,19 @@ class MotorExecucaoGCode:
 
     def executar(self):
         """Rotina unica para matriz e G-code externo; nao inicia novas threads."""
-        global _job_pausado
         grbl = self.grbl
         programa = self.programa
         origem = self.origem
         config_job = self.config_job
-        usar_parametros_arquivo = self.usar_parametros_arquivo
         _job_progresso.update({
             "ativo": True, "pausado": False, "atual": 0, "total": len(programa),
             "inicio_ts": time.monotonic(), "nivel_z": 0,
             "origem": origem, "nome_programa": self.nome_programa,
-            "usar_parametros_arquivo": usar_parametros_arquivo,
             "parametros_job": {
-                "feed_rate": config_job["feed_rate"], "on_ms": config_job["on_ms"],
-                "off_ms": config_job["off_ms"], "pausa_ms": config_job["pausa_ms"],
-                "pulsos_por_nivel": list(config_job["pulsos_por_nivel"]),
-                "espera_apos_z_ms": config_job["espera_apos_z_ms"],
+                "feed_rate": config_job.feed_rate, "on_ms": config_job.on_ms,
+                "off_ms": config_job.off_ms, "pausa_ms": config_job.pausa_ms,
+                "pulsos_por_nivel": list(config_job.pulsos_por_nivel),
+                "espera_apos_z_ms": config_job.espera_apos_z_ms,
             },
             "erro": "", "concluido": False, "aguardando_primeiro_pino": None,
         })
@@ -332,16 +304,15 @@ class MotorExecucaoGCode:
             if usa_z and obter_modo_z_efetivo() not in ("simulacao", "completo"):
                 raise RuntimeError("GPIOs Z nao preparados para a operacao.")
             contexto = {
-                "usar_parametros_arquivo": usar_parametros_arquivo,
                 "config_job": config_job,
             }
             for pos, bloco in enumerate(programa, 1):
-                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if operacao_cancelada():
                     raise RuntimeError("Execucao interrompida pelo operador.")
-                while _job_pausado and not abortar_job_evento.is_set() and sistema_ativo.is_set():
+                while _job_pausado and not operacao_cancelada():
                     _job_progresso["pausado"] = True
                     time.sleep(0.05)
-                if abortar_job_evento.is_set() or not sistema_ativo.is_set():
+                if operacao_cancelada():
                     raise RuntimeError("Trabalho interrompido durante pausa.")
                 _job_progresso["pausado"] = False
                 _job_progresso["atual"] = pos
@@ -349,8 +320,6 @@ class MotorExecucaoGCode:
                     executar_bloco_hibrido(grbl, bloco, contexto)
                 except Exception as exc:
                     raise RuntimeError(f"Linha {bloco['linha']}: {exc}") from exc
-            if operacao_cancelada():
-                raise RuntimeError("Execucao cancelada antes da conclusao.")
             with _job_lock:
                 if operacao_cancelada():
                     raise RuntimeError("Execucao cancelada antes da conclusao.")
@@ -369,11 +338,10 @@ class MotorExecucaoGCode:
 
 
 def executar_job_gcode_em_background(grbl, programa, origem="gcode",
-                                      usar_parametros_arquivo=False, parametros_job=None,
+                                      parametros_job=None,
                                       nome_programa=None):
     """Interface compativel: ambos os tipos de trabalho usam MotorExecucaoGCode."""
     return MotorExecucaoGCode(
         grbl, programa, origem=origem,
-        usar_parametros_arquivo=usar_parametros_arquivo,
         parametros_job=parametros_job, nome_programa=nome_programa,
     ).iniciar()

@@ -66,6 +66,10 @@ Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot
 
 Use o botao "Carregar imagem em tons de cinza" para converter diretamente a luminancia em niveis discretos: preto = Z0 (nao plotar), branco = Z8, valores intermediarios arredondados para Z1 a Z7. Pixels transparentes sao tratados como fundo preto. A imagem mantem a proporcao e passa pelo encaixe na janela fisica existente, sem segmentacao, ONNX ou normalizacao de contraste. O compilador ignora todos os pontos de nivel zero. O seletor de profundidade permanece disponivel para escolher o modo da proxima imagem IA; nao modifica a imagem em tons de cinza nem o G-code ativo. Ao carregar uma imagem IA, o seletor reprocessa a imagem atual. O G-code importado pela interface usa os tempos e pulsos Z configurados no painel, preservando os niveis Z do arquivo.
 
+## Execucao e formato do G-code
+
+O compilador gera G21/G90/G54, movimentos XY e Z1..Z8. O formato legado M42 P1 com Z_LEVEL continua aceito; GPIO informado deve corresponder ao mapa, mas tempos e pulsos do comentario nao comandam a maquina. Os marcadores M3 S1000, M5 e G4 P0 sao aceitos e ignorados. A configuracao Z do painel e congelada no inicio do trabalho. A validacao integral da trajetoria ocorre uma vez apos preparar o GRBL, antes do primeiro movimento; as verificacoes de chegada, Home, geometria, Z e abortamento durante execucao permanecem. O tracejado amarelo indica o primeiro deslocamento previsto, partindo da posicao confirmada ao carregar a previa ou do Home estimado. Nao e uma animacao fisica.
+
 ## Trabalho atual
 
 A ultima importacao bem-sucedida (imagem IA, imagem em tons de cinza ou G-code) passa a ser o trabalho ativo automaticamente. A interface mostra apenas o tipo e nome do arquivo. Ao carregar uma nova imagem, o G-code anterior deixa de estar disponivel; para usa-lo novamente, importe o arquivo. A confirmacao de inicio e a verificacao da revisao continuam obrigatorias. O teste XY de matriz nao pode executar uma matriz antiga enquanto houver G-code ativo.

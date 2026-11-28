@@ -25,10 +25,8 @@ def analisar_gcode_hibrido(texto):
         bloco = {"linha": indice, "texto": linha.rstrip()}
         if corpo in ("G21", "G90", "G54"):
             bloco.update(tipo="config", comando=corpo)
-        elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo):
-            bloco.update(tipo="sync")
-        elif corpo in ("M3 S1000", "M3S1000", "M5"):
-            bloco.update(tipo="marcador")
+        elif re.fullmatch(r"G0?4\s*P0(?:\.0+)?", corpo) or corpo in ("M3 S1000", "M3S1000", "M5"):
+            continue  # marcadores legados sem efeito
         elif re.fullmatch(r"Z[1-8]", corpo):
             bloco.update(tipo="z", nivel=int(corpo[1:]))
         elif re.fullmatch(r"M42\s*P1", corpo):
@@ -38,8 +36,7 @@ def analisar_gcode_hibrido(texto):
             nivel = int(nivel_info.group(1))
             bloco.update(tipo="z", nivel=nivel)
             for chave, destino in (
-                ("GPIO", "gpio"), ("PULSOS", "pulsos"),
-                ("ON_MS", "on_ms"), ("OFF_MS", "off_ms"),
+                ("GPIO", "gpio"),  # tempos e pulsos antigos sao apenas comentarios
             ):
                 encontrado = re.search(r"\b" + chave + r"\s*=\s*(\d+(?:\.\d+)?)\b", comentario, re.I)
                 if encontrado:
@@ -51,12 +48,6 @@ def analisar_gcode_hibrido(texto):
                     bloco[destino] = valor
             if "gpio" in bloco and bloco["gpio"] != PINOS_GPIO_Z[nivel - 1]:
                 raise ValueError(f"Linha {indice}: GPIO nao corresponde ao nivel Z{nivel}.")
-            if "pulsos" in bloco and not (1 <= bloco["pulsos"] <= 500):
-                raise ValueError(f"Linha {indice}: PULSOS fora de 1..500.")
-            if "on_ms" in bloco and not (1 <= bloco["on_ms"] <= 2000):
-                raise ValueError(f"Linha {indice}: ON_MS fora de 1..2000.")
-            if "off_ms" in bloco and not (0 <= bloco["off_ms"] <= 2000):
-                raise ValueError(f"Linha {indice}: OFF_MS fora de 0..2000.")
         else:
             mov = padrao_mov.fullmatch(corpo)
             if not mov:
@@ -78,7 +69,7 @@ def analisar_gcode_hibrido(texto):
             if "X" not in parametros and "Y" not in parametros:
                 raise ValueError(f"Linha {indice}: movimento sem X/Y.")
             bloco.update(tipo="xy", x=parametros.get("X"),
-                         y=parametros.get("Y"), feed=parametros.get("F"))
+                         y=parametros.get("Y"), feed=parametros.get("F"), movimento=int(mov.group(1)))
             houve_xy = True
 
         if bloco["tipo"] == "z" and not houve_xy:
@@ -91,7 +82,17 @@ def analisar_gcode_hibrido(texto):
 
 
 
-def gerar_preview_gcode_malha(programa, max_trechos=5000):
+def primeiro_deslocamento_programa(programa, posicao_inicial=None):
+    """Primeiro XY em mm logicos, partindo da posicao informada ou do Home."""
+    x, y = ponto_home_xy() if posicao_inicial is None else posicao_inicial
+    for bloco in programa:
+        if bloco["tipo"] == "xy":
+            return [[x, y], [x if bloco["x"] is None else bloco["x"],
+                             y if bloco["y"] is None else bloco["y"]]]
+    return None
+
+
+def gerar_preview_gcode_malha(programa, max_trechos=5000, posicao_inicial=None):
     """Previa SOMENTE visual do G-code importado, sem alterar a execucao.
 
     Cada bloco Z1..Z8 define a altura do pino no ultimo XY explicito,
@@ -102,7 +103,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     matriz = [[0] * largura for _ in range(altura)]
     tracos = []
     pontos_z_continuos = []
-    x = y = None
+    x, y = ponto_home_xy() if posicao_inicial is None else posicao_inicial
     anterior = None
     z_comando = 0
     z_visivel = 0
@@ -129,18 +130,14 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
             if x is None or y is None:
                 movimentos_sem_posicao += 1
                 continue
-            if anterior is not None and len(tracos) < max_trechos and movimentos_xy % amostrar == 0:
+            if anterior is not None and movimentos_xy > 1 and len(tracos) < max_trechos and movimentos_xy % amostrar == 0:
                 try:
                     p0 = posicao_na_grade(*anterior)
                     p1 = posicao_na_grade(x, y)
                 except (ValueError, ZeroDivisionError):
                     continue
                 if all(math.isfinite(v) for v in (*p0, *p1)):
-                    g = re.match(r"^\s*G0?([01])\b", bloco.get("texto", "").upper())
-                    tracos.append([
-                        p0[0], p0[1], p1[0], p1[1],
-                        int(g.group(1)) if g else 0,
-                    ])
+                    tracos.append([p0[0], p0[1], p1[0], p1[1], bloco.get("movimento", 1)])
         elif tipo == "z":
             z_comando += 1
             if x is None or y is None:
@@ -186,6 +183,7 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000):
     return {
         "matriz": matriz,
         "tracos": tracos,
+        "primeiro_deslocamento": primeiro_deslocamento_programa(programa, posicao_inicial),
         "pontos_z_continuos": pontos_z_continuos,
         "pinos_ativos": pinos_distintos,
         "acionamentos_z": z_comando,
