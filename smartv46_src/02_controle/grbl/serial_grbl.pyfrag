@@ -52,8 +52,7 @@ class ControladorGRBL:
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
         self._assinatura_home_xy = None
-        self._xy_pausa_ts = None
-        self._xy_retomada_ts = None
+        self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False
@@ -192,6 +191,7 @@ class ControladorGRBL:
         Cada chamador conserva seu tratamento de banner, buffers e Home.
         """
         self._serial_epoch += 1
+        self._pausa_xy = EstadoPausaXY()
         self._serial_sincronizada = sincronizada
         self._aguarda_banner = aguarda_banner
         self._exige_banner_reset = exige_banner

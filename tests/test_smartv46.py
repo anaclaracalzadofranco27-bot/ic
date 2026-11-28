@@ -466,6 +466,68 @@ class SmartV46Tests(unittest.TestCase):
                     self.assertFalse(grbl.mover_xy_e_aguardar(-3, 3)[0])
                 enviar.assert_not_called()
 
+    def test_xy_pausas_consecutivas_e_idempotentes(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
+                with patch.object(m.time, 'monotonic', return_value=100.0):
+                    self.assertTrue(grbl.controlar_pausa(True)[0])
+                primeira = grbl._pausa_xy
+                with patch.object(m.time, 'monotonic', return_value=101.0):
+                    self.assertTrue(grbl.controlar_pausa(True)[0])
+                self.assertIs(grbl._pausa_xy, primeira)
+                with patch.object(m.time, 'monotonic', return_value=102.0):
+                    self.assertTrue(grbl.controlar_pausa(False)[0])
+                with patch.object(m.time, 'monotonic', return_value=103.0):
+                    self.assertTrue(grbl.controlar_pausa(True)[0])
+                with patch.object(m.time, 'monotonic', return_value=106.0):
+                    self.assertTrue(grbl.controlar_pausa(False)[0])
+                self.assertEqual(grbl._pausa_xy.ciclo, 2)
+                self.assertEqual(grbl._pausa_xy.tempo_pausado(107.0), 5.0)
+                self.assertEqual(grbl._pausa_xy.retomada, 106.0)
+                self.assertEqual([c.args[0] for c in escrever.call_args_list], [b'!', b'~', b'!', b'~'])
+
+    def test_xy_hold_exige_subestado_explicito(self):
+        grbl = m.ControladorGRBL()
+        for estado, esperado in (("Idle", True), ("Hold:0", True), ("Hold:1", False), ("Hold", False), ("Hold:2", False), ("Hold:01", False), ("Run", False)):
+            with self.subTest(estado=estado):
+                report = f"<{estado}|MPos:0,0,0>"
+                self.assertTrue(grbl._parse_status(report))
+                self.assertEqual(grbl._repouso_xy_confirmado(grbl.capturar_posicao(), report), esperado)
+
+    def test_xy_report_incompleto_durante_pausa_exige_parada(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            original = grbl.enviar_comando
+            def enviar(*args, **kwargs):
+                res = original(*args, **kwargs)
+                self.assertTrue(res[0], res[1])
+                self.assertTrue(grbl.controlar_pausa(True)[0])
+                return res
+            inicial = grbl.capturar_posicao().ultimo_status_raw
+            with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', return_value=''), patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+                ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
+                self.assertFalse(ok)
+                self.assertEqual(estado, 'sem status')
+                parar.assert_called_once()
+
+    def test_xy_classifica_transacao_pendente_e_rejeicao_local(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            leitura = grbl.capturar_posicao()
+            with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
+                ok, msg = grbl.enviar_comando("G1 X3 Z2", leitura_xy=leitura)
+                self.assertFalse(ok)
+                self.assertIsInstance(msg, m.ComandoXYNaoEnviado)
+                grbl._comando_pendente = "G1 X2"
+                ok, msg = grbl.enviar_comando("G1 X3 Y3", leitura_xy=leitura)
+                self.assertFalse(ok)
+                self.assertIsInstance(msg, m.ComandoXYFalhaProtocolo)
+                escrever.assert_not_called()
+
     def test_xy_manual_usa_feed_configurado(self):
         from unittest.mock import Mock
         grbl = Mock()

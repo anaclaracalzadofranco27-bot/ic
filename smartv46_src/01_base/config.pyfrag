@@ -156,6 +156,32 @@ class ComandoXYRevalidar(ComandoXYNaoEnviado):
     """A leitura precisa ser refeita antes de qualquer escrita de G1."""
 
 
+class ComandoXYFalhaProtocolo(str):
+    """Transacao incerta ou estado inseguro; exige parada, nunca reenvio."""
+
+
+class ComandoXYRecusado(str):
+    """Resposta error explicita do GRBL; politica conservadora de parada."""
+
+
+@dataclass(frozen=True)
+class EstadoPausaXY:
+    geracao: int = -1
+    ciclo: int = 0
+    inicio: object = None
+    retomada: object = None
+    acumulado: float = 0.0
+
+    def tempo_pausado(self, agora):
+        return self.acumulado + (max(0.0, agora-self.inicio) if self.inicio is not None else 0.0)
+
+    def iniciar(self, agora):
+        return replace(self, ciclo=self.ciclo+1, inicio=agora, retomada=None)
+
+    def retomar(self, agora):
+        return replace(self, acumulado=self.tempo_pausado(agora), inicio=None, retomada=agora)
+
+
 class HomeStatusRecuperado(RuntimeError):
     """Jog cancelado e repouso confirmado pelo diagnostico; Home nao concluido."""
 
