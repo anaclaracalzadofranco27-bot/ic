@@ -144,6 +144,11 @@ TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
 
+
+class HomeStatusRecuperado(RuntimeError):
+    """Jog cancelado e repouso confirmado pelo diagnostico; Home nao concluido."""
+
+
 VOLTAR_ORIGEM = True
 
 RELE_ATIVO_ALTO = False
@@ -1866,7 +1871,8 @@ class ControladorGRBL:
                         continue
                     registrar_terminal("RX","Diagnostico: descartado " + linha,"aviso")
                     if linha.startswith("Grbl ") and self._registrar_banner_nolock(linha,epoch):
-                        return True
+                        # Banner confirma reinicio, nao confirma repouso apos Jog.
+                        return not cancelar_jog
                     if not linha.startswith(("<","ALARM:","[MSG:")):
                         raise RuntimeError("Linha inesperada antes do diagnostico: " + linha)
                     silencio = time.perf_counter()+0.25
@@ -2762,6 +2768,11 @@ class ControladorGRBL:
         return False, status
 
     def invalidar_home_xy(self, motivo="Referencia XY invalidada", estado_grbl=None):
+        """Publica posicao invalida na sessao atual e desarma a referencia.
+
+        As duas chamadas em parar_grbl delimitam a troca de sessao;
+        nenhuma escreve comandos ou espera resposta da porta serial.
+        """
         with self._estado_lock:
             self._invalidar_leitura_posicao(descartar_wco=True, estado=estado_grbl)
             self._desarmar_referencia(motivo)
@@ -2783,6 +2794,8 @@ class ControladorGRBL:
 
     def _aguardar_idle_home(self):
         """Aguarda transicao normal Jog/Run -> Idle, sem emitir movimento."""
+        if operacao_cancelada() or _job_pausado:
+            raise RuntimeError("Home XY cancelado pelo operador/Hold.")
         limite = time.monotonic() + 6.0
         status = self.status_pre_home()
         aviso = False
@@ -2808,23 +2821,41 @@ class ControladorGRBL:
                                           prazo_apos_envio=True)
 
     def _status_home_xy(self, parado=False):
-        """Espera longa somente sem jog pendente; nunca usa Pn antigo."""
+        """Confirma report atual; nunca usa Pn antigo nem retoma apos perder status."""
         if operacao_cancelada() or _job_pausado:
             raise RuntimeError("Home XY cancelado pelo operador/Hold.")
         if parado:
             return self._aguardar_idle_home()
+        epoch = self._serial_epoch
+        if not self._serial_sincronizada:
+            raise RuntimeError("Home XY: sessao serial nao sincronizada durante movimento.")
+        inicio = time.perf_counter()
         status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
                                       prazo_apos_envio=True)
+        leitura = self.capturar_posicao()
+        if operacao_cancelada() or _job_pausado:
+            raise RuntimeError("Home XY cancelado pelo operador/Hold.")
+        if epoch != self._serial_epoch:
+            raise RuntimeError("Home XY: sessao serial mudou durante movimento; busca interrompida.")
         if status:
             if not status.startswith(("<Idle", "<Jog")):
                 raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
-            leitura = self.capturar_posicao()
-            if leitura.mpos_valido and leitura.recente() and leitura.ultimo_status_raw == status:
+            if (self._serial_sincronizada and leitura.sincronizada
+                    and leitura.sessao == epoch and leitura.status_valido
+                    and leitura.mpos_valido and leitura.recente()
+                    and leitura.ultimo_status_raw == status):
                 return status
-        ultimo = self.capturar_posicao().ultimo_status_raw or "nenhum"
+        ultimo = leitura.ultimo_status_raw or "nenhum"
+        motivo = "sem report completo/aceito" if not status else "report sem MPos atual confirmada"
+        detalhe = (f" Motivo: {motivo}; consulta={self._status_seq}; "
+                   f"espera total={time.perf_counter()-inicio:.3f}s; "
+                   f"prazo de resposta={TIMEOUT_STATUS_HOME_MOV_S:.3f}s; "
+                   f"pendente={self._status_pendente}; sessao={epoch}; "
+                   f"sincronizada={self._serial_sincronizada}; "
+                   f"buffer={len(self._rx_buffer)} bytes. Ultimo status: {ultimo}")
         if not operacao_cancelada() and self.recuperar_perda_status_home():
-            raise RuntimeError("Status perdido durante Home; Jog cancelado e comunicacao recuperada. Confira parada fisica e inicie novo Home. Ultimo status: " + ultimo)
-        raise RuntimeError("Status GRBL nao confirmado durante Home; busca interrompida. Confira USB/alimentacao e parada fisica. Ultimo status: " + ultimo)
+            raise HomeStatusRecuperado("Status perdido durante Home; Jog cancelado e comunicacao recuperada. Confira parada fisica e inicie novo Home." + detalhe)
+        raise RuntimeError("Status GRBL nao confirmado durante Home; busca interrompida. Confira USB/alimentacao e parada fisica." + detalhe)
 
 
     def _jog_passo_xy_home(self, deslocamentos, feed, passo_max=5.0,
@@ -3304,7 +3335,7 @@ class ControladorGRBL:
             # Usa a mesma parada de abortamento; nao repete a busca.
             # Recuperacao bem-sucedida ja cancelou Jog e confirmou dois Idle.
             # Nao apagar uma sessao recuperada por reset desnecessario.
-            recuperada = ("Jog cancelado e comunicacao recuperada." in erro)
+            recuperada = isinstance(exc, HomeStatusRecuperado)
             if busca_iniciada and not operacao_cancelada() and not recuperada:
                 self.parar_grbl()
             return False, erro
