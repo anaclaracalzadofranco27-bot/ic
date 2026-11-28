@@ -1160,7 +1160,7 @@ async function atualizarStatus() {
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
     document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
-    const confirmarHome = !st.simulado && posicaoValida && st.estado_grbl === 'Idle'
+    const confirmarHome = !st.simulado && posicaoValida && String(st.estado_grbl).toUpperCase() === 'IDLE'
       && !st.home_xy?.ativo && !st.job?.ativo && !st.coord?.pino_ref_confirmado
       && Math.hypot(st.wpos[0],st.wpos[1]) <= 0.20 && !st.pinos_ativos;
     document.getElementById('v44-confirmar-primeiro').style.display = confirmarHome ? '' : 'none';
