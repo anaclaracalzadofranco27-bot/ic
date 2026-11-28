@@ -2879,8 +2879,10 @@ class ControladorGRBL:
                     "XY-": (-1, -1), "XY+": (1, 1)}
         if (seguranca_confirmada is not True or not isinstance(direcao, str)
                 or direcao not in sentidos or isinstance(distancia, bool) or isinstance(feed, bool)
-                or distancia not in (0.5, 1.0, 2.0) or feed not in (30, 60, 120)):
+                or distancia not in (0.5, 1.0, 2.0, 10.0) or feed not in (30, 60, 120)):
             return False, "Confirme a bancada e selecione deslocamento e velocidade permitidos.", None
+        if distancia == 10.0 and (direcao.startswith("XY") or feed > 60):
+            return False, "Teste de 10 mm: selecione apenas um eixo e velocidade de 30 ou 60 mm/min.", None
         if not reservar_operacao("manual"):
             return False, "Maquina ocupada.", None
         tentou = False
@@ -5250,12 +5252,12 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
             <div class="card-title">Diagnóstico físico XY</div>
             <div style="font-size:11px;color:var(--muted)">Teste individual antes do Home. Sentidos nativos GRBL (X−/Y− são os sentidos de busca). Distância comandada, não medida.</div>
             <div class="grid-2">
-              <div><label for="diag-distancia">Distância por eixo (mm)</label><select id="diag-distancia"><option value="0.5">0,5</option><option value="1" selected>1</option><option value="2">2</option></select></div>
+              <div><label for="diag-distancia">Distância por eixo (mm)</label><select id="diag-distancia"><option value="0.5">0,5</option><option value="1" selected>1</option><option value="2">2</option><option value="10">10 (um eixo)</option></select></div>
               <div><label for="diag-feed">Velocidade (mm/min)</label><select id="diag-feed"><option value="30">30</option><option value="60" selected>60</option><option value="120">120</option></select></div>
             </div>
             <label style="display:flex;align-items:flex-start;gap:6px;font-size:11px;margin:8px 0">
               <input type="checkbox" id="diag-fisico-confirmacao" style="width:auto;flex-shrink:0">
-              <span>Confirmo Z isolado, cabeçote longe das extremidades, percurso livre com ampla folga, pessoas afastadas e emergência elétrica independente testada e ao alcance. Confirmar antes de cada teste.</span>
+              <span>Confirmo Z isolado, cabeçote longe das extremidades, percurso livre com folga maior que a distância selecionada, pessoas afastadas e emergência elétrica independente testada e ao alcance. Confirmar antes de cada teste.</span>
             </label>
             <div class="grid-2" id="diag-fisico-botoes">
               <button class="btn" onclick="testarFisicoXY('X-')">X−</button>
@@ -5537,6 +5539,9 @@ async function testarFisicoXY(direcao) {
     resultado.textContent = 'Não enviado: marque a confirmação de segurança antes do teste.'; return;
   }
   confirmacao.checked = false;
+  if (distancia === 10 && (direcao.startsWith('XY') || feed > 60)) {
+    resultado.textContent = 'Não enviado: 10 mm exige um único eixo e velocidade de 30 ou 60 mm/min.'; return;
+  }
   diagFisicoEmCurso = true;
   atualizarControlesDiagFisico();
   document.getElementById('diag-fisico-parada').textContent = '';
