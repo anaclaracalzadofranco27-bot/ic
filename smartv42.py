@@ -4669,6 +4669,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   .conteudo-abas { flex:1; min-height:0; overflow-y:auto; }
   .painel-aba { display:flex; flex-direction:column; gap:8px; }
   .painel-aba[hidden] { display:none; }
+  .secao-operacao { display:flex; flex-direction:column; gap:8px; }
   .card {
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -4792,11 +4793,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 <div class="workspace">
   <aside class="sidebar" role="tablist" aria-label="Seções da máquina" aria-orientation="vertical">
     <button class="nav-btn active" id="tab-operacao" role="tab" aria-selected="true" aria-controls="aba-operacao" onclick="abrirAba('operacao')">▦ Operação</button>
-    <button class="nav-btn" id="tab-posicionamento" role="tab" aria-selected="false" aria-controls="aba-posicionamento" onclick="abrirAba('posicionamento')">↔ Posicionamento XY</button>
-    <button class="nav-btn" id="tab-area" role="tab" aria-selected="false" aria-controls="aba-area" onclick="abrirAba('area')">▧ Área de plotagem</button>
-    <button class="nav-btn" id="tab-z" role="tab" aria-selected="false" aria-controls="aba-z" onclick="abrirAba('z')">▤ Cabeçote Z</button>
     <button class="nav-btn" id="tab-simulacao" role="tab" aria-selected="false" aria-controls="aba-simulacao" hidden onclick="abrirAba('simulacao')">◇ Simulação</button>
-    <button class="nav-btn" id="tab-config" role="tab" aria-selected="false" aria-controls="aba-config" onclick="abrirAba('config')">⚙ Configurações</button>
   </aside>
 
   <section class="left-panel">
@@ -4844,8 +4841,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div class="row"><button class="btn btn-sky" onclick="testarXY44()">Testar imagem somente XY</button></div>
 
         </div>
-      </div>
-      <div id="aba-posicionamento" class="painel-aba" role="tabpanel" aria-labelledby="tab-posicionamento" hidden>
+        <section class="secao-operacao" id="sec-posicionamento" aria-label="Posicionamento XY">
     <div class="card" style="border-color:#10b981;">
       <div class="card-title">Mover para coordenadas XY</div>
       <div class="row"><span>X</span><input type="number" id="v44-x" value="-170" step="0.1"><span>Y</span><input type="number" id="v44-y" value="120" step="0.1"><button class="btn btn-sky" onclick="irXY44()">Mover para XY</button></div>
@@ -4879,8 +4875,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
 
 
-      </div>
-      <div id="aba-area" class="painel-aba" role="tabpanel" aria-labelledby="tab-area" hidden>
+        </section>
+        <section class="secao-operacao" id="sec-area" aria-label="Área de plotagem">
     <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
     <div class="card" style="border-color:#38bdf8;">
       <div class="card-title">
@@ -4903,8 +4899,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
 
 
-      </div>
-      <div id="aba-z" class="painel-aba" role="tabpanel" aria-labelledby="tab-z" hidden>
+        </section>
+        <section class="secao-operacao" id="sec-z" aria-label="Cabeçote Z">
     <div class="card">
       <div class="card-title">Cabeçote Z</div>
       <div id="estado-modo-z" style="font-size:10px;color:var(--accent);margin-bottom:6px;">Cabeçote Z em repouso</div>
@@ -4939,6 +4935,48 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <button class="btn btn-emerald" style="width:100%;margin-top:4px;" onclick="salvarConfigCabecote()">Aplicar parâmetros Z</button>
     </div>
+        </section>
+        <section class="secao-operacao" id="sec-config" aria-label="Configurações">
+    <!-- PORTAS USB -->
+    <div class="card">
+      <div class="card-title">
+        <span>Conexões USB</span>
+        <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
+      </div>
+      <div class="row">
+        <select id="sel-porta-grbl">
+          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
+          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
+          <option value="SIMULADO">GRBL: SIMULADO</option>
+        </select>
+        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
+      </div>
+    </div>
+
+
+        <div class="card">
+          <div class="card-title">Velocidade XY</div>
+          <div class="row">
+            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
+            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
+            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">Diagnóstico GRBL</div>
+        <div class="dro-axis" style="font-size:11px;color:var(--muted);">
+          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
+          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
+        </div>
+
+          <div class="grid-2" style="margin-top:8px;">        <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
+        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
+</div>
+          <button class="btn" onclick="abrirModal('modal-grbl')">Parâmetros GRBL ($$)</button>
+        </div>
+        </section>
       </div>
       <div id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden>
         <div class="card">
@@ -4985,47 +5023,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           </div>
           <pre class="diag-trafego" id="diag-trafego" aria-label="Histórico da comunicação virtual">Sem tráfego.</pre>
           <div style="font-size:10px;color:var(--muted);margin-top:5px">Últimos 400 eventos. TX = Python → placa virtual; RX = placa → Python; SIM = falha injetada.</div>
-        </div>
-      </div>
-      <div id="aba-config" class="painel-aba" role="tabpanel" aria-labelledby="tab-config" hidden>
-    <!-- PORTAS USB -->
-    <div class="card">
-      <div class="card-title">
-        <span>Conexões USB</span>
-        <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
-      </div>
-      <div class="row">
-        <select id="sel-porta-grbl">
-          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
-          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
-          <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
-          <option value="SIMULADO">GRBL: SIMULADO</option>
-        </select>
-        <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
-      </div>
-    </div>
-
-
-        <div class="card">
-          <div class="card-title">Velocidade XY</div>
-          <div class="row">
-            <label for="inp-feed" style="font-size:11px;">Feed (mm/min)</label>
-            <input type="number" id="inp-feed" value="900" step="0.001" min="50" max="20000">
-            <button class="btn btn-emerald" onclick="salvarFeedXY()">Aplicar</button>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-title">Diagnóstico GRBL</div>
-        <div class="dro-axis" style="font-size:11px;color:var(--muted);">
-          <div>MPos nativo X: <span id="dro-mx" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>MPos nativo Y: <span id="dro-my" style="color:#cbd5e1;">0.00 mm</span></div>
-          <div>G54 nativo X: <span id="dro-gx">0.00 mm</span></div>
-        </div>
-
-          <div class="grid-2" style="margin-top:8px;">        <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
-        <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
-</div>
-          <button class="btn" onclick="abrirModal('modal-grbl')">Parâmetros GRBL ($$)</button>
         </div>
       </div>
     </div>
@@ -5181,6 +5178,7 @@ function renderDiagTrafego() {
 function renderDiagnostico(st) {
   const d = st.diagnostico_simulacao;
   const tab = document.getElementById('tab-simulacao');
+  if (!tab || !document.getElementById('aba-simulacao')) return;
   tab.hidden = !d;
   if (!d) {
     ultimoDiag = null;
