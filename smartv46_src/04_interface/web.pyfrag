@@ -275,14 +275,14 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; requer novo Home após a parada.">■ Abortar</button>
       </div>
 
-      <div class="grid-2" style="margin:6px 0">
-        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="2" style="width:100%" /></label>
-        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
-      </div>
       <div class="home-acoes">
         <button id="btn-home-xy" class="btn btn-purple" onclick="homeAutomatico()" title="Início imediato: percurso livre, drivers alimentados e parada elétrica independente disponível. Busca X/Y, Z desligado.">⌂ Home XY</button>
         <button class="btn btn-amber" onclick="acaoUGS('unlock')">Desbloquear alarme</button>
         <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
+      </div>
+      <div class="grid-2" style="margin:6px 0">
+        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="2" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
       </div>
 
     </div>
