@@ -203,6 +203,21 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual(m.primeiro_deslocamento_programa(programa)[0], list(m.ponto_home_xy()))
         self.assertIn("desenharPrimeiroDeslocamento", m.HTML_CONCEITUAL)
 
+    def test_controles_home_e_area_compactos(self):
+        html = m.HTML_CONCEITUAL
+        fixos = html.split('<div class="controles-fixos">',1)[1].split('<div class="conteudo-abas">',1)[0]
+        self.assertIn('id="home-recuo-x"', fixos)
+        self.assertIn('id="home-recuo-y"', fixos)
+        self.assertIn('id="v44-confirmar-primeiro"', fixos)
+        self.assertNotIn('id="v44-ref"', fixos)
+        self.assertNotIn('id="lbl-avisos"', fixos)
+        self.assertNotIn('Encaixe automático na área definida.', html)
+        self.assertNotIn('Área ativa (', html)
+        self.assertIn('Abrir Terminal G-CODE', html)
+        self.assertIn('Parar Jog', html)
+        for el in ('v44-ref', 'lbl-avisos', 'estado-modo-z', 'lbl-status-janela'):
+            self.assertEqual(html.count(f'id="{el}"'), 1)
+
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
         for aba in ('operacao', 'posicionamento', 'area', 'z', 'config'):
