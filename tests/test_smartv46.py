@@ -547,7 +547,9 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
         ajustada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
         self.assertEqual((ajustada.recuo,ajustada.recuo_y),(3.5,7.5))
-        for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":0},{"recuo":21},{"recuo_y":float("nan")},
+        ampliada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=100,recuo_y=75)
+        self.assertEqual((ampliada.recuo,ampliada.recuo_y),(100,75))
+        for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":0},{"recuo":101},{"recuo_y":float("nan")},
                          {"coord_x":1},{"curso_x":301},{"feed":float("nan")}):
             with self.subTest(invalido=invalido), self.assertRaises(ValueError):
                 m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,**invalido)
@@ -559,15 +561,16 @@ class SmartV46Tests(unittest.TestCase):
         handler = Mock()
         with patch.object(m, 'iniciar_home_xy_em_background', return_value=(True, 'ok')) as iniciar:
             m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
-                {'seguranca_confirmada': True, 'recuo_x': 3.5, 'recuo_y': 7.5})
-            self.assertEqual(iniciar.call_args.kwargs['recuo'], 3.5)
-            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 7.5)
+                {'seguranca_confirmada': True, 'recuo_x': 35.5, 'recuo_y': 100})
+            self.assertEqual(iniciar.call_args.kwargs['recuo'], 35.5)
+            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 100)
             m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
                 {'seguranca_confirmada': True, 'recuo_x': 0, 'recuo_y': 7.5})
             self.assertEqual(iniciar.call_count, 1)
         html = m.HTML_CONCEITUAL
         self.assertIn('id="home-recuo-x"', html)
-        self.assertIn('id="home-recuo-y"', html)
+        self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100"', html)
+        self.assertIn('id="home-recuo-x" type="number" min="0.1" max="100"', html)
         funcao = html.split('async function homeAutomatico() {', 1)[1].split('async function irXY44()', 1)[0]
         self.assertNotIn('confirm(', funcao)
         self.assertIn('recuo_x:x,recuo_y:y', funcao)
