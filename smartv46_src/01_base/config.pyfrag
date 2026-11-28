@@ -167,8 +167,6 @@ _input_hw_onnx = (513, 513)
 _processo_atual = psutil.Process(os.getpid()) if psutil else None
 
 RE_PINOS_GRBL = re.compile(r"Pn:([A-Za-z]+)")
-RE_FS_GRBL = re.compile(r"FS:\s*(\d+\.?\d*),(\d+\.?\d*)")
-RE_OV_GRBL = re.compile(r"Ov:\s*(\d+),(\d+),(\d+)")
 
 ALARMES_GRBL = {
     "1": "fim de curso (hard limit) acionado",

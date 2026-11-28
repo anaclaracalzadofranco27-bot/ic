@@ -20,12 +20,12 @@
         return self._atualizar_posicao(**campos)
 
     def posicao_trabalho_confirmada(self, leitura=None):
-        leitura = self.capturar_posicao() if leitura is None else leitura
         atual = self.capturar_posicao()
+        leitura = atual if leitura is None else leitura
         return (leitura is atual and self._serial_sincronizada
                 and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
 
-    def _leitura_home_valida(self, leitura, status, mpos_home, coord_xy):
+    def _leitura_home_valida(self, leitura, status, mpos_home):
         """Valida G54 sem enviar comandos nem publicar nova posicao."""
         return (leitura.ultimo_status_raw == status
                 and leitura.sessao == self._serial_epoch and self._serial_sincronizada
@@ -34,13 +34,13 @@
                 and leitura.estado == "IDLE" and not any(p in leitura.pinos_pn for p in "XY")
                 and all(abs(leitura.mpos[i]-mpos_home[i]) <= 0.15 for i in (0,1))
                 and all(abs(leitura.wco[i]-mpos_home[i]) <= 0.15 for i in (0,1))
-                and all(abs(leitura.wpos[i]-coord_xy[i]) <= 0.15 for i in (0,1)))
+                and all(abs(v) <= 0.15 for v in leitura.wpos[:2]))
 
-    def _confirmar_home_posicao(self, leitura, status, mpos_home, coord_xy):
+    def _confirmar_home_posicao(self, leitura, status, mpos_home):
         """Revalida a mesma leitura sob lock antes de confirmar G54."""
         with self._estado_lock:
             if (leitura is not self._posicao or operacao_cancelada()
-                    or not self._leitura_home_valida(leitura, status, mpos_home, coord_xy)):
+                    or not self._leitura_home_valida(leitura, status, mpos_home)):
                 return False
             self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
             return True
@@ -118,7 +118,6 @@
                 self._atualizar_posicao(
                     estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
                     mpos=mp if mp is not None else (0.0,0.0,0.0),
-                    wpos_grbl=wp if wp is not None else (0.0,0.0,0.0),
                     wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
                     mpos_valido=mp is not None, wpos_valido=wp is not None,
                     wco_valido=wco is not None, status_valido=True,
@@ -127,13 +126,5 @@
             except (ValueError, OverflowError):
                 self._invalidar_leitura_posicao()
                 return False
-            m_fs = RE_FS_GRBL.search(linha)
-            if m_fs:
-                self.fs_atual = [float(m_fs.group(1)), float(m_fs.group(2))]
-            m_ov = RE_OV_GRBL.search(linha)
-            if m_ov:
-                self.feed_override = int(m_ov.group(1))
-                self.rapid_override = int(m_ov.group(2))
-                self.spindle_override = int(m_ov.group(3))
             return True
 

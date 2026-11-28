@@ -6,7 +6,6 @@ class EstadoPosicaoGRBL:
     sincronizada: bool = False
     estado: str = "SEM REFERENCIA"
     mpos: tuple = (0.0, 0.0, 0.0)
-    wpos_grbl: tuple = (0.0, 0.0, 0.0)
     wpos: tuple = (0.0, 0.0, 0.0)
     wco: tuple = (0.0, 0.0, 0.0)
     mpos_valido: bool = False
@@ -53,10 +52,6 @@ class ControladorGRBL:
         self._estado_lock = threading.RLock()
         self._posicao = EstadoPosicaoGRBL()
         self.wcs_ativo = "G54"
-        self.feed_override = 100
-        self.rapid_override = 100
-        self.spindle_override = 100
-        self.fs_atual = [0.0, 0.0]
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
         self.modo_simulacao = False

@@ -517,7 +517,7 @@
                 if not estado.startswith("<Idle") or any(e in pinos_ativos(estado) for e in "XY"):
                     raise RuntimeError("GRBL nao confirmou Idle e chaves livres apos gravar G54.")
                 leitura = self.capturar_posicao()
-                if self._leitura_home_valida(leitura, estado, mpos_home, (coord_x, coord_y)):
+                if self._leitura_home_valida(leitura, estado, mpos_home):
                     break
                 if time.monotonic() >= prazo_origem:
                     raise RuntimeError("G54 nao confirmado por MPos/WCO/WPos novos. Refaca Home; movimento bloqueado.")
@@ -525,7 +525,7 @@
             with _job_lock:
                 if operacao_cancelada() or _paradas_em_curso:
                     raise RuntimeError("Home cancelado antes de confirmar G54.")
-                if not self._confirmar_home_posicao(leitura, estado, mpos_home, (coord_x, coord_y)):
+                if not self._confirmar_home_posicao(leitura, estado, mpos_home):
                     raise RuntimeError("Leitura G54 mudou antes de confirmar Home.")
                 self._assinatura_home_xy = (direcao_x,direcao_y,recuo,recuo_y)
                 self.home_xy_estado.update({"concluido": True, "fase": "Home XY concluido", "erro": "", "eixo": ""})

@@ -689,14 +689,14 @@ class SmartV46Tests(unittest.TestCase):
         self.assertTrue(grbl._parse_status(status))
         leitura = grbl.capturar_posicao()
         with patch.object(m,'operacao_cancelada',return_value=False):
-            self.assertTrue(grbl._leitura_home_valida(leitura,status,(5,15),(0,0)))
-            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(6,15),(0,0)))
+            self.assertTrue(grbl._leitura_home_valida(leitura,status,(5,15)))
+            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(6,15)))
             self.assertTrue(grbl._parse_status(status))
-            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(5,15),(0,0)))
+            self.assertFalse(grbl._confirmar_home_posicao(leitura,status,(5,15)))
             atual = grbl.capturar_posicao()
             with patch.object(m,'operacao_cancelada',return_value=True):
-                self.assertFalse(grbl._confirmar_home_posicao(atual,status,(5,15),(0,0)))
-            self.assertTrue(grbl._confirmar_home_posicao(atual,status,(5,15),(0,0)))
+                self.assertFalse(grbl._confirmar_home_posicao(atual,status,(5,15)))
+            self.assertTrue(grbl._confirmar_home_posicao(atual,status,(5,15)))
             self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_snapshot_referencia_invalidada_e_sem_wco_novo(self):
@@ -735,6 +735,34 @@ class SmartV46Tests(unittest.TestCase):
         self.assertIn('leitura = _grbl_global.capturar_posicao()', fonte)
         self.assertIn('"wpos": leitura.wpos if posicao_valida else None', fonte)
         self.assertNotIn('_grbl_global.wpos', fonte)
+        for campo in ('revisao_posicao','sessao_serial','mpos_valido','wpos_valido',
+                      'wco_valido','wpos_grbl','mpos','wco','wcs'):
+            self.assertNotIn(f'"{campo}":', fonte)
+        for campo in ('posicao_valida','status_recente','serial_sincronizada',
+                      'pinos_ativos','home_xy','diagnostico_simulacao'):
+            self.assertIn(f'"{campo}":', fonte)
+
+    def test_report_sem_telemetria_ugs_obsoleta(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:150,48,0,0|WCO:0,0,0,0|FS:200,0|Ov:100,50,100>'))
+        leitura = grbl.capturar_posicao()
+        self.assertEqual(leitura.wpos, (-150,48,0))
+        self.assertEqual(leitura.mpos, (150,48,0))
+        self.assertFalse(hasattr(leitura, 'wpos_grbl'))
+        for campo in ('fs_atual','feed_override','rapid_override','spindle_override'):
+            self.assertFalse(hasattr(grbl, campo))
+        for regex in ('RE_FS_GRBL','RE_OV_GRBL'):
+            self.assertFalse(hasattr(m, regex))
+
+    def test_posicao_confirmada_captura_uma_vez(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0|WCO:5,15,0>'))
+        grbl._atualizar_posicao(home_xy_referenciado=True,wco_home_xy=(5,15))
+        with patch.object(grbl,'capturar_posicao',wraps=grbl.capturar_posicao) as captura:
+            self.assertTrue(grbl.posicao_trabalho_confirmada())
+            captura.assert_called_once()
 
     def test_home_config_unica_sem_sentido_incompativel(self):
         cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
