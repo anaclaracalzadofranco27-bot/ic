@@ -5328,6 +5328,9 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           </div>
           <span id="info-progresso" style="color:var(--accent);">Pronto</span>
         </div>
+        <div id="mapa-cabecote" style="display:flex;align-items:center;gap:7px;padding:4px 8px;font-size:11px;color:#cbd5e1;">
+          <span style="color:#f8fafc;font-size:18px;line-height:1" aria-hidden="true">⊕</span><span id="mapa-cabecote-pos">Cabeçote: posição indisponível</span>
+        </div>
         <div class="canvas-wrap">
           <canvas id="canvas-matriz" width="620" height="620"></canvas>
         </div>
@@ -5773,9 +5776,10 @@ function desenharMatriz() {
   ctx.fillStyle = '#070b16';
   ctx.fillRect(0, 0, W, H);
 
-  if (!estadoMatriz || !estadoMatriz.length) return;
-  const rows = estadoMatriz.length;
-  const cols = estadoMatriz[0].length;
+  // A posição do cabeçote também deve aparecer sem imagem carregada.
+  const rows = estadoMatriz?.length || 100;
+  const cols = estadoMatriz?.[0]?.length || 100;
+  atualizarLegendaCabecote();
   const cores = ['#0f172a', '#1e3a8a', '#1d4ed8', '#0284c7', '#0891b2', '#0d9488', '#10b981', '#f59e0b', '#f43f5e'];
 
   if (!modoVista3D) {
@@ -5809,7 +5813,7 @@ function desenharMatriz() {
     } else {
       for (let y = 0; y < rows; y++) {
         for (let x = 0; x < cols; x++) {
-          const nv = estadoMatriz[y][x] || 0;
+          const nv = estadoMatriz?.[y]?.[x] || 0;
           if (nv === 0) continue;
           ctx.fillStyle = cores[Math.min(8, nv)];
           ctx.fillRect(pad + x * cellW, pad + y * cellH, Math.max(1.5, cellW - 0.4), Math.max(1.5, cellH - 0.4));
@@ -5859,11 +5863,7 @@ function desenharMatriz() {
     ctx.restore();
     if (posCabecote.valido) {
       const [cx,cy] = projetar(posCabecote.x_mm,posCabecote.y_mm);
-      ctx.strokeStyle = '#f43f5e';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 7, 0, Math.PI * 2);
-      ctx.stroke();
+      desenharCabecote(ctx, cx, cy);
     }
   } else {
     const cx0 = W * 0.5, cy0 = H * 0.16;
@@ -5882,7 +5882,7 @@ function desenharMatriz() {
       for (const [x,y,nv] of previaGcode.pontos_z_continuos) desenharPino(x,y,nv);
     } else {
       for (let y=0;y<rows;y++) for (let x=0;x<cols;x++) {
-        const nv=estadoMatriz[y][x] || 0;
+        const nv=estadoMatriz?.[y]?.[x] || 0;
         if (nv>0) desenharPino(x,y,nv);
       }
     }
@@ -5898,9 +5898,45 @@ function desenharMatriz() {
     ctx.font='11px monospace';ctx.fillText('Home / pino (0,0)',hx+8,hy+14);
     if (posCabecote.valido) {
       const [cx,cy]=isoXY(posCabecote.x_mm,posCabecote.y_mm);
-      ctx.strokeStyle='#f43f5e';ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.stroke();
+      desenharCabecote(ctx, cx, cy);
     }
   }
+}
+
+function atualizarLegendaCabecote() {
+  const el = document.getElementById('mapa-cabecote-pos');
+  if (!el) return;
+  const valido = posCabecote.valido && [posCabecote.x_mm,posCabecote.y_mm].every(Number.isFinite);
+  el.textContent = valido
+    ? 'Cabeçote ' + (posCabecote.simulado ? '(simulado)' : '(GRBL)') +
+      ': X ' + posCabecote.x_mm.toFixed(2) + ' mm · Y ' + posCabecote.y_mm.toFixed(2) + ' mm'
+    : 'Cabeçote: posição indisponível · ' + (posCabecote.motivo || 'aguardando leitura');
+  el.style.color = valido ? '#f8fafc' : '#fbbf24';
+}
+
+function desenharCabecote(ctx, cx, cy) {
+  if (![cx,cy].every(Number.isFinite)) return;
+  const W = ctx.canvas.width, H = ctx.canvas.height;
+  if (cx < 0 || cy < 0 || cx > W || cy > H) {
+    const el = document.getElementById('mapa-cabecote-pos');
+    if (el) el.textContent += ' · fora do visor';
+    return;
+  }
+  // Desenha a mira na coordenada reportada, sem snap nem clamp.
+  ctx.save();
+  ctx.translate(cx,cy);
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(0,0,10,0,Math.PI*2);
+  ctx.moveTo(-17,0);ctx.lineTo(-5,0);
+  ctx.moveTo(5,0);ctx.lineTo(17,0);
+  ctx.moveTo(0,-17);ctx.lineTo(0,-5);
+  ctx.moveTo(0,5);ctx.lineTo(0,17);
+  ctx.strokeStyle='#070b16';ctx.lineWidth=6;ctx.stroke();
+  ctx.strokeStyle='#f8fafc';ctx.lineWidth=2.5;ctx.stroke();
+  ctx.beginPath();ctx.arc(0,0,3,0,Math.PI*2);
+  ctx.fillStyle='#f8fafc';ctx.fill();
+  ctx.restore();
 }
 
 function desenharPrimeiroDeslocamento(ctx, projetar) {
@@ -5992,7 +6028,8 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     renderDiagnostico(st);
-    const posicaoValida = st.posicao_valida === true;
+    const posicaoValida = st.posicao_valida === true && Array.isArray(st.wpos)
+      && st.wpos.slice(0,2).length === 2 && st.wpos.slice(0,2).every(Number.isFinite);
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
@@ -6017,6 +6054,8 @@ async function atualizarStatus() {
 
     posCabecote = {
       valido: posicaoValida,
+      simulado: st.simulado === true,
+      motivo: !st.status_recente ? 'sem leitura atual' : !st.home_xy?.referenciado ? 'execute Home XY' : 'posição não confirmada',
       x_mm: posicaoValida ? st.wpos[0] : null,
       y_mm: posicaoValida ? st.wpos[1] : null,
       x_idx: posicaoValida && st.idx ? st.idx[0] : null,
@@ -6043,6 +6082,7 @@ async function atualizarStatus() {
     desenharMatriz();
   } catch (e) {
     posCabecote.valido = false;
+    posCabecote.motivo = 'sem comunicação';
     document.getElementById('dro-wx').textContent = 'Sem leitura';
     document.getElementById('dro-wy').textContent = 'Sem leitura';
     document.getElementById('grbl-state-badge').textContent = 'Sem comunicação';
