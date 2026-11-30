@@ -1557,7 +1557,7 @@ class SmartV46Tests(unittest.TestCase):
             ok,msg=grbl.executar_home_xy_chaves(**vars(cfg))
             self.assertFalse(ok,msg)
             self.assertIn('comunicacao recuperada',msg)
-            self.assertIn('prazo de resposta=0.500s',msg)
+            self.assertIn('prazo de resposta=5.000s',msg)
             self.assertIn('pendente=True',msg)
             self.assertEqual(sum(d.startswith(b'$J=') for d in enviados),1)
             self.assertIn(b'\x85',enviados)
@@ -1799,7 +1799,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertGreater(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
                 self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
-                self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,0.5)
+                self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,5.0)
 
     def test_z_reutiliza_xy_confirmado_e_reserva_serial(self):
         import threading
