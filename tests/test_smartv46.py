@@ -1324,18 +1324,20 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(grbl.ler_status_grbl(timeout=0.5,prazo_apos_envio=True,prazo_absoluto=time.monotonic()-1),'')
                 escrever.assert_not_called()
 
-    def test_home_sem_progresso_reportado_para_sem_reenviar_indefinidamente(self):
+    def test_home_busca_limita_curso_sem_depender_do_mpos(self):
         import threading
         grbl=m.ControladorGRBL()
-        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'HOME_TIMEOUT_SEM_PROGRESSO_S',0.08):
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
             self.assertTrue(grbl.conectar('SIMULADO'))
-            with patch.object(grbl.ser,'_atualizar_jogs'), patch.object(grbl,'parar_grbl',return_value=True) as parar, patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
-                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
-                self.assertFalse(ok)
-                self.assertIn("sem progresso",msg)
-                parar.assert_called_once()
+            grbl.ser.home_simulado_x=-100
+            grbl.ser.home_simulado_y=-100
+            with patch.object(grbl.ser,'_atualizar_jogs'), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True,curso_x=6,curso_y=6)
+                self.assertFalse(ok,msg)
+                self.assertIn("limite de curso",msg)
                 jogs=[x.args[0] for x in escrever.call_args_list if x.args[0].startswith(b'$J=')]
-                self.assertLessEqual(len(jogs),2)
+                self.assertEqual(len(jogs),2)
+                self.assertTrue(all(b'X-3.000 Y-3.000' in j for j in jogs))
 
     def test_diagnostico_apos_abortar_nao_libera_movimento(self):
         import threading
@@ -1535,38 +1537,29 @@ class SmartV46Tests(unittest.TestCase):
                     grbl._status_home_xy()
                 recuperar.assert_not_called()
 
-    def test_perda_status_home_cancela_e_recupera_sem_retomar(self):
+    def test_perda_status_home_recupera_idle_e_continua_busca(self):
         import threading
-        from unittest.mock import patch
         grbl=m.ControladorGRBL()
-        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_HOME_MOV_S',0.15):
             self.assertTrue(grbl.conectar('SIMULADO'))
             porta=grbl.ser
-            # A primeira perda ocorre antes das chaves; Y inicialmente ativo e ambiguo.
             porta.home_simulado_x=-6.0
             porta.home_simulado_y=-8.0
             enviados=[]
             original=porta.write
             def escrever(dado):
+                primeira_busca = dado.startswith(b'$J=') and not any(d.startswith(b'$J=') for d in enviados)
                 enviados.append(dado)
-                if dado.startswith(b'$J='):
+                if primeira_busca:
                     porta.perder_proximos_status=1
                 return original(dado)
             porta.write=escrever
-            cfg=m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
-            ok,msg=grbl.executar_home_xy_chaves(**vars(cfg))
-            self.assertFalse(ok,msg)
-            self.assertIn('comunicacao recuperada',msg)
-            self.assertIn('prazo de resposta=5.000s',msg)
-            self.assertIn('pendente=True',msg)
-            self.assertEqual(sum(d.startswith(b'$J=') for d in enviados),1)
+            ok,msg=grbl.executar_home_xy_chaves(seguranca_confirmada=True)
+            self.assertTrue(ok,msg)
             self.assertIn(b'\x85',enviados)
             self.assertNotIn(b'\x18',enviados)
-            self.assertTrue(grbl._serial_sincronizada)
-            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
-            self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
-            porta.write=original
-            self.assertTrue(grbl.executar_home_xy_chaves(**vars(cfg))[0])
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
 
     def test_cadencia_status_centralizada(self):
         import time, threading

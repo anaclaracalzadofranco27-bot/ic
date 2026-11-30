@@ -67,8 +67,8 @@
             status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
                                           prazo_apos_envio=True, prazo_absoluto=limite)
 
-    def _status_home_xy(self, parado=False, *, prazo=None, repouso=False):
-        """Report atual na sessao; perda em movimento nunca retoma Jog."""
+    def _status_home_xy(self, parado=False, *, prazo=None, repouso=False, recuperar_busca=False):
+        """Report atual; busca pode recuperar somente apos cancelar e confirmar Idle."""
         self._validar_sessao_home()
         if parado:
             if self._home_epoch is None:
@@ -119,6 +119,17 @@
                    f"buffer={len(self._rx_buffer)} bytes. Ultimo status: {ultimo}")
         if not repouso and not operacao_cancelada() and self.recuperar_perda_status_home():
             self._home_movimento_pendente = False
+            if recuperar_busca:
+                # Recuperacao cancela a fila e confirma Idle com duas amostras.
+                # A busca contabiliza o trecho inteiro, mesmo se cancelado.
+                self._home_epoch = self._serial_epoch
+                self._validar_sessao_home()
+                leitura = self.capturar_posicao()
+                status = leitura.ultimo_status_raw
+                if (leitura.estado == "IDLE" and self._leitura_atual_home(status, self._serial_epoch, leitura) is not None
+                        and (prazo is None or time.monotonic() < prazo)):
+                    registrar_log("Home: status recuperado em Idle; continuando busca pelas chaves.", "aviso")
+                    return status
             raise HomeStatusRecuperado("Status perdido durante Home; Jog cancelado e comunicacao recuperada. Confira parada fisica e inicie novo Home." + detalhe)
         raise RuntimeError(("Status GRBL nao confirmado em repouso; Home nao concluido." if repouso else
                             "Status GRBL nao confirmado durante Home; busca interrompida. Confira USB/alimentacao e parada fisica.") + detalhe)
@@ -151,7 +162,7 @@
         raise RuntimeError("Chave(s) " + "/".join(eixos) + " nao liberaram no prazo; Pn: " + " / ".join(amostras))
 
     def _recuar_chaves_home(self, eixos, direcoes, feed, recuos, fase, estado):
-        """Um unico recuo para X, Y ou XY; confirma MPos e liberacao."""
+        """Um unico recuo para X, Y ou XY; confirma repouso e liberacao das chaves."""
         eixos = tuple(e for e in ("X", "Y") if e in eixos)
         if not eixos:
             raise RuntimeError("Recuo Home sem eixo selecionado.")
@@ -173,70 +184,33 @@
                                    + ("" if cancelado else "; falha ao enviar Jog Cancel."))
             liberados.update(set(eixos).difference(ativos))
 
-        tolerancias = {}
         for e in eixos:
             passos_mm = float(self.config_eeprom["$100" if e == "X" else "$101"])
-            tol = min(HOME_TOL_RECUO_MM, abs(deslocamentos[e])*HOME_FRACAO_TOL_RECUO,
-                      max(HOME_RESOLUCAO_COMANDO_MM, 1.5/passos_mm+HOME_RESOLUCAO_COMANDO_MM))
             if abs(deslocamentos[e]) < 1.0/passos_mm:
                 raise RuntimeError("Recuo menor que um passo configurado: " + e)
-            tolerancias[e] = tol
-        def validar_recuo(mpos):
-            deltas = {e: mpos[i]-antes.mpos[i] for i,e in enumerate(("X","Y"))}
-            for e in ("X","Y"):
-                esperado = deslocamentos.get(e, 0.0)
-                delta = deltas[e]
-                if (esperado == 0 and abs(delta) > HOME_TOL_CURSO_MM
-                        or esperado != 0 and (delta * math.copysign(1, esperado) < -tolerancias[e]
-                                               or abs(delta) > abs(esperado)+tolerancias[e])):
-                    raise RuntimeError("Recuo fora do sentido/curso de " + e)
-            return deltas
-        def supervisionar_recuo(report):
-            verificar_pinos(report)
-            _, mp, _, _ = self._interpretar_report_grbl(report)
-            if mp is None:
-                raise RuntimeError("Recuo sem MPos durante ACK.")
-            validar_recuo(mp)
-        self._enviar_home(comando, leitura_home=antes, contato_home=supervisionar_recuo)
+        self._enviar_home(comando, leitura_home=antes, contato_home=verificar_pinos)
         prazo = time.monotonic() + max(HOME_TIMEOUT_ACK_S,
             self.estimar_timeout_xy(deslocamentos.get("X", 0), deslocamentos.get("Y", 0), feed))
         while time.monotonic() < prazo:
             estado = self._status_home_xy(prazo=prazo)
-            leitura = self.capturar_posicao()
             verificar_pinos(estado)
-            deltas = validar_recuo(leitura.mpos)
             if estado.startswith("<Idle"):
-                if not all(abs(deltas[e]-deslocamentos[e]) <= tolerancias[e] for e in eixos):
-                    raise RuntimeError("Recuo terminou sem deslocamento MPos esperado: " + str(deltas))
                 self._home_movimento_pendente = False
                 break
         else:
-            raise RuntimeError("Recuo nao confirmado pelo MPos; verifique mecanica e chaves.")
+            raise RuntimeError("Recuo nao terminou; verifique mecanica e chaves.")
         estado, amostras = self._confirmar_chaves_liberadas_home(eixos, estado)
-        final = self.capturar_posicao()
-        for i,e in enumerate(("X","Y")):
-            esperado = deslocamentos.get(e, 0.0)
-            tolerancia = tolerancias.get(e, HOME_TOL_CURSO_MM)
-            if abs(final.mpos[i]-antes.mpos[i]-esperado) > tolerancia:
-                raise RuntimeError("MPos mudou ou recuo nao confirmado: " + e)
         registrar_log("Home XY: chaves " + "/".join(eixos) + " liberadas; Pn: " + " / ".join(amostras), "ok")
         return estado
 
     def _buscar_xy_em_fluxo_home(self, pendentes, direcoes, cursos, percorrido, passo, feed, estado):
-        """Fila limitada por eixo; cancela toda a fila ao primeiro contato."""
-        leitura = self._leitura_atual_home(estado, self._serial_epoch)
-        if leitura is None or leitura.estado != "IDLE":
-            raise RuntimeError("Busca Home sem Idle atual.")
-        inicio = leitura.mpos[:2]
+        """Busca por Pn em trechos finitos, sem fila nem comparacao de MPos."""
         saldos = {e: cursos[e] - percorrido[e] for e in pendentes}
         planejado = dict.fromkeys(pendentes, 0.0)
-        limite_fila = HOME_FILA_SEGMENTOS * passo
         prazo = time.monotonic() + HOME_FATOR_PRAZO_BUSCA * math.hypot(*saldos.values()) * 60.0 / feed + HOME_MARGEM_BUSCA_S
         contatos = set()
         cancelado = False
-        ultimo_log = 0.0
-        ultimo_progresso = time.monotonic()
-        referencia_progresso = dict.fromkeys(pendentes, 0.0)
+        limite_trecho = prazo
 
         def detectar_contato(report):
             nonlocal cancelado
@@ -247,76 +221,44 @@
             if ativos:
                 contatos.update(ativos)
                 if not cancelado:
-                    if not self._cancelar_jog_home("Home XY: contato detectado, cancelar todos os jogs"):
-                        raise RuntimeError("Falha ao cancelar jog do Home no contato.")
+                    if not self._cancelar_jog_home("Home XY: contato detectado, cancelar Jog"):
+                        raise RuntimeError("Falha ao cancelar Jog do Home no contato.")
                     cancelado = True
 
-        def validar_progresso(mpos):
-            if mpos is None:
-                raise RuntimeError("Busca Home sem leitura atual.")
-            progresso = {e: direcoes[e]*(mpos["XY".index(e)]-inicio["XY".index(e)]) for e in pendentes}
-            if any(progresso[e] < -HOME_TOL_CURSO_MM or progresso[e] > planejado[e]+HOME_TOL_CURSO_MM
-                   or progresso[e] > saldos[e]+HOME_TOL_CURSO_MM for e in pendentes):
-                raise RuntimeError("Deslocamento Home fora do curso/sentido planejado.")
-            if any(abs(mpos["XY".index(e)]-inicio["XY".index(e)]) > HOME_TOL_CURSO_MM
-                   for e in "XY" if e not in pendentes):
-                raise RuntimeError("Eixo ja encontrado deslocou durante busca.")
-            return progresso
-
         while time.monotonic() < prazo:
-            progresso = validar_progresso(leitura.mpos if leitura is not None else None)
+            leitura = self._leitura_atual_home(estado, self._serial_epoch)
+            if leitura is None:
+                raise RuntimeError("Busca Home sem report atual.")
             detectar_contato(estado)
             if contatos:
-                limite_parada = time.monotonic() + HOME_TIMEOUT_TRANSICAO_S
-                while True:
-                    estado = self._status_home_xy(prazo=limite_parada)
-                    leitura = self._leitura_atual_home(estado, self._serial_epoch)
-                    progresso = validar_progresso(leitura.mpos if leitura is not None else None)
+                limite_parada = min(prazo, time.monotonic() + HOME_TIMEOUT_TRANSICAO_S)
+                while not estado.startswith("<Idle"):
+                    estado = self._status_home_xy(prazo=limite_parada, recuperar_busca=True)
                     detectar_contato(estado)
-                    if estado.startswith("<Idle"):
-                        self._home_movimento_pendente = False
-                        break
+                self._home_movimento_pendente = False
                 confirmados = set(pendentes).intersection(pinos_ativos(estado))
                 if not contatos.issubset(confirmados):
                     raise RuntimeError("Contato nao persistiu apos cancelar Jog: " + "/".join(sorted(contatos)))
-                return confirmados, estado, progresso
-
-            # Reabastece pela maior pendencia dos eixos, sem aumentar fila/curso.
-            # Usa o trecho nominal quando cabe e um trecho parcial apenas
-            # quando a reserva permite; nao emite comandos minusculos.
-            pendencia = max(max(0.0, planejado[e]-progresso[e]) for e in pendentes)
-            final = min(saldos[e]-planejado[e] for e in pendentes)
-            unidade = HOME_RESOLUCAO_COMANDO_MM
-            capacidade = max(0.0, limite_fila-pendencia)
-            trecho = math.floor(max(0.0, min(passo, final, capacidade))/unidade + 1e-9)*unidade
-            if any(progresso[e]-referencia_progresso[e] >= unidade for e in pendentes):
-                ultimo_progresso = time.monotonic()
-                referencia_progresso = dict(progresso)
-            if self._home_movimento_pendente and time.monotonic()-ultimo_progresso > HOME_TIMEOUT_SEM_PROGRESSO_S:
-                raise RuntimeError("Home sem progresso reportado pelo MPos; verifique movimento.")
-            if trecho >= max(unidade, min(passo*HOME_FRACAO_MIN_TRECHO, final)-unidade):
+                return confirmados, estado, planejado
+            if estado.startswith("<Idle"):
+                self._home_movimento_pendente = False
+                # Conta toda a distancia comandada, inclusive trechos cancelados;
+                # nunca usa a posicao reportada para conceder curso adicional.
+                final = min(saldos[e]-planejado[e] for e in pendentes)
+                unidade = HOME_RESOLUCAO_COMANDO_MM
+                trecho = math.floor(max(0.0, min(passo, final))/unidade + 1e-9)*unidade
+                if trecho < unidade:
+                    return set(), estado, planejado
                 comando = "$J=G91 G21 " + " ".join(f"{e}{direcoes[e]*trecho:.3f}" for e in pendentes) + f" F{feed:.1f}"
-                # Inclui o trecho na fronteira planejada antes do ACK.
-                # Se a escrita falhar, a busca termina; nunca repete o trecho.
                 for e in pendentes:
                     planejado[e] += trecho
-                def supervisionar_ack(report):
-                    detectar_contato(report)
-                    _, mp, _, _ = self._interpretar_report_grbl(report)
-                    validar_progresso(mp)
-                self._enviar_home(comando, leitura_home=leitura, contato_home=supervisionar_ack)
-            elif final < unidade and estado.startswith("<Idle") and all(progresso[e] >= planejado[e]-HOME_TOL_CURSO_MM for e in pendentes):
-                self._home_movimento_pendente = False
-                return set(), estado, progresso
-            if time.monotonic()-ultimo_log > HOME_INTERVALO_LOG_S:
-                self._estado_home_xy("Busca continua " + "/".join(pendentes) + ": " +
-                    ", ".join(f"{e}={percorrido[e]+progresso[e]:.1f}/{cursos[e]:.1f} mm" for e in pendentes), "/".join(pendentes))
-                registrar_log(f"Home fila: estado={leitura.estado}; pendencia={pendencia:.3f}/{limite_fila:.3f} mm; "
-                              f"capacidade={capacidade:.3f} mm; trecho calculado={trecho:.3f} mm.", "info")
-                ultimo_log = time.monotonic()
-            estado = self._status_home_xy(prazo=prazo)
-            leitura = self._leitura_atual_home(estado, self._serial_epoch)
-        raise RuntimeError("Timeout no fluxo Home XY: GRBL nao confirmou final/cancelamento.")
+                self._enviar_home(comando, leitura_home=leitura, contato_home=detectar_contato)
+                # Um unico Jog por vez; nao enviar outro ate report Idle.
+                limite_trecho = min(prazo, time.monotonic() + max(HOME_TIMEOUT_ACK_S,
+                    self.estimar_timeout_xy(trecho if "X" in pendentes else 0,
+                                            trecho if "Y" in pendentes else 0, feed)))
+            estado = self._status_home_xy(prazo=limite_trecho, recuperar_busca=True)
+        raise RuntimeError("Timeout no fluxo Home XY: busca nao concluida.")
 
     def _home_xy_busca_sincronizada(self, direcoes, cursos, passo, feed, recuos):
         estado = self._status_home_xy(parado=True)
@@ -335,9 +277,8 @@
             self._estado_home_xy("Buscando chave " + "/".join(pendentes), "/".join(pendentes))
             contatos, estado, progresso = self._buscar_xy_em_fluxo_home(pendentes, direcoes, cursos, percorrido, passo, feed, estado)
             for e, delta in progresso.items():
-                # Registra valor bruto; nao concede credito de curso por delta negativo.
-                registrar_log(f"Home {e}: delta reportado {delta:+.3f} mm", "info")
-                percorrido[e] += max(0.0, delta)
+                registrar_log(f"Home {e}: curso comandado contabilizado {delta:.3f} mm", "info")
+                percorrido[e] += delta
             if not contatos:
                 raise RuntimeError("Busca Home encerrada sem Pn:" + "/".join(pendentes) + "; limite de curso atingido.")
             estado = self._recuar_chaves_home(contatos, direcoes, feed, recuos, "Recuando chaves apos contato", estado)
@@ -464,10 +405,9 @@
                     or any(abs(leitura.mpos[i]-mpos_home[i]) > HOME_TOL_CURSO_MM for i in (0,1))):
                 raise RuntimeError("MPos mudou ou chave reacionou antes de gravar G54.")
             self._enviar_home("G10 L20 P1 X0.000 Y0.000", leitura_home=leitura)
-            self._estado_home_xy("Verificando G54 e modos GRBL")
-            self._verificar_origem_home(mpos_home)
-            # G10/G92.1 invalidam WCO anterior. Aguarda relatorio novo e coerente,
-            # sem enviar movimento nem presumir WCO=0.
+            self._estado_home_xy("Confirmando origem de trabalho")
+            # G10 confirmado por ACK. Aguarda somente report valido de origem
+            # antes de liberar movimentos absolutos; sem consultas $#/$G extras.
             prazo_origem = time.monotonic() + HOME_TIMEOUT_ORIGEM_S
             while True:
                 estado = self._status_home_xy(prazo=prazo_origem, repouso=True)
