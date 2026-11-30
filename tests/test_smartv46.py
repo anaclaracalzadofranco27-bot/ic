@@ -652,6 +652,14 @@ class SmartV46Tests(unittest.TestCase):
         self.assertAlmostEqual(previa['pontos_z_continuos'][0][1],lin)
         self.assertEqual(previa['pontos_z_continuos'][0][2],3)
         self.assertIn("projetar(posCabecote.x_mm,posCabecote.y_mm)",m.HTML_CONCEITUAL)
+        self.assertIn("isoXY(posCabecote.x_mm,posCabecote.y_mm)",m.HTML_CONCEITUAL)
+        self.assertIn('id="mapa-cabecote-pos"',m.HTML_CONCEITUAL)
+        self.assertIn("function desenharCabecote(ctx, cx, cy)",m.HTML_CONCEITUAL)
+        self.assertIn("ctx.translate(cx,cy)",m.HTML_CONCEITUAL)
+        self.assertEqual(m.HTML_CONCEITUAL.count("desenharCabecote(ctx, cx, cy);"),2)
+        self.assertIn("Cabeçote: posição indisponível",m.HTML_CONCEITUAL)
+        self.assertIn("fora do visor",m.HTML_CONCEITUAL)
+        self.assertIn("st.wpos.slice(0,2).every(Number.isFinite)",m.HTML_CONCEITUAL)
 
     def test_modais_do_programa_nao_repetem_preparacao_serial(self):
         from unittest.mock import Mock
