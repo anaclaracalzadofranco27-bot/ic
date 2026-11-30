@@ -62,8 +62,8 @@ FEED_MAX_MM_MIN = 20000.0
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # mesma velocidade de busca e recuo; sem alterar bancada
 HOME_AUTO_TRECHO_MM = 10.0  # reduz pausas entre Jogs; um unico trecho por vez
-HOME_AUTO_RECUO_X_MM = 2.0
-HOME_AUTO_RECUO_Y_MM = 6.0
+HOME_AUTO_RECUO_X_MM = 9.0
+HOME_AUTO_RECUO_Y_MM = 5.5
 HOME_TIMEOUT_ACK_S = 5.0
 HOME_TIMEOUT_ACK_JOG_S = 1.0  # ACK apenas; prazo de status independente
 HOME_TIMEOUT_SEM_PROGRESSO_S = 3.0
@@ -5088,8 +5088,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-rose" onclick="acaoUGS('soft_reset')">Reiniciar GRBL</button>
       </div>
       <div class="grid-2" style="margin:6px 0">
-        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="2" style="width:100%" /></label>
-        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="6" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_X__" style="width:100%" /></label>
+        <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_Y__" style="width:100%" /></label>
       </div>
 
     </div>
@@ -5620,15 +5620,6 @@ async function acaoUGS(tipo) {
 }
 
 let homePedidoEmCurso = false;
-function carregarRecuosHome() {
-  try {
-    const cfg = JSON.parse(localStorage.getItem('smartv46.home.recuos') || '{}');
-    for (const e of ['x','y']) {
-      if (Number.isFinite(cfg[e]) && cfg[e] >= 0.1 && cfg[e] <= 100)
-        document.getElementById('home-recuo-' + e).value = cfg[e];
-    }
-  } catch(e) { /* sem armazenamento, usa os valores padrao */ }
-}
 async function homeAutomatico() {
   if (homePedidoEmCurso) return;
   const x = document.getElementById('home-recuo-x').valueAsNumber;
@@ -5641,7 +5632,6 @@ async function homeAutomatico() {
   try {
     const resp = await apiPost('iniciar_home_xy',{seguranca_confirmada:true,recuo_x:x,recuo_y:y});
     if (!resp.ok) { alert(resp.erro || 'Home nao iniciado.'); return; }
-    try { localStorage.setItem('smartv46.home.recuos', JSON.stringify({x,y})); } catch(e) {}
   } catch(e) { alert('Falha de comunicação ao solicitar Home. Verifique o estado antes de tentar novamente.'); }
   finally { homePedidoEmCurso = false; atualizarStatus(); }
 }
@@ -6064,7 +6054,6 @@ async function atualizarStatus() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
-  carregarRecuosHome();
   await carregarEstadoInicial();
   await atualizarStatus();
   setInterval(atualizarStatus, 650);
@@ -6072,7 +6061,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 </script>
 </body>
 </html>
-"""
+""".replace("__HOME_RECUO_X__", f"{HOME_AUTO_RECUO_X_MM:g}").replace("__HOME_RECUO_Y__", f"{HOME_AUTO_RECUO_Y_MM:g}")
 
 
 # ==============================================================================
