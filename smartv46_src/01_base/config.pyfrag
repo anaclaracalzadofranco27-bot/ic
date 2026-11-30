@@ -267,7 +267,9 @@ ERROS_GRBL = {
 
 MODAIS_GRBL_XY = "G21 G90 G54"
 CONSULTAS_GRBL_LEITURA = ("$$", "$G", "$#", "$I", "$N")
-RE_AJUSTE_XY_GRBL = re.compile(r"\$(100|101|110|111|120|121)\s*=\s*(.*)", re.DOTALL)
+RE_AJUSTE_GRBL = re.compile(r"\$(\d+)[ \t]*=[ \t]*(.*)", re.DOTALL)
+PARAMETROS_CALIBRACAO_GRBL = frozenset(str(n) for base in (100, 110, 120) for n in range(base, base + 4))
+PARAMETROS_SEM_NOVO_HOME_GRBL = frozenset(str(n) for base in (110, 120) for n in range(base, base + 4))
 MODAIS_GRBL_XY_INDIVIDUAIS = tuple(MODAIS_GRBL_XY.split())
 
 DICA_FIM_DE_CURSO = (

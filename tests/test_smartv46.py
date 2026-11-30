@@ -1430,7 +1430,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_comandos_obsoletos_nao_movem(self):
         from unittest.mock import Mock
         grbl=Mock()
-        for cmd in ('$H','G28','G30','G92 X0','HOME_CAL','$3=0','$21=0'):
+        for cmd in ('$H','G28','G30','G92 X0','HOME_CAL'):
             res=m.executar_comando_terminal_integrado(cmd,grbl)
             self.assertFalse(res['ok'],cmd)
         self.assertEqual(grbl.mock_calls,[])
@@ -1710,7 +1710,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(res['ok'],res)
                 self.assertIn(b'$101=38.632\n',[c.args[0] for c in escrever.call_args_list])
                 self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
-                for cmd in ('$100=0','$101=-1','$110=nan','$120=inf','$102=80'):
+                for cmd in ('$100=0','$101=-1','$110=nan','$120=inf','$21=0\nG1 X1'):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
                     escrever.assert_not_called()
@@ -1718,8 +1718,15 @@ class SmartV46Tests(unittest.TestCase):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado('$110=300',grbl)['ok'])
                     escrever.assert_not_called()
-                for cmd in ('$100=50.994','$110=300','$111=300','$120=10','$121=10'):
+                for cmd in ('$100=50.994','$110=300','$111=300','$120=10','$121=10','$102=80','$3=0','$21=0','$22=0','$130=300'):
                     self.assertTrue(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
+                    self.assertIn((cmd+"\n").encode(),[c.args[0] for c in escrever.call_args_list])
+                    codigo, valor = cmd.split("=")
+                    self.assertEqual(grbl.config_eeprom[codigo], valor)
+                with patch.object(grbl,'_status_parado_nolock',return_value='<Run|MPos:0,0,0>'):
+                    escrever.reset_mock()
+                    self.assertFalse(m.executar_comando_terminal_integrado('$21=1',grbl)['ok'])
+                    escrever.assert_not_called()
 
     def test_consultas_terminal_nao_geram_polling_extra(self):
         import threading
