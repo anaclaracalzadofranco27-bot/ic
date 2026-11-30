@@ -240,6 +240,11 @@
                         return falha(motivo + (" Jog Cancel enviado." if cancelado else
                                                " Falha de parada USB; acione a parada eletrica."))
                     if not ack_confirmado and agora >= limite_ack:
+                        if jog_home:
+                            cancelado = self._cancelar_jog_home("Home: prazo de ACK expirado; cancelar Jog.")
+                            return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
+                                         (" Jog Cancel enviado." if cancelado else
+                                          " Falha de parada USB; acione a parada eletrica."))
                         break
                     if jog_home and not self._status_pendente and not ack_confirmado:
                         # Primeiro oferece uma janela curta para um ACK imediato.

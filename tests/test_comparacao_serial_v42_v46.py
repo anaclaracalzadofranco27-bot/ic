@@ -198,6 +198,7 @@ class ComparacaoSerial(unittest.TestCase):
     def test_ack_e_status_ausentes_cancelam_sem_reenvio(self):
         atual, eventos = self.rodar('V46', atraso_ack=2, perder_status=True)
         self.assertFalse(atual[0])
+        self.assertIn("Prazo de ACK expirado", atual[1])
         self.assertIn("ACK ainda nao confirmado", atual[1])
         self.assertIn(b'\x85', [b for _,d,b in eventos if d=='TX'])
         self.assertEqual(sum(b.startswith(b'$J=') for _,d,b in eventos if d=='TX'),1)
