@@ -737,7 +737,38 @@ def habilitar_z_fisico():
             return False, "Nao foi possivel inicializar fisicamente os reles Z."
         return True, "Z armado em repouso; ciclo pode iniciar fora da area. Pulsos somente em pinos validados."
 
+def teste_xy_em_reposo_confirmado(grbl):
+    """Somente o teste XY, sem movimento pendente ou estado inseguro."""
+    if (_tipo_operacao != "job" or _job_progresso.get("origem") != "teste_xy"
+            or operacao_cancelada() or _paradas_em_curso or z_em_execucao.is_set()
+            or not grbl.ser or not getattr(grbl.ser, "is_open", True)
+            or not grbl._serial_sincronizada or grbl._comando_pendente is not None):
+        return False
+    leitura = grbl.capturar_posicao()
+    # O ultimo Idle autoriza somente aguardar telemetria, nunca mover.
+    return (leitura.home_xy_referenciado and leitura.sessao == grbl._serial_epoch
+            and leitura.ultimo_status_raw.startswith(("<Idle|", "<Idle>"))
+            and not any(p in pinos_ativos(leitura.ultimo_status_raw) for p in "XY"))
+
+
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=0.7):
+    if teste_xy_em_reposo_confirmado(grbl):
+        epoch = grbl._serial_epoch
+        while not operacao_cancelada():
+            with grbl.lock:
+                if epoch != grbl._serial_epoch or not teste_xy_em_reposo_confirmado(grbl):
+                    return ""
+                # Janela de leitura, nao prazo total. Report pendente e
+                # drenado antes de outro '?' e somente report fresco vale.
+                status = grbl._ler_status_nolock(
+                    TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+            if status:
+                return status
+            if not teste_xy_em_reposo_confirmado(grbl):
+                return ""
+            registrar_log("Teste XY em repouso: aguardando status GRBL; nenhum novo movimento. Use Abortar para cancelar.", "aviso")
+            abortar_job_evento.wait(0.05)
+        return ""
     status = ""
     for i in range(tentativas):
         status = grbl.ler_status_grbl(timeout=timeout)
@@ -2674,7 +2705,8 @@ class ControladorGRBL:
                 return falha("Parametro GRBL deve ter valor numerico finito.", ComandoXYNaoEnviado)
             if codigo in PARAMETROS_CALIBRACAO_GRBL and float(valor) <= 0:
                 return falha("Parametro de calibracao deve ser positivo e finito.", ComandoXYNaoEnviado)
-        timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
+        prazo_padrao = timeout is None
+        timeout = TIMEOUT_OK_GRBL if prazo_padrao else timeout
 
         linhas_resposta = []
         with self.lock:
@@ -2704,6 +2736,10 @@ class ControladorGRBL:
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch
+            # Apenas o bloco modal nao movimenta e pode aguardar ACK sem
+            # prazo total no teste XY parado. G1 e Jog conservam watchdogs.
+            aguardar_ack_parado = (prazo_padrao and cmd_upper == MODAIS_GRBL_XY
+                                   and teste_xy_em_reposo_confirmado(self))
             enviado = False
             jog_home = home_epoch is not None and cmd_upper.startswith("$J=")
             cfg_nova = {}
@@ -2763,7 +2799,11 @@ class ControladorGRBL:
                             return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
                                          (" Jog Cancel enviado." if cancelado else
                                           " Falha de parada USB; acione a parada eletrica."))
-                        break
+                        if aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
+                            registrar_log(f"Teste XY em repouso: aguardando ACK de {cmd_limpo}; comando nao sera repetido. Use Abortar para cancelar.", "aviso")
+                            limite_ack = agora + timeout
+                        else:
+                            break
                     if jog_home and not self._status_pendente and not ack_confirmado:
                         # Primeiro oferece uma janela curta para um ACK imediato.
                         # Nao adia a proxima consulta alem da cadencia normal.
@@ -2782,7 +2822,7 @@ class ControladorGRBL:
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
-                        if jog_home:
+                        if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
                     if linha.startswith("Grbl "):
