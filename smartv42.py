@@ -61,7 +61,7 @@ FEED_MAX_MM_MIN = 20000.0
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # mesma velocidade de busca e recuo; sem alterar bancada
-HOME_AUTO_TRECHO_MM = 3.0
+HOME_AUTO_TRECHO_MM = 5.0  # reduz pausas entre Jogs; um unico trecho por vez
 HOME_AUTO_RECUO_X_MM = 2.0
 HOME_AUTO_RECUO_Y_MM = 6.0
 HOME_TIMEOUT_ACK_S = 5.0
