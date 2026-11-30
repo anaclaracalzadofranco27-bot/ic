@@ -1062,7 +1062,7 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
         self.assertEqual((cfg.recuo,cfg.recuo_y),(2,6))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
-        self.assertEqual(cfg.passo,5.0)
+        self.assertEqual(cfg.passo,10.0)
         ajustada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
         self.assertEqual((ajustada.recuo,ajustada.recuo_y),(3.5,7.5))
         ampliada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=100,recuo_y=75)
@@ -1166,8 +1166,8 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
             self.assertTrue(grbl.conectar('SIMULADO'))
             # Contatos em distancias distintas exercitam busca simultanea e retomada de um eixo.
-            grbl.ser.home_simulado_x = -5.0
-            grbl.ser.home_simulado_y = -13.0
+            grbl.ser.home_simulado_x = -10.0
+            grbl.ser.home_simulado_y = -23.0
             cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 ok,msg = grbl.executar_home_xy_chaves(**vars(cfg))
@@ -1177,12 +1177,12 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(any(v in escritas for v in (b'G21\n', b'G90\n', b'G54\n')))
                 jogs=[v for v in escritas if v.startswith(b'$J=')]
                 self.assertTrue(jogs)
-                self.assertIn(b'X-5.000 Y-5.000 F300.0',jogs[0])
+                self.assertIn(b'X-10.000 Y-10.000 F300.0',jogs[0])
                 recuo_x=next(i for i,j in enumerate(jogs) if b'X3.500' in j and b' Y' not in j)
                 restantes=jogs[recuo_x+1:]
                 self.assertTrue(restantes)
                 self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
-                self.assertTrue(any(b'Y-5.000' in j for j in restantes))
+                self.assertTrue(any(b'Y-10.000' in j for j in restantes))
                 self.assertTrue(any(b'Y7.500' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
