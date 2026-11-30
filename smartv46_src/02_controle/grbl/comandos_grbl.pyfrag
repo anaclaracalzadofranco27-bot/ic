@@ -156,7 +156,8 @@
                 return falha("Parametro GRBL deve ter valor numerico finito.", ComandoXYNaoEnviado)
             if codigo in PARAMETROS_CALIBRACAO_GRBL and float(valor) <= 0:
                 return falha("Parametro de calibracao deve ser positivo e finito.", ComandoXYNaoEnviado)
-        timeout = TIMEOUT_OK_GRBL if timeout is None else timeout
+        prazo_padrao = timeout is None
+        timeout = TIMEOUT_OK_GRBL if prazo_padrao else timeout
 
         linhas_resposta = []
         with self.lock:
@@ -186,6 +187,10 @@
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch
+            # Apenas o bloco modal nao movimenta e pode aguardar ACK sem
+            # prazo total no teste XY parado. G1 e Jog conservam watchdogs.
+            aguardar_ack_parado = (prazo_padrao and cmd_upper == MODAIS_GRBL_XY
+                                   and teste_xy_em_reposo_confirmado(self))
             enviado = False
             jog_home = home_epoch is not None and cmd_upper.startswith("$J=")
             cfg_nova = {}
@@ -245,7 +250,11 @@
                             return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
                                          (" Jog Cancel enviado." if cancelado else
                                           " Falha de parada USB; acione a parada eletrica."))
-                        break
+                        if aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
+                            registrar_log(f"Teste XY em repouso: aguardando ACK de {cmd_limpo}; comando nao sera repetido. Use Abortar para cancelar.", "aviso")
+                            limite_ack = agora + timeout
+                        else:
+                            break
                     if jog_home and not self._status_pendente and not ack_confirmado:
                         # Primeiro oferece uma janela curta para um ACK imediato.
                         # Nao adia a proxima consulta alem da cadencia normal.
@@ -264,7 +273,7 @@
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
-                        if jog_home:
+                        if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
                     if linha.startswith("Grbl "):

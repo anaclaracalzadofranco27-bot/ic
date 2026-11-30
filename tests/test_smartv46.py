@@ -689,6 +689,35 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.enviar_comando(comando)[0], comando)
         grbl.ser.write.assert_not_called()
 
+    def test_teste_xy_aguarda_status_parado_sem_prazo_total(self):
+        import threading
+        with patch.object(m, 'SIMULADO', False), patch.object(m, '_tipo_operacao', 'job'), patch.object(m, '_job_progresso', {'origem': 'teste_xy'}), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'z_em_execucao', threading.Event()):
+            grbl = self._grbl_xy_confirmado()
+            report = grbl.capturar_posicao().ultimo_status_raw
+            with patch.object(grbl, '_ler_status_nolock', side_effect=['', '', '', '', report]) as ler:
+                self.assertEqual(m.ler_status_com_retentativa(grbl), report)
+                self.assertEqual(ler.call_count, 5)
+                ler.assert_called_with(m.TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+            def cancelar(*args, **kwargs):
+                m.abortar_job_evento.set()
+                return ''
+            with patch.object(grbl, '_ler_status_nolock', side_effect=cancelar) as ler:
+                self.assertEqual(m.ler_status_com_retentativa(grbl), '')
+                ler.assert_called_once()
+
+    def test_teste_xy_aguarda_ack_modal_atrasado_sem_reenvio(self):
+        import threading, time
+        with patch.object(m, 'SIMULADO', False), patch.object(m, '_tipo_operacao', 'job'), patch.object(m, '_job_progresso', {'origem': 'teste_xy'}), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'z_em_execucao', threading.Event()), patch.object(m, 'TIMEOUT_OK_GRBL', 0.01):
+            grbl = self._grbl_xy_confirmado()
+            respostas = iter(['', '', 'ok'])
+            def ler(*args, **kwargs):
+                time.sleep(0.02)
+                return next(respostas)
+            with patch.object(grbl, '_ler_linha_nolock', side_effect=ler) as leitura, patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl.enviar_comando(m.MODAIS_GRBL_XY)[0])
+                self.assertEqual(leitura.call_count, 3)
+                escrever.assert_called_once_with((m.MODAIS_GRBL_XY + '\n').encode())
+
     def test_preparacao_grbl_rejeita_status_inapto(self):
         grbl = m.ControladorGRBL()
         grbl.ser = object()
