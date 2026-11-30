@@ -1060,7 +1060,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_home_config_unica_sem_sentido_incompativel(self):
         cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
-        self.assertEqual((cfg.recuo,cfg.recuo_y),(2,6))
+        self.assertEqual((cfg.recuo,cfg.recuo_y),(9,5.5))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
         self.assertEqual(cfg.passo,10.0)
         ajustada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
@@ -1085,7 +1085,14 @@ class SmartV46Tests(unittest.TestCase):
             m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
                 {'seguranca_confirmada': True, 'recuo_x': 0, 'recuo_y': 7.5})
             self.assertEqual(iniciar.call_count, 1)
+            m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
+                {'seguranca_confirmada': True})
+            self.assertEqual(iniciar.call_args.kwargs['recuo'], 9.0)
+            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 5.5)
         html = m.HTML_CONCEITUAL
+        self.assertIn('id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="9"', html)
+        self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="5.5"', html)
+        self.assertNotIn('smartv46.home.recuos', html)
         self.assertIn('id="home-recuo-x"', html)
         self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100"', html)
         self.assertIn('id="home-recuo-x" type="number" min="0.1" max="100"', html)
