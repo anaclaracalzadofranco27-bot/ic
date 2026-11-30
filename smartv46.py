@@ -65,7 +65,7 @@ HOME_AUTO_TRECHO_MM = 3.0
 HOME_AUTO_RECUO_X_MM = 2.0
 HOME_AUTO_RECUO_Y_MM = 6.0
 HOME_TIMEOUT_ACK_S = 5.0
-HOME_TIMEOUT_ACK_JOG_S = 1.0  # ACK apenas; status continua limitado a 0.5 s
+HOME_TIMEOUT_ACK_JOG_S = 1.0  # ACK apenas; prazo de status independente
 HOME_TIMEOUT_SEM_PROGRESSO_S = 3.0
 HOME_MARGEM_BUSCA_S = 12.0
 HOME_FATOR_PRAZO_BUSCA = 3.0
@@ -160,7 +160,7 @@ TIMEOUT_STATUS_PARADO_S = 3.0  # diagnostico, nunca monitoramento em movimento
 TIMEOUT_STATUS_HOME_IDLE_S = 10.0  # somente Home com ultimo Idle e sem jog pendente
 TENTATIVAS_STATUS_PARADO = 5
 TIMEOUT_STATUS_XY_MOV_S = 0.5  # prazo apos envio de consulta em movimento XY
-TIMEOUT_STATUS_HOME_MOV_S = 0.5  # chaves XY monitoradas por software
+TIMEOUT_STATUS_HOME_MOV_S = 5.0  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = 3.0
 
@@ -2758,6 +2758,11 @@ class ControladorGRBL:
                         return falha(motivo + (" Jog Cancel enviado." if cancelado else
                                                " Falha de parada USB; acione a parada eletrica."))
                     if not ack_confirmado and agora >= limite_ack:
+                        if jog_home:
+                            cancelado = self._cancelar_jog_home("Home: prazo de ACK expirado; cancelar Jog.")
+                            return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
+                                         (" Jog Cancel enviado." if cancelado else
+                                          " Falha de parada USB; acione a parada eletrica."))
                         break
                     if jog_home and not self._status_pendente and not ack_confirmado:
                         # Primeiro oferece uma janela curta para um ACK imediato.
