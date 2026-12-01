@@ -8,6 +8,7 @@ PARTES = [
     "smartv46_src/01_base/config.pyfrag",
     "smartv46_src/01_base/telemetria.pyfrag",
     "smartv46_src/02_controle/gpio_z.pyfrag",
+    "smartv46_src/02_controle/prensa.pyfrag",
     "smartv46_src/02_controle/grbl/diagnostico.pyfrag",
     "smartv46_src/02_controle/grbl/simulador.pyfrag",
     "smartv46_src/02_controle/grbl/serial_grbl.pyfrag",

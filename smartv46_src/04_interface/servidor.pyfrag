@@ -128,6 +128,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "diagnostico_fisico_disponivel": bool(_grbl_global.conexao_real
                     and not _grbl_global.modo_simulacao and not SIMULADO
                     and _grbl_global.ser and getattr(_grbl_global.ser, "is_open", False)),
+                "prensa": _prensa_global.estado() if _prensa_global is not None else None,
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -182,7 +183,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy",
+                              "prensa_iniciar", "prensa_conectar") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -293,6 +295,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                                "modo_z": obter_estado_modo_z()})
             return
 
+        if acao == "prensa_iniciar":
+            ok, mensagem = iniciar_prensa_em_background(_grbl_global, _prensa_global)
+            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
+            return
+
+        if acao == "prensa_conectar":
+            if _prensa_global is None or _prensa_global.estado()["em_ciclo"] or _tipo_operacao == "prensa":
+                self._enviar_json({"ok": False, "erro": "Prensa em ciclo; aguarde ou aborte antes de reconectar."}, 409)
+                return
+            porta = str(dados.get("porta") or PORTA_PRENSA).strip()
+            ok = _prensa_global.conectar(porta, porta_grbl=_grbl_global.porta_atual)
+            if porta.upper() != "SIMULADO":
+                _grbl_global.portas_reservadas = {porta}
+            estado = _prensa_global.estado()
+            self._enviar_json({"ok": ok, "prensa": estado, "erro": None if ok else estado["erro"]}, 200 if ok else 409)
+            return
+
         if acao == "jog":
             dx = float(dados.get("dx", 0.0))
             dy = float(dados.get("dy", 0.0))
@@ -336,6 +355,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
                 return
             elif cmd in ("abort", "soft_reset"):
+                if _prensa_global is not None:
+                    _prensa_global.abortar()  # sobe a chapa e leva o carro da prensa ao Home
                 ok_parada = _grbl_global.parar_grbl()
                 mensagem = ("Hold + Ctrl+X enviados ao GRBL. Confirme parada fisica; Home apenas para plotagem."
                             if ok_parada else
@@ -574,11 +595,12 @@ def iniciar_conexao_grbl_background(grbl, porta, baud, procurar_alternativas=Fal
 
 
 def main():
-    global _grbl_global, SIMULADO
+    global _grbl_global, _prensa_global, SIMULADO
 
     parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
     parser.add_argument("--porta", type=str, default=None, help="Porta serial do GRBL")
+    parser.add_argument("--porta-prensa", type=str, default=PORTA_PRENSA, help="Porta serial do Arduino da prensa")
     parser.add_argument("--http-port", type=int, default=0, help="Porta HTTP fixa (0 = automatica)")
     args, _ = parser.parse_known_args()
     # Outras portas so sao tentadas se nenhuma foi definida (--porta ou
@@ -589,6 +611,9 @@ def main():
     if args.simulado:
         SIMULADO = True
     _grbl_global = ControladorGRBL()
+    _prensa_global = ControladorPrensa()
+    if not SIMULADO:
+        _grbl_global.portas_reservadas = {args.porta_prensa}
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
@@ -615,6 +640,11 @@ def main():
         # Socket HTTP ja esta aberto; a reserva impede comandos de movimento
         # enquanto a conexao inicial aguarda banner/status.
         iniciar_conexao_grbl_background(_grbl_global, "SIMULADO" if SIMULADO else args.porta, BAUD, procurar_portas)
+        porta_prensa = "SIMULADO" if SIMULADO else args.porta_prensa
+        # Conexao independente do GRBL; nao reserva a maquina.
+        threading.Thread(target=_prensa_global.conectar, args=(porta_prensa,),
+                         kwargs={"porta_grbl": None if SIMULADO else args.porta},
+                         name="conexao-prensa", daemon=True).start()
     except Exception as exc:
         registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
     threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()
@@ -636,6 +666,9 @@ def main():
         sistema_ativo.clear()
         try:
             desligar_z_no_encerramento()
+            if _prensa_global is not None:
+                # Encerrar durante o ciclo: o firmware sobe a chapa e volta ao Home.
+                _prensa_global.encerrar()
         finally:
             _grbl_global.parar_grbl()
             servidor.server_close()

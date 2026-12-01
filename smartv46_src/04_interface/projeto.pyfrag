@@ -3,6 +3,7 @@
 # ==============================================================================
 
 _grbl_global = None
+_prensa_global = None  # ControladorPrensa (Arduino da prensa de reset)
 # Adaptadores legados para a API, telemetria e testes: centralizar MUTACOES
 # em RepositorioProjetoStudio, sem mudar o formato HTTP nem o HTML atual.
 _matriz_atual = None
