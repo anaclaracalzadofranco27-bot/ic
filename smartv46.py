@@ -1836,7 +1836,15 @@ class ControladorGRBL:
                 if linha:
                     return linha
                 continue
-            dados = self.ser.readline()
+            try:
+                dados = self.ser.readline()
+            except (InterruptedError, BlockingIOError):
+                # Leitura interrompida/temporariamente indisponivel nao
+                # equivale a desconexao. Preserva bytes e transacao.
+                if not self.ser or not getattr(self.ser, "is_open", True):
+                    raise
+                time.sleep(min(TIMEOUT_LEITURA_SERIAL_S, max(0.0, limite-time.perf_counter())))
+                continue
             if dados:
                 self._rx_buffer.extend(dados)
                 if len(self._rx_buffer) > LIMITE_BUFFER_RX_BYTES:
@@ -2005,6 +2013,9 @@ class ControladorGRBL:
                         if linha.startswith("<"):
                             return linha,validar_status(linha)
                         if linha.startswith(("ALARM:","[MSG:")):
+                            continue
+                        if self._tipo_linha_grbl(linha) == "informacao" and not linha.startswith(("[GC:", "$")):
+                            registrar_terminal("RX", "Informacao durante consulta: " + linha, "info")
                             continue
                         raise RuntimeError("Resposta inesperada ao '?': " + linha)
                 except TimeoutError:
@@ -2817,7 +2828,7 @@ class ControladorGRBL:
 
     def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None, jog_manual=False):
         def falha(msg, tipo=ComandoXYFalhaProtocolo):
-            return False, tipo(msg) if leitura_xy is not None else msg
+            return False, tipo(msg) if leitura_xy is not None or jog_manual else msg
 
         if not self.ser:
             return falha("Desconectado")
@@ -2923,21 +2934,38 @@ class ControladorGRBL:
                 inicio_ack = time.perf_counter()
                 limite_ack = inicio_ack + (min(timeout, HOME_TIMEOUT_ACK_JOG_S) if jog_home else timeout)
                 ack_confirmado = False
+                # Um unico prazo adicional para ACK de movimento normal.
+                # Nao e reenvio e nao se aplica a busca de chaves.
+                recuperar_ack = leitura_xy is not None or jog_manual
                 limite_status = None
                 while not operacao_cancelada() and epoch == self._serial_epoch:
                     agora = time.perf_counter()
                     # O ACK e a telemetria possuem prazos e estados independentes.
                     if jog_home and self._status_pendente and limite_status is not None and agora >= limite_status:
                         self._status_sem_resposta_nolock(epoch)
-                        if jog_manual and ack_confirmado:
-                            registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
-                            return True, "\n".join(linhas_resposta)
-                        cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
-                        motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
-                                  else "Status perdido durante Jog; ACK ainda nao confirmado.")
-                        return falha(motivo + (" Jog Cancel enviado." if cancelado else
-                                               " Falha de parada USB; acione a parada eletrica."))
+                        if jog_manual:
+                            if ack_confirmado:
+                                registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
+                                return True, "\n".join(linhas_resposta)
+                            # Sem ACK, conserva a transacao original e a
+                            # consulta pendente; nao cancela por telemetria.
+                            limite_status = limite_ack
+                            if agora < limite_ack:
+                                continue
+                        else:
+                            cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
+                            motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
+                                      else "Status perdido durante Jog; ACK ainda nao confirmado.")
+                            return falha(motivo + (" Jog Cancel enviado." if cancelado else
+                                                   " Falha de parada USB; acione a parada eletrica."))
                     if not ack_confirmado and agora >= limite_ack:
+                        if recuperar_ack and self.ser and getattr(self.ser, "is_open", True):
+                            recuperar_ack = False
+                            limite_ack = agora + timeout
+                            if self._status_pendente:
+                                limite_status = limite_ack
+                            registrar_log("ACK atrasado; aguardando confirmacao original sem repetir movimento.", "aviso")
+                            continue
                         if jog_home:
                             cancelado = self._cancelar_jog_home("Home: prazo de ACK expirado; cancelar Jog.")
                             return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
@@ -2966,7 +2994,7 @@ class ControladorGRBL:
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
-                        if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
+                        if jog_home or recuperar_ack or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
                     if tipo_linha == "banner":
@@ -3174,8 +3202,8 @@ class ControladorGRBL:
                 if estado not in ("IDLE", "JOG") or pos is None or any(p in pinos_ativos(report) for p in "XY"):
                     raise RuntimeError("Chave acionada ou estado inseguro: " + report)
                 atual = tuple(pos[i]-inicio[i] for i in (0,1))
-                if any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
-                    raise RuntimeError("Deslocamento reportado fora do trecho de diagnostico.")
+                if (estado != "IDLE" or diagnostico) and any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
+                    raise RuntimeError("Deslocamento reportado fora do trecho comandado.")
                 return estado, atual
 
             comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
@@ -3184,6 +3212,9 @@ class ControladorGRBL:
                                              home_epoch=epoch, leitura_home=leitura,
                                              contato_home=supervisionar, jog_manual=not diagnostico)
             if not ok:
+                if isinstance(detalhe, ComandoXYRecusado) and not diagnostico:
+                    self._home_movimento_pendente = False
+                    return False, "Jog recusado pelo GRBL: " + str(detalhe), None
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
             prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
             while time.monotonic() < prazo:
@@ -3203,8 +3234,14 @@ class ControladorGRBL:
                     raise RuntimeError("Status perdido durante diagnostico.")
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
-                    if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
-                        raise RuntimeError("Idle sem deslocamento MPos esperado.")
+                    erro = math.hypot(*(atual[i]-delta[i] for i in (0,1)))
+                    if diagnostico:
+                        if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
+                            raise RuntimeError("Idle sem deslocamento MPos esperado.")
+                    elif erro > TOL_POSICAO_XY_MM:
+                        self._home_movimento_pendente = False
+                        registrar_log(f"Jog em Idle: divergencia reportada de {erro:.3f} mm.", "aviso")
+                        return False, f"Jog em Idle; divergencia de {erro:.3f} mm acima de {TOL_POSICAO_XY_MM:.2f} mm.", list(atual)
                     self._home_movimento_pendente = False
                     if diagnostico:
                         self.invalidar_home_xy("Diagnostico concluido; Home necessario apenas para plotagem.")
