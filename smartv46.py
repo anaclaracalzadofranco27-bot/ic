@@ -1910,7 +1910,7 @@ class ControladorGRBL:
         if self._exige_banner_reset or self._comando_pendente is not None:
             return False
         self._serial_sincronizada = False
-        self.invalidar_home_xy("Diagnostico serial; novo Home necessario.", estado_grbl="RECUPERANDO SERIAL")
+        self.invalidar_home_xy("Diagnostico serial; referencia de plotagem invalidada.", estado_grbl="RECUPERANDO SERIAL")
         fase = "status"
         modal_confirmado = False
         def verificar():
@@ -2070,14 +2070,14 @@ class ControladorGRBL:
                 verificar()
                 self._nova_sessao_serial_nolock(sincronizada=True)
                 self.erro_serial = ""
-                self.invalidar_home_xy("Comunicacao confirmada; novo Home necessario.",estado_grbl=amostra[0])
+                self.invalidar_home_xy("Comunicacao confirmada; testes manuais sem Home.",estado_grbl=amostra[0])
                 if not self._parse_status(ultimo):
                     self._serial_sincronizada = False
                     self._exige_banner_reset = True
                     self.invalidar_home_xy("Report final invalido.")
                     return False
             registrar_log("GRBL identificado por ? e $G sem banner de partida." if inicio else
-                          f"Status recuperado: $G e dois {amostra[0]} estaveis. Novo Home necessario.", "ok")
+                          f"Status recuperado: $G e dois {amostra[0]} estaveis. Home apenas para plotagem e coordenadas absolutas.", "ok")
             return True
         except InterruptedError:
             return False
@@ -2091,7 +2091,7 @@ class ControladorGRBL:
                         self._status_pendente = True
                         self._reset_sem_banner_permitido = False
                         self.erro_serial = str(exc)
-                        self.invalidar_home_xy("Diagnostico sem report; novo Home necessario.")
+                        self.invalidar_home_xy("Diagnostico sem report; verifique comunicacao.")
                 registrar_log(str(exc) + "; consulte novamente com a maquina parada.","aviso")
                 return False
             self._falha_protocolo_nolock(str(exc),epoch)
@@ -2882,7 +2882,7 @@ class ControladorGRBL:
                                 if ajuste_grbl:
                                     self.config_eeprom["$" + codigo] = valor
                                     if codigo not in PARAMETROS_SEM_NOVO_HOME_GRBL:
-                                        self.invalidar_home_xy("Configuracao GRBL alterada; execute novo Home.")
+                                        self.invalidar_home_xy("Configuracao GRBL alterada; Home apenas para plotagem e coordenadas absolutas.")
                                 if not ajuste_grbl and re.match(r"^(?:G10\b|G92\b|\$X\b)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
                         if ack_ok:
@@ -3057,6 +3057,8 @@ class ControladorGRBL:
             ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
             return ok, detalhe
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
+        if not ok and not self.capturar_posicao().home_xy_referenciado:
+            detalhe = (str(detalhe or estado) + " Jog relativo disponivel sem Home apos confirmar comunicacao e Idle.")
         return ok, detalhe or estado
 
     def validar_sentido_home_plotagem(self):
@@ -3124,14 +3126,14 @@ class ControladorGRBL:
             if operacao_cancelada():
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch):
-                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
             status = ler_status_com_retentativa(self)
             leitura = self.capturar_posicao()
             pausado, pausa = self._capturar_pausa_xy()
             if operacao_cancelada():
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch) or leitura.sessao != epoch:
-                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
             if (not status or leitura.ultimo_status_raw != status
                     or not self.posicao_trabalho_confirmada(leitura)):
                 erro = "Sem coordenadas de trabalho confirmadas."
@@ -3172,7 +3174,7 @@ class ControladorGRBL:
     def mover_xy_e_aguardar(self, x_mm, y_mm, timeout=None, feed=None, *, relativo=False):
         """Orquestra preparacao, uma transmissao G1 e monitoramento."""
         if not self.capturar_posicao().home_xy_referenciado:
-            return False, "sem referencia XY", "Execute Home pelas chaves."
+            return False, "sem referencia XY", "Home necessario para coordenadas absolutas e plotagem; jog relativo e testes Z nao exigem Home."
         sentido_ok, motivo = self.validar_sentido_home_plotagem()
         if not sentido_ok:
             return False, "sentido Home incompativel", motivo
@@ -3222,7 +3224,7 @@ class ControladorGRBL:
         ciclo_confirmado = None
         while not operacao_cancelada():
             if not self._sessao_xy_valida(epoch):
-                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
             agora = time.monotonic()
             pausado, pausa = self._capturar_pausa_xy()
             tempo_ativo = agora-inicio_monitor-max(0.0, pausa.tempo_pausado(agora)-base_pausa)
@@ -3232,15 +3234,15 @@ class ControladorGRBL:
             if operacao_cancelada():
                 break
             if not self._sessao_xy_valida(epoch):
-                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
             if not st:
-                return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada, refaca Home.")
+                return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada. Confira a parada fisica e a comunicacao GRBL antes de tentar novamente.")
             leitura = self.capturar_posicao()
             if any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD"):
                 return self._falha_movimento_xy("movimento interrompido", st)
             if (leitura.ultimo_status_raw != st or leitura.sessao != epoch
                     or not self.posicao_trabalho_confirmada(leitura)):
-                return self._falha_movimento_xy("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; refaca Home.")
+                return self._falha_movimento_xy("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; confira a parada fisica e a comunicacao.")
             if not self._posicao_xy_no_envelope(leitura):
                 return self._falha_movimento_xy("fora do envelope", f"Posicao reportada fora do envelope: {leitura.wpos[:2]}.")
             pausado, pausa_atual = self._capturar_pausa_xy()
@@ -6134,7 +6136,7 @@ async function atualizarStatus() {
     posCabecote = {
       valido: posicaoValida,
       simulado: st.simulado === true,
-      motivo: !st.status_recente ? 'sem leitura atual' : !st.home_xy?.referenciado ? 'execute Home XY' : 'posição não confirmada',
+      motivo: !st.status_recente ? 'sem leitura atual' : !st.home_xy?.referenciado ? 'sem referência de plotagem' : 'posição não confirmada',
       x_mm: posicaoValida ? st.wpos[0] : null,
       y_mm: posicaoValida ? st.wpos[1] : null,
       x_idx: posicaoValida && st.idx ? st.idx[0] : null,
@@ -6151,7 +6153,7 @@ async function atualizarStatus() {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
       document.getElementById('info-progresso').textContent =
-        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Execute Home XY'));
+        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Home XY pendente para plotagem · testes manuais disponíveis após conexão'));
     }
     if (st.logs) {
       const lb = document.getElementById('box-logs');
