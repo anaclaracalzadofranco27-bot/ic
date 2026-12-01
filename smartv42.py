@@ -2490,45 +2490,49 @@ class ControladorGRBL:
         timeout = TIMEOUT_STATUS_XY_MOV_S if timeout is None else timeout
         prazo = time.monotonic()+timeout
         with self.lock:
-            epoch = self._serial_epoch if epoch is None else epoch
-            recuperando = self._status_pendente
-            idle_confirmado = False
-            avisou = False
-            while time.monotonic() < prazo:
-                if (not self.ser or not self._serial_sincronizada
-                        or epoch != self._serial_epoch or operacao_cancelada()
-                        or _paradas_em_curso or self._comando_pendente is not None):
-                    return ""
-                if self._status_pendente:
-                    recuperando = True
-                    antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
-                    if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
-                        return antigo
-                janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
-                if janela <= 0:
-                    break
-                status = self._ler_status_nolock(janela, prazo_apos_envio=True,
-                                                prazo_absoluto=prazo)
-                if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
-                    return ""
-                if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
-                    return status
-                leitura = self.capturar_posicao()
-                if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
-                        and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
-                        and not self._status_pendente):
-                    # Uma resposta antiga pode chegar apos renovar '?'. Idle
-                    # recuperado requer segunda amostra antes de liberar XY/Z.
-                    if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
-                        return status
-                    idle_confirmado = True
-                    continue
+            return self._consultar_status_xy_nolock(prazo, epoch=epoch)
+
+    def _consultar_status_xy_nolock(self, prazo, *, epoch=None):
+        """Chamador possui self.lock. Recupera telemetria sem reenviar linhas."""
+        epoch = self._serial_epoch if epoch is None else epoch
+        recuperando = self._status_pendente
+        idle_confirmado = False
+        avisou = False
+        while time.monotonic() < prazo:
+            if (not self.ser or not self._serial_sincronizada
+                    or epoch != self._serial_epoch or operacao_cancelada()
+                    or _paradas_em_curso or self._comando_pendente is not None):
+                return ""
+            if self._status_pendente:
                 recuperando = True
-                idle_confirmado = False
-                if not avisou:
-                    registrar_log("XY: recuperando telemetria do job sem repetir movimento.", "aviso")
-                    avisou = True
-                abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+                antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
+                if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                    return antigo
+            janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
+            if janela <= 0:
+                break
+            status = self._ler_status_nolock(janela, prazo_apos_envio=True,
+                                            prazo_absoluto=prazo)
+            if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
+                return ""
+            if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
+                return status
+            leitura = self.capturar_posicao()
+            if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
+                    and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
+                    and not self._status_pendente):
+                # Uma resposta antiga pode chegar apos renovar '?'. Idle
+                # recuperado requer segunda amostra antes de liberar XY/Z.
+                if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
+                    return status
+                idle_confirmado = True
+                continue
+            recuperando = True
+            idle_confirmado = False
+            if not avisou:
+                registrar_log("GRBL: recuperando telemetria sem repetir comando.", "aviso")
+                avisou = True
+            abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
         return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
@@ -3058,8 +3062,13 @@ class ControladorGRBL:
             if ajuste_grbl:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return falha("Ajuste GRBL indisponivel durante movimento, Home ou job.", ComandoXYNaoEnviado)
-                status = self._status_parado_nolock()
+                status = self._consultar_status_xy_nolock(time.monotonic()+TIMEOUT_STATUS_PARADO_S)
+                leitura_ajuste = self.capturar_posicao()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
+                        or leitura_ajuste.ultimo_status_raw != status
+                        or not leitura_ajuste.recente()
+                        or not leitura_ajuste.mpos_valido
+                        or any(p in pinos_ativos(status) for p in "XY")
                         or not self._serial_sincronizada or self._status_pendente
                         or self._comando_pendente is not None or operacao_cancelada()):
                     return falha("Aguarde GRBL em Idle para alterar parametros.")
@@ -3067,7 +3076,10 @@ class ControladorGRBL:
                 if home_epoch is not None:
                     return falha("Status pendente antes do comando Home; sem nova escrita.")
                 consulta_parado = consulta_somente_leitura or cmd_upper == "$X"
-                status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S)
+                if _tipo_operacao == "manual" and consulta_parado:
+                    status = self._consultar_status_xy_nolock(time.monotonic()+TIMEOUT_STATUS_PARADO_S)
+                else:
+                    status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch
@@ -5940,7 +5952,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       <div class="log-box" id="term-historico" style="height:280px;font-size:11.5px;"></div>
       <div class="row">
         <input type="text" id="inp-cmd-term" placeholder="Digite qualquer comando G-Code, GRBL ($3=1, $100=80) ou comando interno..." onkeydown="if(event.key==='Enter') enviarCmdTerminal()">
-        <button class="btn btn-emerald" style="white-space:nowrap;" onclick="enviarCmdTerminal()">Enviar ⏎</button>
+        <button id="btn-enviar-term" class="btn btn-emerald" style="white-space:nowrap;" onclick="enviarCmdTerminal()">Enviar ⏎</button>
       </div>
     </div>
   </div>
@@ -6326,17 +6338,34 @@ async function enviarImagemIA(input, processamento = 'ia') {
   reader.readAsDataURL(arquivo);
 }
 
+let comandoTerminalEmCurso = false;
 async function enviarCmdTerminal() {
   const inp = document.getElementById('inp-cmd-term');
+  const btn = document.getElementById('btn-enviar-term');
   const cmd = inp.value.trim();
-  if (!cmd) return;
+  if (!cmd || comandoTerminalEmCurso) return;
+  comandoTerminalEmCurso = true;
+  btn.disabled = true;
+  btn.textContent = 'Executando…';
   inp.value = '';
-  const r = await apiPost('terminal_cmd', { cmd });
-  if (!r.ok) alert(r.erro || r.resp || 'Erro no terminal integrado.');
-  if (r.historico) {
-    const box = document.getElementById('term-historico');
-    box.textContent = r.historico.slice().reverse().map(h => `[${h.hora}] (${h.dir}) ${h.msg}`).join('\n');
-    box.scrollTop = box.scrollHeight;
+  try {
+    const r = await apiPost('terminal_cmd', { cmd });
+    if (!r.ok) {
+      if (!inp.value) inp.value = cmd;
+      alert(r.erro || r.resp || 'Erro no terminal integrado.');
+    }
+    if (r.historico) {
+      const box = document.getElementById('term-historico');
+      box.textContent = r.historico.slice().reverse().map(h => `[${h.hora}] (${h.dir}) ${h.msg}`).join('\n');
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {
+    if (!inp.value) inp.value = cmd;
+    alert('Sem confirmação do terminal. Confira o resultado antes de reenviar.');
+  } finally {
+    comandoTerminalEmCurso = false;
+    btn.disabled = false;
+    btn.textContent = 'Enviar ⏎';
   }
   await carregarEstadoInicial();
 }
