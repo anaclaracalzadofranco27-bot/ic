@@ -325,6 +325,25 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(grbl.executar_jog_ugs(dx=26,feed=120)[0])
                 self.assertIsNone(m._tipo_operacao)
 
+    def test_jog_manual_reutiliza_configuracao_e_recupera_primeira_consulta(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            grbl = m.ControladorGRBL()
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
+            original = grbl._status_parado_nolock
+            chamadas = []
+            def consultar(*args, **kwargs):
+                chamadas.append(1)
+                return "" if len(chamadas) == 1 else original(*args, **kwargs)
+            with patch.object(grbl,'_status_parado_nolock',side_effect=consultar), patch.object(grbl,'consultar_configuracoes_grbl',side_effect=AssertionError('EEPROM redundante')), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok, detalhe = grbl.executar_jog_ugs(dx=-1,dy=0,feed=120)
+                self.assertTrue(ok,detalhe)
+                self.assertEqual(len(chamadas),2)
+                dados = [c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(sum(v.startswith(b'$J=') for v in dados),1)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+
     def test_jog_apos_reset_sem_refazer_home(self):
         import threading
         with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):

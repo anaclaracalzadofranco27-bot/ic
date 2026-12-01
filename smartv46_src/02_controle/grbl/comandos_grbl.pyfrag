@@ -130,7 +130,7 @@
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None):
+    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None, jog_manual=False):
         def falha(msg, tipo=ComandoXYFalhaProtocolo):
             return False, tipo(msg) if leitura_xy is not None else msg
 
@@ -204,7 +204,9 @@
                         if home_epoch is not None and (home_epoch != self._serial_epoch or _job_pausado):
                             return falha("Sessao do Home alterada ou operacao interrompida.")
                         if leitura_home is not None and (leitura_home is not self.capturar_posicao()
-                                or leitura_home.sessao != epoch or not leitura_home.mpos_valido or not leitura_home.recente()):
+                                or leitura_home.sessao != epoch or not leitura_home.recente()
+                                or not (leitura_home.mpos_valido or (jog_manual and leitura_home.wpos_valido))
+                                or (jog_manual and (leitura_home.estado != "IDLE" or any(p in leitura_home.pinos_pn for p in "XY")))):
                             return falha("Leitura inicial do Home mudou antes do Jog.")
                         if self._comando_pendente is not None:
                             return falha("Ja existe comando serial pendente.")
@@ -291,7 +293,7 @@
                                 return falha(linha)
                         if jog_home:
                             estado_report, mp, wp, wc = self._interpretar_report_grbl(linha)
-                            if estado_report not in ("IDLE", "JOG") or mp is None:
+                            if estado_report not in ("IDLE", "JOG") or (mp is None and not (jog_manual and wp is not None)):
                                 raise RuntimeError("Report invalido/incompativel durante ACK de Home: " + linha)
                             if contato_home is not None:
                                 contato_home(linha)
