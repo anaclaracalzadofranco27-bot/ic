@@ -56,8 +56,11 @@ def iniciar_solicitacao_parada():
     global _job_pausado, _paradas_em_curso
     with _job_lock:
         _paradas_em_curso += 1
-        _job_pausado = False
+        # Cancelamento antes de desfazer a pausa: quem le esses sinais sem
+        # _job_lock (ex.: escrita aguardando pausa) nunca ve "sem pausa e sem
+        # abortamento" e nao envia a linha retida logo antes do reset.
         abortar_job_evento.set()
+        _job_pausado = False
 
 
 def finalizar_solicitacao_parada():

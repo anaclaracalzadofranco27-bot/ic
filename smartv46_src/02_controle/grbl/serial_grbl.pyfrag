@@ -87,7 +87,10 @@ class ControladorGRBL:
                 pass
         return portas
 
-    def conectar(self, porta=None, baud=None):
+    def conectar(self, porta=None, baud=None, procurar_alternativas=False):
+        """Abre somente a porta pedida. procurar_alternativas apenas na
+        inicializacao sem porta definida: abrir outra porta reseta o Arduino
+        ligado a ela (DTR), inclusive o Arduino de reset independente."""
         global SIMULADO
         self._assinatura_home_xy = None
         porta = (porta or PORTA_GRBL).strip()
@@ -127,9 +130,10 @@ class ControladorGRBL:
                 return False
             else:
                 candidatas = [porta]
-                for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
-                    if p_alt not in candidatas and os.path.exists(p_alt):
-                        candidatas.append(p_alt)
+                if procurar_alternativas:
+                    for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                        if p_alt not in candidatas and os.path.exists(p_alt):
+                            candidatas.append(p_alt)
                 conectou_real = False
                 ultimo_erro = ""
                 for p_tentativa in candidatas:
@@ -752,11 +756,17 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
         return ""
 
-    def recuperar_status_movimento_xy(self, epoch):
+    def recuperar_status_movimento_xy(self, epoch, prazo=None):
         """Recupera uma consulta perdida apos ACK sem repetir movimento.
         Reports nao tem ID: drena eventual resposta atrasada e confirma
         com nova amostra. Nao usado na busca de chaves do Home.
+        prazo (monotonic) limita toda a recuperacao ao que resta do
+        movimento, com no minimo 1 s para confirmar uma chegada; sem ele,
+        cada leitura podia esperar 60 s (ate ~180 s alem do prazo).
         """
+        fim = None if prazo is None else max(prazo, time.monotonic()+2*JANELA_TENTATIVA_STATUS_XY_S)
+        def ler():
+            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True, prazo_absoluto=fim)
         def valido():
             return (self.ser and self._serial_sincronizada
                     and self._serial_epoch == epoch and not operacao_cancelada()
@@ -778,18 +788,18 @@ class ControladorGRBL:
                     if self._status_pendente:
                         # Nao descarta bytes parciais nem sobrepoe um report incompleto.
                         if self._rx_buffer:
-                            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                            return ler()
                         with self._write_lock:
                             if not valido():
                                 return ""
                             self._status_pendente = False
                 registrar_log("XY: recuperando telemetria sem repetir movimento.", "aviso")
-                st = self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                st = ler()
                 if not st or evento(st) or not valido():
                     return st
                 # Um report antigo pode chegar apos renovar '?'. Solicita
                 # outra amostra antes de liberar a confirmacao do monitor.
-                return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                return ler()
             except Exception as exc:
                 self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
                 return ""
