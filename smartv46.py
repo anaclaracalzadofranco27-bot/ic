@@ -6366,10 +6366,10 @@ async function atualizarStatus() {
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
     const estado = document.getElementById('grbl-state-badge');
-    estado.textContent = !st.serial_sincronizada ? 'Serial não sincronizada' : !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
+    estado.textContent = st.conexao_em_andamento ? 'Conectando ao GRBL…' : !st.serial_sincronizada ? 'Serial não sincronizada' : !st.status_recente ? 'Sem status recente' : `${st.simulado ? 'Simulado' : 'GRBL'} · ${st.estado_grbl} · ${posicaoValida ? 'Home OK' : 'Sem posição válida'}`;
     estado.style.color = posicaoValida ? '#34d399' : '#fbbf24';
     estado.title = st.erro_serial || '';
-    document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
+    document.getElementById('status-porta-pill').textContent = `Porta: ${st.porta_grbl || '—'} · ${st.conexao_em_andamento ? 'conectando' : st.serial_sincronizada ? 'sincronizada' : 'sem sincronismo'}`;
     if (st.modo_z) {
       const nomesModo = {
         simulacao: 'Simulacao integral — relés fisicos Z desativados',
@@ -6753,6 +6753,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             posicao_valida = (leitura.trabalho_confirmado(agora=agora)
                               and not fora_dos_limites(*leitura.wpos[:2]))
             self._enviar_json({
+                "conexao_em_andamento": _tipo_operacao == "conexao_inicial",
                 "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
                 "status_recente": recente,
@@ -7137,6 +7138,32 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
 
+def iniciar_conexao_grbl_background(grbl, porta, baud):
+    """Reserva antes de iniciar a thread; HTTP permanece independente."""
+    if not reservar_operacao("conexao_inicial"):
+        raise RuntimeError("Nao foi possivel reservar a conexao inicial GRBL.")
+
+    def conectar():
+        try:
+            if operacao_cancelada():
+                return
+            registrar_log("Conectando ao GRBL em segundo plano.", "info")
+            if not grbl.conectar(porta, baud):
+                registrar_log("GRBL nao esta pronto; interface disponivel e Z mantido bloqueado.", "aviso")
+        except Exception as exc:
+            registrar_log(f"Falha na conexao inicial GRBL: {exc}; interface permanece disponivel.", "erro")
+        finally:
+            liberar_operacao()
+
+    worker = threading.Thread(target=conectar, name="conexao-inicial-grbl", daemon=True)
+    try:
+        worker.start()
+    except Exception:
+        liberar_operacao()
+        raise
+    return worker
+
+
 def main():
     global _grbl_global, SIMULADO
 
@@ -7149,12 +7176,9 @@ def main():
     if args.simulado:
         SIMULADO = True
     _grbl_global = ControladorGRBL()
-    grbl_conectado = _grbl_global.conectar("SIMULADO" if SIMULADO else args.porta, BAUD)
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
-    if not grbl_conectado:
-        registrar_log("GRBL nao esta pronto; Z mantido bloqueado.", "erro")
 
     # Inicializa sem imagem ou trajetoria de demonstracao.
     matriz_inicial = np.zeros(TAMANHO_MATRIZ, dtype=np.uint8)
@@ -7168,10 +7192,19 @@ def main():
     url = f"http://127.0.0.1:{porta_http}"
     registrar_log(f"Smart Matrix Studio V46 (X logico invertido na fronteira GRBL) iniciado em {url}")
 
+    def abrir_navegador():
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
     try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+        # Socket HTTP ja esta aberto; a reserva impede comandos de movimento
+        # enquanto a conexao inicial aguarda banner/status.
+        iniciar_conexao_grbl_background(_grbl_global, "SIMULADO" if SIMULADO else args.porta, BAUD)
+    except Exception as exc:
+        registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
+    threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()
 
     try:
         servidor.serve_forever()
@@ -7180,6 +7213,7 @@ def main():
     finally:
         sistema_ativo.clear()
         _grbl_global.parar_grbl()
+        servidor.server_close()
 
 
 if __name__ == "__main__":
