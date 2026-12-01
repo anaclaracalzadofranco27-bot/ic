@@ -773,9 +773,9 @@ def teste_xy_em_reposo_confirmado(grbl):
 
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
     timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
-    if _tipo_operacao == "job":
-        # Mesmo prazo total para teste XY e plotagem; nunca espera 60 s
-        # antes de renovar a primeira consulta perdida.
+    if _tipo_operacao == "job" or (_tipo_operacao == "manual_xy" and grbl._serial_sincronizada):
+        # Mesmo prazo total para teste XY, plotagem e movimento manual;
+        # nunca espera 60 s antes de renovar a primeira consulta perdida.
         return grbl.consultar_status_xy_job(timeout)
     status = ""
     for i in range(tentativas):
@@ -3346,11 +3346,19 @@ class ControladorGRBL:
             def consultar_repouso():
                 # Consulta apenas; nunca repete um comando de movimento.
                 with self.lock:
-                    status = self._status_parado_nolock()
+                    def ler_repouso():
+                        # Sessao sincronizada: report deixado pendente pelo
+                        # painel e renovado em janelas de 500 ms, sem segurar
+                        # o Jog por 60 s. Apos reset, o caminho de repouso
+                        # ressincroniza a sessao antes de consultar.
+                        if diagnostico or not self._serial_sincronizada:
+                            return self._status_parado_nolock()
+                        return self._consultar_status_xy_nolock(time.monotonic()+TIMEOUT_STATUS_PARADO_S)
+                    status = ler_repouso()
                     if (not status and not diagnostico and not operacao_cancelada()
                             and self._serial_sincronizada):
                         registrar_log("Jog manual: aguardando nova leitura GRBL.", "aviso")
-                        status = self._status_parado_nolock()
+                        status = ler_repouso()
                 leitura = self.capturar_posicao()
                 if not status or not leitura.recente() or leitura.ultimo_status_raw != status:
                     raise RuntimeError("GRBL sem resposta atual; nenhum Jog enviado. Confira a comunicacao.")
@@ -3422,8 +3430,11 @@ class ControladorGRBL:
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
-                status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
-                                              prazo_absoluto=prazo)
+                if diagnostico:
+                    status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
+                                                  prazo_absoluto=prazo)
+                else:
+                    status = self.consultar_status_xy_job(max(0.0, prazo-time.monotonic()), epoch=epoch)
                 if (not status and not diagnostico
                         and self._serial_sincronizada and epoch == self._serial_epoch
                         and not operacao_cancelada() and not _job_pausado):
@@ -3665,11 +3676,10 @@ class ControladorGRBL:
             tempo_ativo = agora-inicio_monitor-max(0.0, pausa.tempo_pausado(agora)-base_pausa)
             if not pausado and tempo_ativo > prazo:
                 return self._falha_movimento_xy("timeout", f"GRBL nao concluiu {comando}")
-            if _tipo_operacao == "job":
-                restante = TIMEOUT_STATUS_XY_MOV_S if pausado else min(TIMEOUT_STATUS_XY_MOV_S,max(0.0,prazo-tempo_ativo))
-                st = self.consultar_status_xy_job(restante,epoch=epoch)
-            else:
-                st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            # Job e movimento manual: janelas curtas de telemetria dentro do
+            # prazo total; um report perdido nao segura a maquina por 60 s.
+            restante = TIMEOUT_STATUS_XY_MOV_S if pausado else min(TIMEOUT_STATUS_XY_MOV_S,max(0.0,prazo-tempo_ativo))
+            st = self.consultar_status_xy_job(restante,epoch=epoch)
             if operacao_cancelada():
                 break
             if not self._sessao_xy_valida(epoch):
