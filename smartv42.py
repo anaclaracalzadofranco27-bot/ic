@@ -653,7 +653,7 @@ def obter_estado_modo_z():
         "mensagem": {
             "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
             "teste_xy": "GPIOs Z em repouso; acionamento preparado por operacao.",
-            "completo": "Z fisico habilitado: operar somente apos Home XY.",
+            "completo": "Z fisico habilitado para a operacao atual.",
             "desconectado": "GRBL desconectado; Z fisico bloqueado.",
             "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
         }[modo],
@@ -706,8 +706,8 @@ def inicializar_gpio_z():
         return True
 
 
-def habilitar_z_fisico():
-    """Arma Z apenas com CNC realmente conectada, Home XY valido e Idle confirmado."""
+def habilitar_z_fisico(*, manual=False):
+    """Arma Z em Idle; Home e obrigatorio para plotagem, nao para teste manual."""
     global MODO_Z_FISICO_HABILITADO
     with trava_gpio_z:
         grbl = globals().get("_grbl_global")
@@ -717,8 +717,8 @@ def habilitar_z_fisico():
                 or str(getattr(grbl, "porta_atual", "")).upper() == "SIMULADO"
                 or SIMULADO):
             return False, "Z fisico proibido sem conexao GRBL fisica nao simulada."
-        if not grbl.capturar_posicao().home_xy_referenciado:
-            return False, "Execute Home XY por chaves antes de habilitar Z fisico."
+        if not manual and not grbl.capturar_posicao().home_xy_referenciado:
+            return False, "Execute Home XY por chaves antes da plotagem com Z."
         if not GPIO_DISPONIVEL or OutputDevice is None:
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
         if abortar_job_evento.is_set():
@@ -726,8 +726,8 @@ def habilitar_z_fisico():
         status, leitura = obter_status_xy_para_z(grbl)
         if not status:
             return False, "Z nao habilitado: GRBL sem resposta completa ao '?'; ausencia de Pn em status valido e normal."
-        if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
-            return False, f"GRBL precisa confirmar Idle e posicao referenciada para habilitar Z ({status})."
+        if not leitura_idle_z(grbl, status, leitura) or (not manual and not grbl.posicao_trabalho_confirmada(leitura)):
+            return False, f"GRBL precisa confirmar Idle para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
             return False, "Chaves X/Y acionadas: Z fisico nao habilitado."
         MODO_Z_FISICO_HABILITADO = True
@@ -735,7 +735,7 @@ def habilitar_z_fisico():
             MODO_Z_FISICO_HABILITADO = False
             _desligar_e_liberar_reles_z()
             return False, "Nao foi possivel inicializar fisicamente os reles Z."
-        return True, "Z armado em repouso; ciclo pode iniciar fora da area. Pulsos somente em pinos validados."
+        return True, "Z armado em repouso."
 
 def teste_xy_em_reposo_confirmado(grbl):
     """Somente o teste XY, sem movimento pendente ou estado inseguro."""
@@ -797,6 +797,14 @@ def consultar_status_para_z(grbl):
         return status, grbl.capturar_posicao()
 
 
+def leitura_idle_z(grbl, status, leitura):
+    return (status.startswith("<Idle") and leitura.estado == "IDLE"
+            and leitura.ultimo_status_raw == status and leitura.recente()
+            and leitura.sessao == grbl._serial_epoch and grbl._serial_sincronizada
+            and leitura.mpos_valido and not grbl._status_pendente
+            and grbl._comando_pendente is None)
+
+
 def obter_status_xy_para_z(grbl):
     """Reutiliza a publicacao Idle ja confirmada, se ainda valida.
     So consulta USB quando a leitura nao permite confirmar a posicao.
@@ -804,10 +812,7 @@ def obter_status_xy_para_z(grbl):
     """
     with grbl.lock:
         leitura = grbl.capturar_posicao()
-        if (leitura.estado == "IDLE"
-                and not grbl._status_pendente
-                and grbl._comando_pendente is None
-                and grbl.posicao_trabalho_confirmada(leitura)):
+        if leitura_idle_z(grbl, leitura.ultimo_status_raw, leitura):
             return leitura.ultimo_status_raw, leitura
     return consultar_status_para_z(grbl)
 
@@ -823,17 +828,21 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if modo == "teste_xy":
         return False, "GPIOs Z nao preparados para esta operacao."
     grbl = globals()["_grbl_global"]
-    if not grbl.capturar_posicao().home_xy_referenciado:
-        return False, "Home XY nao referenciado: Z bloqueado."
+    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
+    if plotagem and not grbl.capturar_posicao().home_xy_referenciado:
+        return False, "Home XY nao referenciado: Z bloqueado para plotagem."
     status, leitura = obter_status_xy_para_z(grbl)
     if not status:
         return False, "Z bloqueado: GRBL sem resposta completa ao '?'; nao e necessario existir campo Pn."
-    if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
+    if not leitura_idle_z(grbl, status, leitura):
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
-    # O Home referenciado e as coordenadas validas substituem a confirmacao visual.
-    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
+    # Sem Home, o teste manual depende de bancada livre; nunca autoriza plotagem.
+    if not plotagem and not leitura.home_xy_referenciado:
+        if abortar_job_evento.is_set():
+            return False, "Z bloqueado: operacao abortada."
+        return True, ""
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
@@ -860,7 +869,7 @@ def preparar_teste_manual_z(alvo_xy=None):
     try:
         if (alvo_xy is None and _tipo_operacao != "job"
                 and obter_modo_z_efetivo() == "teste_xy"):
-            ok, motivo = habilitar_z_fisico()
+            ok, motivo = habilitar_z_fisico(manual=True)
             if not ok:
                 yield False, motivo
                 return
@@ -1847,7 +1856,7 @@ class ControladorGRBL:
             self._status_pendente = False
             self.erro_serial = str(motivo)
             self.invalidar_home_xy(self.erro_serial, estado_grbl="SERIAL DESSINCRONIZADA")
-        registrar_log(self.erro_serial + " Use Reiniciar GRBL e refaca Home.", "erro")
+        registrar_log(self.erro_serial + " Verifique USB/alimentacao e restabeleca a comunicacao. Home apenas para plotagem.", "erro")
 
     def _registrar_banner_nolock(self, linha, epoch):
         with self._write_lock:
@@ -1856,7 +1865,7 @@ class ControladorGRBL:
             self._nova_sessao_serial_nolock(sincronizada=True)
             self.config_eeprom = {}
             self.erro_serial = ""
-            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.", estado_grbl="RESET")
+            self.invalidar_home_xy("GRBL inicializado/reiniciado; Home apenas para plotagem.", estado_grbl="RESET")
         registrar_terminal("RX", linha, "ok")
         return True
 
@@ -2272,7 +2281,7 @@ class ControladorGRBL:
     def _pode_recuperar_status_parado(self, pre_home=False):
         # pre_home so e usado antes do primeiro comando de movimento da busca.
         contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
-            _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
+            _tipo_operacao in (None, "manual", "manual_xy") and not self.home_xy_estado.get("ativo"))
         return (_tipo_operacao != "job" and not _paradas_em_curso
                 and contexto and self.capturar_posicao().ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
@@ -2387,11 +2396,11 @@ class ControladorGRBL:
                                 return False, "Diagnostico cancelado."
                             self._status_pendente = False
                             self._invalidar_leitura_posicao()
-                        sufixo = ("abortamento mantido; nao autoriza movimento. Novo Home obrigatorio."
+                        sufixo = ("abortamento mantido; nao autoriza movimento. Home apenas para plotagem."
                                    if abortado else "serial nao sincronizada; nao autoriza movimento. Reinicie GRBL.")
                         return True, linha + " [diagnostico bruto; " + sufixo + "]"
                 if banner_recebido:
-                    return True, "Banner recebido; status ainda pendente. Novo Home obrigatorio."
+                    return True, "Banner recebido; status ainda pendente. Home apenas para plotagem."
                 return False, "Sem resposta ao '?' enviado diretamente; " + (self.erro_serial or "confira USB/alimentacao.") + " Movimento bloqueado."
             except Exception as exc:
                 return False, "Falha no diagnostico USB: " + str(exc) + ". Movimento bloqueado."
@@ -2719,7 +2728,7 @@ class ControladorGRBL:
                 return falha("Comando cancelado antes do envio.", ComandoXYNaoEnviado)
             if not self._serial_sincronizada:
                 if home_epoch is not None or not self._garantir_sessao_nolock(2.5):
-                    return falha(self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home.")
+                    return falha(self.erro_serial or "Serial dessincronizada. Restabeleca comunicacao GRBL; Home apenas para plotagem.")
             if ajuste_grbl:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return falha("Ajuste GRBL indisponivel durante movimento, Home ou job.", ComandoXYNaoEnviado)
@@ -2827,7 +2836,7 @@ class ControladorGRBL:
                         break
                     if linha.startswith("Grbl "):
                         self._registrar_banner_nolock(linha, epoch)
-                        return falha("GRBL reiniciou durante comando; refaca Home.")
+                        return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
                     if linha.startswith("<"):
                         if leitura_xy is not None and any(p in pinos_ativos(linha) for p in "XY"):
                             self._falha_protocolo_nolock("Fim de curso XY durante ACK de movimento: " + linha, epoch)
@@ -2933,17 +2942,27 @@ class ControladorGRBL:
             return False, "Confirme a bancada e selecione deslocamento e velocidade permitidos.", None
         if distancia == 10.0 and (direcao.startswith("XY") or feed > 60):
             return False, "Teste de 10 mm: selecione apenas um eixo e velocidade de 30 ou 60 mm/min.", None
-        if not reservar_operacao("manual"):
+        delta = tuple(v * distancia for v in sentidos[direcao])
+        return self._jog_nativo_limitado(delta, feed, diagnostico=True)
+
+    def _jog_nativo_limitado(self, delta, feed, *, diagnostico=False):
+        """Jog relativo em MPos; nunca cria origem de trabalho."""
+        reserva_propria = diagnostico or _tipo_operacao is None
+        if reserva_propria and not reservar_operacao("manual" if diagnostico else "manual_xy"):
+            return False, "Maquina ocupada.", None
+        if not reserva_propria and _tipo_operacao != "manual_xy":
             return False, "Maquina ocupada.", None
         tentou = False
         try:
-            if (SIMULADO or self.modo_simulacao or not self.conexao_real or not self.ser
-                    or not getattr(self.ser, "is_open", False)):
-                raise RuntimeError("Diagnostico fisico exige GRBL real conectado.")
-            bloquear_z_fisico("Diagnostico fisico XY")
+            if (not self.ser or not getattr(self.ser, "is_open", False)
+                    or (diagnostico and (SIMULADO or self.modo_simulacao or not self.conexao_real))
+                    or (not diagnostico and (self.conexao_real == self.modo_simulacao or (SIMULADO and self.conexao_real)))):
+                raise RuntimeError("Conexao GRBL indisponivel ou inconsistente.")
+            bloquear_z_fisico("Diagnostico fisico XY" if diagnostico else "Jog manual XY")
             if z_em_execucao.is_set():
                 raise RuntimeError("Z em acionamento; teste bloqueado.")
-            self.invalidar_home_xy("Diagnostico fisico XY; novo Home necessario.")
+            if diagnostico:
+                self.invalidar_home_xy("Diagnostico fisico XY; Home necessario apenas para plotagem.")
             with self.lock:
                 status = self._status_parado_nolock()
             leitura = self.capturar_posicao()
@@ -2956,9 +2975,8 @@ class ControladorGRBL:
             if not ok or float(cfg.get("$13", "nan")) != 0:
                 raise RuntimeError("Nao foi possivel confirmar unidades em mm: " + str(detalhe))
             passos = [float(cfg.get(k, "nan")) for k in ("$100", "$101")]
-            if any(not math.isfinite(v) or v <= 0 or v * distancia < 5 for v in passos):
+            if any(not math.isfinite(v) or v <= 0 or v * max(abs(d) for d in delta) < 5 for v in passos):
                 raise RuntimeError("Resolucao de passos/mm insuficiente ou invalida.")
-            delta = tuple(v * distancia for v in sentidos[direcao])
             tol = tuple(max(0.002, 1.5/v + 0.001) for v in passos)
             status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
             leitura = self.capturar_posicao()
@@ -2987,7 +3005,7 @@ class ControladorGRBL:
                                              contato_home=supervisionar)
             if not ok:
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
-            prazo = time.monotonic() + math.hypot(*delta)*60/feed + 3.0
+            prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
@@ -3003,9 +3021,10 @@ class ControladorGRBL:
                     if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
                         raise RuntimeError("Idle sem deslocamento MPos esperado.")
                     self._home_movimento_pendente = False
-                    self.invalidar_home_xy("Diagnostico concluido; novo Home necessario.")
-                    registrar_log("Diagnostico XY: deslocamento MPos " + str(atual), "info")
-                    return True, "Jog concluido. Confira o movimento fisico; Home continua invalido.", list(atual)
+                    if diagnostico:
+                        self.invalidar_home_xy("Diagnostico concluido; Home necessario apenas para plotagem.")
+                    registrar_log("Jog XY: deslocamento MPos " + str(atual), "info")
+                    return True, "Jog concluido. Home necessario apenas para plotagem.", list(atual)
             raise RuntimeError("Prazo de diagnostico esgotado.")
         except Exception as exc:
             detalhe = str(exc)
@@ -3014,12 +3033,29 @@ class ControladorGRBL:
                     detalhe += " Falha de parada USB; ACIONE A PARADA ELETRICA."
                 else:
                     detalhe += " Parada serial solicitada; confirme a parada fisica."
-            self.invalidar_home_xy("Diagnostico XY interrompido; novo Home necessario.")
+            if diagnostico or tentou:
+                self.invalidar_home_xy("Jog XY interrompido; Home necessario apenas para plotagem.")
             return False, detalhe, None
         finally:
-            liberar_operacao()
+            if reserva_propria:
+                liberar_operacao()
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
+        if not self.capturar_posicao().home_xy_referenciado:
+            # Sem origem, apenas deslocamentos relativos limitados e supervisionados.
+            try:
+                dx, dy = float(dx), float(dy)
+                vel = float(FEED_RATE if feed is None else feed)
+            except (TypeError, ValueError, OverflowError):
+                return False, "Jog: passo ou velocidade invalida."
+            if (not all(math.isfinite(v) for v in (dx, dy, vel))
+                    or not 0 < max(abs(dx), abs(dy)) <= 25 or not 0 < vel <= FEED_MAX_MM_MIN):
+                return False, "Jog sem Home: passo maximo de 25 mm por eixo e feed valido."
+            delta = tuple(round(v, 3) for v in xy_logico_grbl(dx, dy))
+            if not any(delta) or round(vel, 1) <= 0:
+                return False, "Jog abaixo da resolucao de comando."
+            ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
+            return ok, detalhe
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
         return ok, detalhe or estado
 
@@ -3720,7 +3756,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         ajuda = (
             "=== COMANDOS DO TERMINAL INTEGRADO (UGS + SMART MATRIX) ===\n"
             "  [GRBL / UGS]  $$ (Consultar EEPROM) | $# (Offsets) | $G (Modais) | $I (Info) | $N (Startup)\n"
-            "                $X (Destravar; requer novo Home) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
+            "                $X (Destravar; Home apenas para plotagem) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
             "  [PARAMETROS GRBL] $numero=valor: qualquer parametro numerico suportado pelo firmware.\n"
             "                    Ex.: $3=1, $101=38.632. Altere com a maquina parada. Refaca Home quando indicado.\n"
             "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
@@ -3816,7 +3852,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
         ok = ctrl_grbl.parar_grbl()
-        return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
+        return {"ok": ok, "resposta": "Parada e reset enviados; Home apenas para plotagem." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")
@@ -5119,7 +5155,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-emerald" onclick="iniciarJob()">▶ Iniciar</button>
         <button class="btn btn-amber" onclick="acaoUGS('hold')">❚❚ Pausar</button>
         <button class="btn btn-sky" onclick="acaoUGS('resume')">▶‖ Retomar</button>
-        <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; requer novo Home após a parada.">■ Abortar</button>
+        <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; Home necessário apenas para nova plotagem.">■ Abortar</button>
       </div>
 
       <div class="home-acoes">
@@ -5174,6 +5210,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label><input type="radio" name="jog-step" value="10">10</label>
         <label><input type="radio" name="jog-step" value="25">25</label>
       </div>
+      <div style="font-size:10px;color:var(--muted);">Sem Home: jog relativo até 25 mm/eixo, velocidade até 120 mm/min. Confira o percurso livre.</div>
       <div class="jog-container">
         <div class="jog-pad">
           <button class="jog-btn" onclick="jog(-1, 1)">↖</button>
@@ -5214,7 +5251,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="gpio-btn" title="GPIO 24 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(7)">Z7</button>
         <button class="gpio-btn" title="GPIO 25 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(8)">Z8</button>
       </div>
-      <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico na área Z, usando os pulsos configurados">Testar sequência Z1–Z8</button>
+      <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico Z usando os pulsos configurados. Confira a folga do cabeçote.">Testar sequência Z1–Z8</button>
       <div style="font-size:11px;font-weight:600;margin:12px 0 6px;">Tempos de acionamento</div>
       <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;">
         <label style="font-size:10px;">Ligado (ms)<input style="width:100%;" type="number" id="inp-on-ms" value="10" step="1" min="1" max="2000"></label>
@@ -5657,7 +5694,9 @@ async function acaoUGS(tipo) {
     }
     return;
   }
-  const resp = await apiPost('ugs_cmd', { cmd: tipo });
+  const testeZ = tipo === 'seq_cabecote' || tipo === 'teste_t';
+  if (testeZ && !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+  const resp = await apiPost('ugs_cmd', { cmd: tipo, seguranca_confirmada: testeZ });
   if (!resp.ok) alert(resp.erro || 'Comando nao executado.');
   atualizarStatus();
 }
@@ -6653,7 +6692,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             elif cmd in ("abort", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Confirme parada fisica; Home apenas para plotagem."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -6671,10 +6710,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if not ok:
                     raise RuntimeError(f"Retorno a origem falhou: {detalhe}")
             elif cmd == "teste_t":
+                if (not _grbl_global.capturar_posicao().home_xy_referenciado
+                        and dados.get("seguranca_confirmada") is not True):
+                    raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
                 if not testar_reles_um_a_um():
                     self._enviar_json({"ok": False, "erro": "Teste Z interrompido ou bloqueado."}, 409)
                     return
             elif cmd == "seq_cabecote":
+                if (not _grbl_global.capturar_posicao().home_xy_referenciado
+                        and dados.get("seguranca_confirmada") is not True):
+                    raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
                 if not acionar_sequencia_cabecote():
                     self._enviar_json({"ok": False, "erro": "Sequencia Z interrompida ou bloqueada."}, 409)
                     return
@@ -6687,6 +6732,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if (_tipo_operacao == "job"):
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
+            if (acao == "testar_z" and not _grbl_global.capturar_posicao().home_xy_referenciado
+                    and dados.get("seguranca_confirmada") is not True):
+                raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
             nv = int(dados.get("nivel", 1))
             if acao == "testar_gpio_isolado":
                 registrar_log("Teste eletrico GPIO: alimentacao dos atuadores deve estar isolada fisicamente.", "aviso")
