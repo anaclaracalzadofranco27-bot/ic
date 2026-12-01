@@ -134,7 +134,7 @@
 
     def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None, jog_manual=False):
         def falha(msg, tipo=ComandoXYFalhaProtocolo):
-            return False, tipo(msg) if leitura_xy is not None else msg
+            return False, tipo(msg) if leitura_xy is not None or jog_manual else msg
 
         if not self.ser:
             return falha("Desconectado")
@@ -240,21 +240,38 @@
                 inicio_ack = time.perf_counter()
                 limite_ack = inicio_ack + (min(timeout, HOME_TIMEOUT_ACK_JOG_S) if jog_home else timeout)
                 ack_confirmado = False
+                # Um unico prazo adicional para ACK de movimento normal.
+                # Nao e reenvio e nao se aplica a busca de chaves.
+                recuperar_ack = leitura_xy is not None or jog_manual
                 limite_status = None
                 while not operacao_cancelada() and epoch == self._serial_epoch:
                     agora = time.perf_counter()
                     # O ACK e a telemetria possuem prazos e estados independentes.
                     if jog_home and self._status_pendente and limite_status is not None and agora >= limite_status:
                         self._status_sem_resposta_nolock(epoch)
-                        if jog_manual and ack_confirmado:
-                            registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
-                            return True, "\n".join(linhas_resposta)
-                        cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
-                        motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
-                                  else "Status perdido durante Jog; ACK ainda nao confirmado.")
-                        return falha(motivo + (" Jog Cancel enviado." if cancelado else
-                                               " Falha de parada USB; acione a parada eletrica."))
+                        if jog_manual:
+                            if ack_confirmado:
+                                registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
+                                return True, "\n".join(linhas_resposta)
+                            # Sem ACK, conserva a transacao original e a
+                            # consulta pendente; nao cancela por telemetria.
+                            limite_status = limite_ack
+                            if agora < limite_ack:
+                                continue
+                        else:
+                            cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
+                            motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
+                                      else "Status perdido durante Jog; ACK ainda nao confirmado.")
+                            return falha(motivo + (" Jog Cancel enviado." if cancelado else
+                                                   " Falha de parada USB; acione a parada eletrica."))
                     if not ack_confirmado and agora >= limite_ack:
+                        if recuperar_ack and self.ser and getattr(self.ser, "is_open", True):
+                            recuperar_ack = False
+                            limite_ack = agora + timeout
+                            if self._status_pendente:
+                                limite_status = limite_ack
+                            registrar_log("ACK atrasado; aguardando confirmacao original sem repetir movimento.", "aviso")
+                            continue
                         if jog_home:
                             cancelado = self._cancelar_jog_home("Home: prazo de ACK expirado; cancelar Jog.")
                             return falha("Prazo de ACK expirado durante Jog; ACK ainda nao confirmado." +
@@ -283,7 +300,7 @@
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
-                        if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
+                        if jog_home or recuperar_ack or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
                     if tipo_linha == "banner":

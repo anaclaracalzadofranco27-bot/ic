@@ -184,7 +184,15 @@ class ControladorGRBL:
                 if linha:
                     return linha
                 continue
-            dados = self.ser.readline()
+            try:
+                dados = self.ser.readline()
+            except (InterruptedError, BlockingIOError):
+                # Leitura interrompida/temporariamente indisponivel nao
+                # equivale a desconexao. Preserva bytes e transacao.
+                if not self.ser or not getattr(self.ser, "is_open", True):
+                    raise
+                time.sleep(min(TIMEOUT_LEITURA_SERIAL_S, max(0.0, limite-time.perf_counter())))
+                continue
             if dados:
                 self._rx_buffer.extend(dados)
                 if len(self._rx_buffer) > LIMITE_BUFFER_RX_BYTES:
@@ -353,6 +361,9 @@ class ControladorGRBL:
                         if linha.startswith("<"):
                             return linha,validar_status(linha)
                         if linha.startswith(("ALARM:","[MSG:")):
+                            continue
+                        if self._tipo_linha_grbl(linha) == "informacao" and not linha.startswith(("[GC:", "$")):
+                            registrar_terminal("RX", "Informacao durante consulta: " + linha, "info")
                             continue
                         raise RuntimeError("Resposta inesperada ao '?': " + linha)
                 except TimeoutError:

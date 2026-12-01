@@ -93,8 +93,8 @@
                 if estado not in ("IDLE", "JOG") or pos is None or any(p in pinos_ativos(report) for p in "XY"):
                     raise RuntimeError("Chave acionada ou estado inseguro: " + report)
                 atual = tuple(pos[i]-inicio[i] for i in (0,1))
-                if any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
-                    raise RuntimeError("Deslocamento reportado fora do trecho de diagnostico.")
+                if (estado != "IDLE" or diagnostico) and any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
+                    raise RuntimeError("Deslocamento reportado fora do trecho comandado.")
                 return estado, atual
 
             comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
@@ -103,6 +103,9 @@
                                              home_epoch=epoch, leitura_home=leitura,
                                              contato_home=supervisionar, jog_manual=not diagnostico)
             if not ok:
+                if isinstance(detalhe, ComandoXYRecusado) and not diagnostico:
+                    self._home_movimento_pendente = False
+                    return False, "Jog recusado pelo GRBL: " + str(detalhe), None
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
             prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
             while time.monotonic() < prazo:
@@ -122,8 +125,14 @@
                     raise RuntimeError("Status perdido durante diagnostico.")
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
-                    if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
-                        raise RuntimeError("Idle sem deslocamento MPos esperado.")
+                    erro = math.hypot(*(atual[i]-delta[i] for i in (0,1)))
+                    if diagnostico:
+                        if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
+                            raise RuntimeError("Idle sem deslocamento MPos esperado.")
+                    elif erro > TOL_POSICAO_XY_MM:
+                        self._home_movimento_pendente = False
+                        registrar_log(f"Jog em Idle: divergencia reportada de {erro:.3f} mm.", "aviso")
+                        return False, f"Jog em Idle; divergencia de {erro:.3f} mm acima de {TOL_POSICAO_XY_MM:.2f} mm.", list(atual)
                     self._home_movimento_pendente = False
                     if diagnostico:
                         self.invalidar_home_xy("Diagnostico concluido; Home necessario apenas para plotagem.")

@@ -618,6 +618,38 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl._parse_status(report))
                 self.assertEqual(grbl._repouso_xy_confirmado(grbl.capturar_posicao(), report), esperado)
 
+    def test_leitura_usb_transitoria_preserva_linha(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = m.ControladorGRBL()
+        grbl.ser = Mock()
+        grbl.ser.is_open = True
+        grbl.ser.readline.side_effect = [b'<Idle|MPos:0,', InterruptedError(), BlockingIOError(), b'0,0>\n']
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'TIMEOUT_LEITURA_SERIAL_S',0.001):
+            tipo,linha = grbl._receber_linha_classificada_nolock(m.time.perf_counter()+1)
+        self.assertEqual(tipo,'status')
+        self.assertEqual(linha,'<Idle|MPos:0,0,0>')
+
+    def test_ack_xy_atrasado_recupera_transacao_original(self):
+        import threading
+        from unittest.mock import Mock
+        grbl = self._grbl_xy_confirmado()
+        leitura = grbl.capturar_posicao()
+        original = grbl._ler_linha_nolock
+        chamadas = []
+        def ler(limite, **kw):
+            if grbl._comando_pendente and not chamadas:
+                chamadas.append(1)
+                while m.time.perf_counter() < limite:
+                    m.time.sleep(0.001)
+                return ""
+            return original(limite, **kw)
+        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(grbl,'_ler_linha_nolock',side_effect=ler), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+            ok,resp = grbl.enviar_comando('G21 G90 G54 G1 X3 Y3 F300',timeout=0.05,leitura_xy=leitura)
+            self.assertTrue(ok,resp)
+            self.assertEqual(sum(b' G1 X' in c.args[0] for c in escrever.call_args_list),1)
+            self.assertTrue(grbl._serial_sincronizada)
+
     def test_xy_status_perdido_recupera_sem_parar_nem_reenviar(self):
         import threading
         for nativo in (False, True):
