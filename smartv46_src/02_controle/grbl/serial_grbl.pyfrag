@@ -796,45 +796,49 @@ class ControladorGRBL:
         timeout = TIMEOUT_STATUS_XY_MOV_S if timeout is None else timeout
         prazo = time.monotonic()+timeout
         with self.lock:
-            epoch = self._serial_epoch if epoch is None else epoch
-            recuperando = self._status_pendente
-            idle_confirmado = False
-            avisou = False
-            while time.monotonic() < prazo:
-                if (not self.ser or not self._serial_sincronizada
-                        or epoch != self._serial_epoch or operacao_cancelada()
-                        or _paradas_em_curso or self._comando_pendente is not None):
-                    return ""
-                if self._status_pendente:
-                    recuperando = True
-                    antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
-                    if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
-                        return antigo
-                janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
-                if janela <= 0:
-                    break
-                status = self._ler_status_nolock(janela, prazo_apos_envio=True,
-                                                prazo_absoluto=prazo)
-                if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
-                    return ""
-                if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
-                    return status
-                leitura = self.capturar_posicao()
-                if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
-                        and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
-                        and not self._status_pendente):
-                    # Uma resposta antiga pode chegar apos renovar '?'. Idle
-                    # recuperado requer segunda amostra antes de liberar XY/Z.
-                    if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
-                        return status
-                    idle_confirmado = True
-                    continue
+            return self._consultar_status_xy_nolock(prazo, epoch=epoch)
+
+    def _consultar_status_xy_nolock(self, prazo, *, epoch=None):
+        """Chamador possui self.lock. Recupera telemetria sem reenviar linhas."""
+        epoch = self._serial_epoch if epoch is None else epoch
+        recuperando = self._status_pendente
+        idle_confirmado = False
+        avisou = False
+        while time.monotonic() < prazo:
+            if (not self.ser or not self._serial_sincronizada
+                    or epoch != self._serial_epoch or operacao_cancelada()
+                    or _paradas_em_curso or self._comando_pendente is not None):
+                return ""
+            if self._status_pendente:
                 recuperando = True
-                idle_confirmado = False
-                if not avisou:
-                    registrar_log("XY: recuperando telemetria do job sem repetir movimento.", "aviso")
-                    avisou = True
-                abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+                antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
+                if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                    return antigo
+            janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
+            if janela <= 0:
+                break
+            status = self._ler_status_nolock(janela, prazo_apos_envio=True,
+                                            prazo_absoluto=prazo)
+            if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
+                return ""
+            if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
+                return status
+            leitura = self.capturar_posicao()
+            if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
+                    and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
+                    and not self._status_pendente):
+                # Uma resposta antiga pode chegar apos renovar '?'. Idle
+                # recuperado requer segunda amostra antes de liberar XY/Z.
+                if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
+                    return status
+                idle_confirmado = True
+                continue
+            recuperando = True
+            idle_confirmado = False
+            if not avisou:
+                registrar_log("GRBL: recuperando telemetria sem repetir comando.", "aviso")
+                avisou = True
+            abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
         return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):

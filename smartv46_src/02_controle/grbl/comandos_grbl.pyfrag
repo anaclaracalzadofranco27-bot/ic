@@ -176,8 +176,13 @@
             if ajuste_grbl:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return falha("Ajuste GRBL indisponivel durante movimento, Home ou job.", ComandoXYNaoEnviado)
-                status = self._status_parado_nolock()
+                status = self._consultar_status_xy_nolock(time.monotonic()+TIMEOUT_STATUS_PARADO_S)
+                leitura_ajuste = self.capturar_posicao()
                 if (not status or not status.startswith(("<Idle|", "<Idle>"))
+                        or leitura_ajuste.ultimo_status_raw != status
+                        or not leitura_ajuste.recente()
+                        or not leitura_ajuste.mpos_valido
+                        or any(p in pinos_ativos(status) for p in "XY")
                         or not self._serial_sincronizada or self._status_pendente
                         or self._comando_pendente is not None or operacao_cancelada()):
                     return falha("Aguarde GRBL em Idle para alterar parametros.")
@@ -185,7 +190,10 @@
                 if home_epoch is not None:
                     return falha("Status pendente antes do comando Home; sem nova escrita.")
                 consulta_parado = consulta_somente_leitura or cmd_upper == "$X"
-                status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S)
+                if _tipo_operacao == "manual" and consulta_parado:
+                    status = self._consultar_status_xy_nolock(time.monotonic()+TIMEOUT_STATUS_PARADO_S)
+                else:
+                    status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch

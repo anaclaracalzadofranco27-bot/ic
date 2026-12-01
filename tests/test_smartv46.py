@@ -2118,6 +2118,21 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
+    def test_terminal_ajuste_recupera_status_sem_repetir_gravacao(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_XY_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            grbl=self._grbl_xy_confirmado()
+            grbl.ser.perder_proximos_status=1
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever, patch.object(grbl,'_ler_status_nolock',wraps=grbl._ler_status_nolock) as consultar:
+                res=m.executar_comando_terminal_integrado('$120=100',grbl)
+                self.assertTrue(res['ok'],res)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(dados.count(b'$120=100\n'),1)
+                self.assertGreaterEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d==b'?' or d==b'$120=100\n' for d in dados),dados)
+                for chamada in consultar.call_args_list:
+                    self.assertLessEqual(chamada.args[0],0.10)
+
     def test_terminal_calibracao_xy_aceita_decimal_e_invalida_home(self):
         import threading
         grbl=m.ControladorGRBL()
@@ -2134,7 +2149,7 @@ class SmartV46Tests(unittest.TestCase):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado(cmd,grbl)['ok'],cmd)
                     escrever.assert_not_called()
-                with patch.object(grbl,'_status_parado_nolock',return_value='<Run|MPos:0,0,0>'):
+                with patch.object(grbl,'_consultar_status_xy_nolock',return_value='<Run|MPos:0,0,0>'):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado('$110=300',grbl)['ok'])
                     escrever.assert_not_called()
@@ -2143,7 +2158,7 @@ class SmartV46Tests(unittest.TestCase):
                     self.assertIn((cmd+"\n").encode(),[c.args[0] for c in escrever.call_args_list])
                     codigo, valor = cmd.split("=")
                     self.assertEqual(grbl.config_eeprom[codigo], valor)
-                with patch.object(grbl,'_status_parado_nolock',return_value='<Run|MPos:0,0,0>'):
+                with patch.object(grbl,'_consultar_status_xy_nolock',return_value='<Run|MPos:0,0,0>'):
                     escrever.reset_mock()
                     self.assertFalse(m.executar_comando_terminal_integrado('$21=1',grbl)['ok'])
                     escrever.assert_not_called()
