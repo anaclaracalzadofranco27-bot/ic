@@ -58,7 +58,16 @@ class ControladorGRBL:
         self._assinatura_home_xy = None
         self._home_epoch = None
         self._home_movimento_pendente = False
-        self._diagnostico_xy_cancelado = False  # Pausar no diagnostico XY envia 0x85
+        # Jog manual/diagnostico ($J) em andamento: Pausar envia 0x85 (Jog
+        # Cancel) em vez de '!'; GRBL nao pausa um $J, apenas o cancela.
+        self._jog_limitado_ativo = False
+        self._jog_cancelado = False
+        # G1 de mover_xy_e_aguardar em andamento (preparacao a confirmacao).
+        self._movimento_xy_ativo = False
+        # Abortar: frenagem com '!' antes do Ctrl+X (parar_grbl).
+        self._frenagem_em_curso = False
+        self._frenagem_concluida = threading.Event()
+        self._frenagem_concluida.set()
         self._ultimo_reset_ts = None  # ultimo Ctrl+X escrito por parar_grbl
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
@@ -84,7 +93,10 @@ class ControladorGRBL:
                 pass
         return portas
 
-    def conectar(self, porta=None, baud=None):
+    def conectar(self, porta=None, baud=None, procurar_alternativas=False):
+        """Abre somente a porta pedida. procurar_alternativas apenas na
+        inicializacao sem porta definida: abrir outra porta reseta o Arduino
+        ligado a ela (DTR), inclusive o Arduino de reset independente."""
         global SIMULADO
         self._assinatura_home_xy = None
         porta = (porta or PORTA_GRBL).strip()
@@ -124,9 +136,10 @@ class ControladorGRBL:
                 return False
             else:
                 candidatas = [porta]
-                for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
-                    if p_alt not in candidatas and os.path.exists(p_alt):
-                        candidatas.append(p_alt)
+                if procurar_alternativas:
+                    for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                        if p_alt not in candidatas and os.path.exists(p_alt):
+                            candidatas.append(p_alt)
                 conectou_real = False
                 ultimo_erro = ""
                 for p_tentativa in candidatas:
@@ -375,6 +388,8 @@ class ControladorGRBL:
                     self._status_seq += 1
                 elif dados == b"$G\n":
                     self._comando_pendente = "$G"
+                elif dados == b"$#\n":
+                    self._comando_pendente = "$#"
                 n = self.ser.write(dados)
                 if n is not None and n != len(dados):
                     raise OSError("Escrita parcial no diagnostico.")
@@ -443,6 +458,38 @@ class ControladorGRBL:
                     if self._rx_buffer:
                         raise RuntimeError("Report parcial na espera; nao repetir consulta.")
             raise TimeoutError("Sem status no diagnostico.")
+        def consultar_offsets():
+            """$# somente leitura: retorna WCO XYZ = G54 + G92, ou None se a
+            resposta nao trouxer os dois registros validos."""
+            nonlocal fase
+            fase = "offsets"
+            enviar(b"$#\n")
+            limite = time.perf_counter()+timeout
+            registros = {}
+            while True:
+                linha = receber(limite)
+                if linha.startswith("<") or linha.startswith(("ALARM:","[MSG:")):
+                    continue
+                m_off = re.fullmatch(r"\[(G5[4-9]|G28|G30|G92|TLO|PRB):([^\]]*)\]", linha)
+                if m_off:
+                    registros[m_off.group(1)] = m_off.group(2)
+                    continue
+                if linha == "ok":
+                    with self._write_lock:
+                        verificar()
+                        if self._comando_pendente != "$#":
+                            raise RuntimeError("Consulta $# interrompida.")
+                        self._comando_pendente = None
+                    break
+                raise RuntimeError("Resposta $# inesperada: " + linha)
+            try:
+                g54 = [float(v) for v in registros["G54"].split(",")[:3]]
+                g92 = [float(v) for v in registros["G92"].split(",")[:3]]
+            except (KeyError, ValueError):
+                return None
+            if len(g54) < 3 or len(g92) < 3 or not all(math.isfinite(v) for v in g54+g92):
+                return None
+            return tuple(a+b for a, b in zip(g54, g92))
         try:
             if cancelar_jog:
                 enviar(b"\x85")
@@ -519,25 +566,37 @@ class ControladorGRBL:
                 if a[0]!=b[0] or not pares or any(abs(x[k]-y[k])>TOL_RECUPERACAO_SERIAL_MM for x,y in pares for k in (0,1)):
                     raise ValueError("Estado/posicao mudou na recuperacao.")
                 amostra = b
+            # GRBL real envia WCO so a cada 10 (movimento) ou 30 (parado)
+            # reports. Sem WCO no report final, le G54+G92 por $# (resposta
+            # identificavel seguida de ok) para confirmar a origem do Home.
+            wco_offsets = None
+            if (not inicio and pode_preservar_home and amostra[0] == "IDLE"
+                    and self._interpretar_report_grbl(ultimo)[3] is None):
+                wco_offsets = consultar_offsets()
             with self._write_lock:
                 verificar()
                 self._nova_sessao_serial_nolock(sincronizada=True)
                 self.erro_serial = ""
                 # A fronteira de recuperacao nao e necessariamente um reset.
-                # Exige WCO fresco (ou derivado de MPos/WPos) no report final;
-                # nao restaura a referencia por mera coincidencia de Idle.
+                # Exige WCO do report final ou de $# (G54+G92) desta mesma
+                # recuperacao; nao restaura a referencia por coincidencia de Idle.
                 _, _, _, wco_novo = self._interpretar_report_grbl(ultimo)
+                wco_confirmado = wco_novo if wco_novo is not None else wco_offsets
                 preservar_home = (
                     pode_preservar_home and amostra[0] == "IDLE"
                     and not any(p in pinos_ativos(ultimo) for p in "XY")
                     and "G54" in modal.split() and "G21" in modal.split()
-                    and wco_novo is not None
-                    and all(abs(wco_novo[i]-referencia_anterior.wco_home_xy[i]) <= TOL_WCO_HOME_MM for i in (0,1))
+                    and wco_confirmado is not None
+                    and all(abs(wco_confirmado[i]-referencia_anterior.wco_home_xy[i]) <= TOL_WCO_HOME_MM for i in (0,1))
                 )
                 if preservar_home:
+                    # WCO lido por $# vale como cache desta sessao ate o
+                    # proximo report com WCO; sem ele, o report final so
+                    # com MPos nao confirmaria a posicao de trabalho.
                     self._atualizar_posicao(home_xy_referenciado=True,
                         wco_home_xy=referencia_anterior.wco_home_xy,
-                        wco_valido=False)
+                        **({"wco": tuple(wco_offsets), "wco_valido": True}
+                           if wco_novo is None else {"wco_valido": False}))
                 else:
                     self.invalidar_home_xy("Comunicacao confirmada; testes manuais sem Home.",estado_grbl=amostra[0])
                 if not self._parse_status(ultimo):
@@ -749,11 +808,17 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
         return ""
 
-    def recuperar_status_movimento_xy(self, epoch):
+    def recuperar_status_movimento_xy(self, epoch, prazo=None):
         """Recupera uma consulta perdida apos ACK sem repetir movimento.
         Reports nao tem ID: drena eventual resposta atrasada e confirma
         com nova amostra. Nao usado na busca de chaves do Home.
+        prazo (monotonic) limita toda a recuperacao ao que resta do
+        movimento, com no minimo 1 s para confirmar uma chegada; sem ele,
+        cada leitura podia esperar 60 s (ate ~180 s alem do prazo).
         """
+        fim = None if prazo is None else max(prazo, time.monotonic()+2*JANELA_TENTATIVA_STATUS_XY_S)
+        def ler():
+            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True, prazo_absoluto=fim)
         def valido():
             return (self.ser and self._serial_sincronizada
                     and self._serial_epoch == epoch and not operacao_cancelada()
@@ -775,18 +840,18 @@ class ControladorGRBL:
                     if self._status_pendente:
                         # Nao descarta bytes parciais nem sobrepoe um report incompleto.
                         if self._rx_buffer:
-                            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                            return ler()
                         with self._write_lock:
                             if not valido():
                                 return ""
                             self._status_pendente = False
                 registrar_log("XY: recuperando telemetria sem repetir movimento.", "aviso")
-                st = self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                st = ler()
                 if not st or evento(st) or not valido():
                     return st
                 # Um report antigo pode chegar apos renovar '?'. Solicita
                 # outra amostra antes de liberar a confirmacao do monitor.
-                return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                return ler()
             except Exception as exc:
                 self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
                 return ""

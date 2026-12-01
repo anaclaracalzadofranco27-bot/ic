@@ -23,6 +23,10 @@ class PortaSimulada:
         self._diag_chaves = {"X": "normal", "Y": "normal"}
         self.mpos = [0.0, 0.0, 0.0]
         self.wco = [0.0, 0.0, 0.0]
+        # formato_real: report como GRBL 1.1 com $10=1 (so MPos) e WCO apenas
+        # a cada 10 reports em movimento ou 30 parado. Desligado por padrao.
+        self.formato_real = False
+        self._reports_ate_wco = 0
         self.g28_pos = [0.0, 0.0, 0.0]
         self.g30_pos = [0.0, 0.0, 0.0]
         self.wcs_ativo = "G54"
@@ -197,11 +201,19 @@ class PortaSimulada:
             pn_simulado = self.pinos_virtuais()
             campo_pn = f"|Pn:{pn_simulado}" if pn_simulado else ""
             estado_report = "Hold:0" if self.estado == "Hold" else self.estado
-            status = (
-                f"<{estado_report}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
-                f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
-                f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
-            )
+            if self.formato_real:
+                incluir_wco = self._reports_ate_wco <= 0
+                self._reports_ate_wco = ((10 if self.estado in ("Run", "Jog", "Hold") else 30) - 1
+                                         if incluir_wco else self._reports_ate_wco - 1)
+                campo_wco = f"|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}" if incluir_wco else ""
+                status = (f"<{estado_report}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}"
+                          f"|FS:{fs},0{campo_wco}{campo_pn}>")
+            else:
+                status = (
+                    f"<{estado_report}|MPos:{self.mpos[0]:.3f},{self.mpos[1]:.3f},{self.mpos[2]:.3f}|"
+                    f"WPos:{wx:.3f},{wy:.3f},{wz:.3f}|WCO:{self.wco[0]:.3f},{self.wco[1]:.3f},{self.wco[2]:.3f}|"
+                    f"FS:{fs},0|Ov:{self.override_pct},{self.rapid_override_pct},{self.spindle_override_pct}{campo_pn}>"
+                )
             with self._diag_lock:
                 atraso = self.atraso_proximo_status_s
                 self.atraso_proximo_status_s = 0.0
@@ -215,9 +227,11 @@ class PortaSimulada:
                 self.fila.append(report)
             return
         if dados == b"!":
-            # Home usa parada/reset, nao retoma fila de Jog apos Hold.
+            # GRBL 1.1: Feed Hold durante $J cancela o Jog (vai a Idle, sem
+            # Hold); nos demais estados entra em Hold.
+            em_jog = bool(self._jogs) and self.tipo_movimento == "Jog" and agora < self.ocupado_ate
             self._jogs.clear()
-            self.estado = "Hold"
+            self.estado = "Idle" if em_jog else "Hold"
             self.ocupado_ate = 0.0
             return
         if dados == b"~":
@@ -322,6 +336,7 @@ class PortaSimulada:
             if up == "$H":
                 self.mpos = [0.0, 0.0, 0.0]
                 self.wco = [0.0, 0.0, 0.0]
+                self._reports_ate_wco = 0  # GRBL envia WCO no report seguinte a mudanca
                 self.estado = "Idle"
                 self.ocupado_ate = agora + 0.1
                 self.fila.append(("ok", self.ocupado_ate))
@@ -344,6 +359,7 @@ class PortaSimulada:
                     if modal in self.wcs_offsets:
                         self.wcs_ativo = modal
                         self.wco = list(self.wcs_offsets[modal])
+                        self._reports_ate_wco = 0  # GRBL envia WCO no report seguinte a mudanca
                     elif modal in ("G20", "G21"):
                         self.unidades = modal
                     else:
@@ -390,6 +406,7 @@ class PortaSimulada:
                 if mz:
                     self.wco[2] = self.mpos[2] - float(mz.group(1))
                 self.wcs_offsets[self.wcs_ativo] = list(self.wco)
+                self._reports_ate_wco = 0  # GRBL envia WCO no report seguinte a mudanca
                 self.fila.append(("ok", 0.0))
                 continue
 

@@ -83,6 +83,8 @@ HOME_MARGEM_BUSCA_S = PRAZO_RESPOSTA_GRBL_S
 HOME_FATOR_PRAZO_BUSCA = 3.0
 HOME_INTERVALO_LOG_S = 1.5
 HOME_RESOLUCAO_COMANDO_MM = 0.001
+HOME_MARGEM_CURSO_MM = 1.0  # margem somada ao curso real de trecho cancelado no contato
+HOME_AMOSTRAS_CHAVE_PRESA = 3  # amostras Idle seguidas com chave acionada apos o recuo
 HOME_FRACAO_MIN_TRECHO = 0.5
 HOME_FRACAO_TOL_RECUO = 0.25
 HOME_TIMEOUT_TRANSICAO_S = PRAZO_RESPOSTA_GRBL_S
@@ -91,7 +93,6 @@ HOME_TIMEOUT_ORIGEM_S = PRAZO_RESPOSTA_GRBL_S
 HOME_TOL_CURSO_MM = 0.06
 HOME_TOL_RECUO_MM = 0.35
 HOME_TOL_G54_MM = 0.15
-HOME_TOL_G92_MM = 0.001
 HOME_FILA_SEGMENTOS = 1.5
 HOME_DIRECOES_GRBL = (-1, -1)
 NOME_MODELO = "deeplabv3plus_int8.onnx"
@@ -178,12 +179,14 @@ TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta 
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
 JANELA_RESET_DUPLICADO_S = 1.0  # Abortar repetido antes do banner nao reenvia Ctrl+X
+ESPERA_FRENAGEM_MAX_S = 2.0  # Abortar: espera maxima de desaceleracao entre '!' e Ctrl+X
 JANELA_DRENAGEM_BANNER_S = 0.25  # descarta banner/ACK atrasado logo apos um banner
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
 JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
-DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # reserva que aceita Pausar como Jog Cancel
+DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # detalhe da reserva do diagnostico
+MSG_JOG_CANCELADO_ANTES_ENVIO = "Jog cancelado por Pausar antes do envio; nenhum movimento."
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.

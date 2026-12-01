@@ -546,7 +546,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._enviar_json({"erro": f"Acao desconhecida: {acao}"}, 400)
 
 
-def iniciar_conexao_grbl_background(grbl, porta, baud):
+def iniciar_conexao_grbl_background(grbl, porta, baud, procurar_alternativas=False):
     """Reserva antes de iniciar a thread; HTTP permanece independente."""
     if not reservar_operacao("conexao_inicial"):
         raise RuntimeError("Nao foi possivel reservar a conexao inicial GRBL.")
@@ -556,7 +556,7 @@ def iniciar_conexao_grbl_background(grbl, porta, baud):
             if operacao_cancelada():
                 return
             registrar_log("Conectando ao GRBL em segundo plano.", "info")
-            if not grbl.conectar(porta, baud):
+            if not grbl.conectar(porta, baud, procurar_alternativas=procurar_alternativas):
                 registrar_log("GRBL nao esta pronto; interface disponivel e Z mantido bloqueado.", "aviso")
         except Exception as exc:
             registrar_log(f"Falha na conexao inicial GRBL: {exc}; interface permanece disponivel.", "erro")
@@ -578,9 +578,13 @@ def main():
 
     parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
-    parser.add_argument("--porta", type=str, default=PORTA_GRBL, help="Porta serial do GRBL")
+    parser.add_argument("--porta", type=str, default=None, help="Porta serial do GRBL")
     parser.add_argument("--http-port", type=int, default=0, help="Porta HTTP fixa (0 = automatica)")
     args, _ = parser.parse_known_args()
+    # Outras portas so sao tentadas se nenhuma foi definida (--porta ou
+    # SMART_MATRIX_PORTA_GRBL); a escolha explicita nunca muda sozinha.
+    procurar_portas = args.porta is None and "SMART_MATRIX_PORTA_GRBL" not in os.environ
+    args.porta = args.porta or PORTA_GRBL
 
     if args.simulado:
         SIMULADO = True
@@ -610,7 +614,7 @@ def main():
     try:
         # Socket HTTP ja esta aberto; a reserva impede comandos de movimento
         # enquanto a conexao inicial aguarda banner/status.
-        iniciar_conexao_grbl_background(_grbl_global, "SIMULADO" if SIMULADO else args.porta, BAUD)
+        iniciar_conexao_grbl_background(_grbl_global, "SIMULADO" if SIMULADO else args.porta, BAUD, procurar_portas)
     except Exception as exc:
         registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
     threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()

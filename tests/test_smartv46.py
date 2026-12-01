@@ -215,7 +215,7 @@ class SmartV46Tests(unittest.TestCase):
         from unittest.mock import Mock
         entrou, liberar = threading.Event(), threading.Event()
         grbl = Mock()
-        def conectar(porta, baud):
+        def conectar(porta, baud, **kwargs):
             entrou.set()
             liberar.wait(2)
             return False
@@ -433,6 +433,35 @@ class SmartV46Tests(unittest.TestCase):
         grbl._assinatura_home_xy = (-1, -1)
         grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=grbl.capturar_posicao().wco[:2])
         return grbl
+
+    def test_recuperacao_status_preserva_home_com_wco_periodico_do_grbl_real(self):
+        # GRBL real ($10=1): reports so com MPos e WCO a cada 30 parado.
+        # A recuperacao confirma a origem por $# (G54+G92), sem novo Home.
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            grbl = m.ControladorGRBL()
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.wco = [5.574, 2.074, 0.0]
+            grbl.ser.wcs_offsets["G54"] = [5.574, 2.074, 0.0]
+            grbl.ler_status_grbl(timeout=2)
+            grbl._assinatura_home_xy = (-1, -1)
+            grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=(5.574, 2.074))
+            grbl.ser.formato_real = True
+            for _ in range(3):
+                grbl.ler_status_grbl(timeout=2)
+            grbl.ser.configurar_diagnostico('perder_status', 1)
+            grbl.atualizar_status()
+            self.assertTrue(grbl._status_pendente)
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(m.reservar_operacao('manual', preservar_abortamento=True))
+                try:
+                    ok, st = grbl.consultar_status_diagnostico()
+                finally:
+                    m.liberar_operacao()
+                self.assertTrue(ok, st)
+                self.assertIn(b'$#\n', [c.args[0] for c in escrever.call_args_list])
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertTrue(grbl.posicao_trabalho_confirmada())
 
     def test_jog_manual_sem_home_nao_cria_referencia(self):
         import threading
@@ -662,6 +691,7 @@ class SmartV46Tests(unittest.TestCase):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
             grbl = self._grbl_xy_confirmado()
+            grbl._movimento_xy_ativo = True  # G1 manual em andamento
             with patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever:
                 with patch.object(m.time, 'monotonic', return_value=100.0):
                     self.assertTrue(grbl.controlar_pausa(True)[0])
@@ -1432,17 +1462,6 @@ class SmartV46Tests(unittest.TestCase):
         funcao = html.split('async function homeAutomatico() {', 1)[1].split('async function irXY44()', 1)[0]
         self.assertNotIn('confirm(', funcao)
         self.assertIn('recuo_x:x,recuo_y:y', funcao)
-
-    def test_verificar_g54_quatro_eixos(self):
-        import threading
-        grbl = m.ControladorGRBL()
-        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(grbl,'enviar_comando',side_effect=[
-                (True,'[G54:-703.573,-728.323,0.000,0.000]\\n[G92:0,0,0,0]'.replace('\\n','\n')),
-                (True,'[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]')]):
-            grbl._verificar_origem_home((-703.573,-728.323))
-        with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(grbl,'enviar_comando',return_value=(True,'[G54:-703.573,-728.323,0,0]\\n[G92:0,0,0,0]'.replace('\\n','\n'))):
-            with self.assertRaises(RuntimeError):
-                grbl._verificar_origem_home((5,15))
 
     def test_diagnostico_fisico_confirmacao_na_interface_e_log_rejeitado(self):
         from unittest.mock import Mock

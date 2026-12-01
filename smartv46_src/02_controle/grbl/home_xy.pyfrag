@@ -152,6 +152,7 @@
         prazo = time.monotonic() + HOME_TIMEOUT_LIBERACAO_S
         amostras = []
         livres = 0
+        presas = 0
         estado = estado_inicial
         revisao = None
         while time.monotonic() < prazo:
@@ -169,8 +170,17 @@
                 raise RuntimeError("Outra chave XY acionada durante confirmacao: " + estado)
             amostras.append("".join(sorted(pn)) or "livre")
             livres = livres + 1 if not pn.intersection(eixos) else 0
+            presas = presas + 1 if pn.intersection(eixos) else 0
             if livres >= 2:
                 return estado, amostras
+            if presas >= HOME_AMOSTRAS_CHAVE_PRESA:
+                # Recuo ja terminou em Idle: nenhuma leitura futura libera a
+                # chave sem novo movimento. Falha agora com o motivo real, em
+                # vez de esperar o prazo e informar "status nao confirmado".
+                raise RuntimeError("Chave(s) " + "/".join(sorted(pn.intersection(eixos)))
+                                   + " continuam acionadas apos o recuo com a maquina parada (Idle); "
+                                   "possivel sobrecurso na busca. Libere a chave manualmente e refaca o Home. Pn: "
+                                   + " / ".join(amostras))
             estado = None
         raise RuntimeError("Chave(s) " + "/".join(eixos) + " nao liberaram no prazo; Pn: " + " / ".join(amostras))
 
@@ -224,6 +234,24 @@
         contatos = set()
         cancelado = False
         limite_trecho = prazo
+        trecho_aberto = None  # (MPos XY no envio, distancia comandada)
+
+        def descontar_trecho_cancelado(estado_idle):
+            """Trecho cancelado no contato: cobra dos eixos pendentes a
+            distancia realmente andada (+margem), nunca mais que o comandado.
+            So aceita o MPos se os dois eixos andaram o mesmo (>= 1 mm), como
+            num $J diagonal; report travado ou incoerente cobra o trecho inteiro."""
+            if trecho_aberto is None or len(pendentes) < 2:
+                return
+            final = self._leitura_atual_home(estado_idle, self._serial_epoch)
+            if final is None:
+                return
+            origem, comandado = trecho_aberto
+            andados = {e: abs(final.mpos[i]-origem[i]) for e, i in (("X", 0), ("Y", 1)) if e in pendentes}
+            if min(andados.values()) < 1.0 or max(andados.values())-min(andados.values()) > 0.5:
+                return
+            for e in pendentes:
+                planejado[e] -= comandado - min(comandado, andados[e] + HOME_MARGEM_CURSO_MM)
 
         def detectar_contato(report):
             nonlocal cancelado
@@ -252,11 +280,13 @@
                 confirmados = set(pendentes).intersection(pinos_ativos(estado))
                 if not contatos.issubset(confirmados):
                     raise RuntimeError("Contato nao persistiu apos cancelar Jog: " + "/".join(sorted(contatos)))
+                descontar_trecho_cancelado(estado)
                 return confirmados, estado, planejado
             if estado.startswith("<Idle"):
                 self._home_movimento_pendente = False
-                # Conta toda a distancia comandada, inclusive trechos cancelados;
-                # nunca usa a posicao reportada para conceder curso adicional.
+                # Conta toda a distancia comandada; trechos concluidos nunca usam
+                # a posicao reportada. So o trecho cancelado no contato de uma
+                # chave e descontado (descontar_trecho_cancelado).
                 final = min(saldos[e]-planejado[e] for e in pendentes)
                 unidade = HOME_RESOLUCAO_COMANDO_MM
                 trecho = math.floor(max(0.0, min(passo, final))/unidade + 1e-9)*unidade
@@ -265,6 +295,7 @@
                 comando = "$J=G91 G21 " + " ".join(f"{e}{direcoes[e]*trecho:.3f}" for e in pendentes) + f" F{feed:.1f}"
                 for e in pendentes:
                     planejado[e] += trecho
+                trecho_aberto = (tuple(leitura.mpos[:2]), trecho)
                 self._enviar_home(comando, leitura_home=leitura, contato_home=detectar_contato)
                 # Um unico Jog por vez; nao enviar outro ate report Idle.
                 limite_trecho = min(prazo, time.monotonic() + max(HOME_TIMEOUT_ACK_S,
@@ -299,34 +330,6 @@
             self.home_xy_estado["chaves_encontradas"] = sorted(encontrados)
             registrar_log("HOME: chaves encontradas e liberadas " + "/".join(sorted(encontrados)), "ok")
         return estado
-
-    def _verificar_origem_home(self, mpos_home):
-        """Consulta persistencia de G54 e modo ativo; aceita 3 ou 4 eixos."""
-        resposta = self._enviar_home("$#")
-        registros = {}
-        for linha in resposta.splitlines():
-            match = re.fullmatch(r"\[(G54|G92):([^\]]+)\]", linha.strip())
-            if match:
-                nome, vetor = match.groups()
-                if nome in registros:
-                    raise RuntimeError("Registro duplicado em $#.")
-                try:
-                    registros[nome] = self._vetor_status({nome: vetor}, nome)
-                except (ValueError, OverflowError):
-                    raise RuntimeError("Registro invalido em $#.")
-        if "G54" not in registros or "G92" not in registros:
-            raise RuntimeError("$# nao confirmou G54 e G92.")
-        if any(abs(registros["G54"][i]-mpos_home[i])>HOME_TOL_G54_MM for i in (0,1)):
-            raise RuntimeError("G54 gravado nao corresponde ao MPos do Home.")
-        if any(abs(registros["G92"][i])>HOME_TOL_G92_MM for i in (0,1)):
-            raise RuntimeError("G92 XY nao foi zerado.")
-        resposta = self._enviar_home("$G")
-        modos = [linha[4:-1].split() for linha in resposta.splitlines()
-                 if linha.startswith("[GC:") and linha.endswith("]")]
-        if len(modos)!=1 or not {"G54","G21","G90"}.issubset(modos[0]):
-            raise RuntimeError("$G nao confirmou G54/G21/G90 apos Home.")
-        if any(v in modos[0] for v in ("G55","G56","G57","G58","G59","G20","G91")):
-            raise RuntimeError("$G informou sistema de coordenadas incompativel.")
 
     def _preparar_estado_home(self):
         """Uma unica preparacao, antes do worker ou da chamada direta."""

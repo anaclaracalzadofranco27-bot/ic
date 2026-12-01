@@ -20,10 +20,12 @@
         if reserva_propria and not (reservar_operacao("manual", detalhe=DETALHE_DIAGNOSTICO_XY) if diagnostico
                                     else reservar_operacao("manual_xy")):
             return False, "Maquina ocupada.", None
-        self._diagnostico_xy_cancelado = False
         if not reserva_propria and _tipo_operacao != "manual_xy":
             return False, "Maquina ocupada.", None
         tentou = False
+        with self._write_lock:
+            self._jog_cancelado = False
+            self._jog_limitado_ativo = True
         try:
             if (not self.ser or not getattr(self.ser, "is_open", False)
                     or (diagnostico and (SIMULADO or self.modo_simulacao or not self.conexao_real))
@@ -108,13 +110,19 @@
                 return estado, atual
 
             comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
-            if diagnostico and self._diagnostico_xy_cancelado:
-                return False, "Diagnostico XY cancelado por Pausar antes do envio; nenhum Jog enviado.", None
+            if self._jog_cancelado:
+                return False, MSG_JOG_CANCELADO_ANTES_ENVIO, None
             tentou = True
             ok, detalhe = self.enviar_comando(comando, timeout=HOME_TIMEOUT_ACK_JOG_S,
                                              home_epoch=epoch, leitura_home=leitura,
                                              contato_home=supervisionar, jog_manual=not diagnostico)
             if not ok:
+                if str(detalhe) == MSG_JOG_CANCELADO_ANTES_ENVIO or isinstance(detalhe, ComandoXYNaoEnviado):
+                    # Recusado antes da escrita: nada foi enviado ao GRBL,
+                    # entao nao ha reset nem perda de Home.
+                    tentou = False
+                    self._home_movimento_pendente = False
+                    return False, str(detalhe), None
                 if isinstance(detalhe, ComandoXYRecusado) and not diagnostico:
                     self._home_movimento_pendente = False
                     return False, "Jog recusado pelo GRBL: " + str(detalhe), None
@@ -131,7 +139,7 @@
                 if (not status and not diagnostico
                         and self._serial_sincronizada and epoch == self._serial_epoch
                         and not operacao_cancelada() and not _job_pausado):
-                    status = self.recuperar_status_movimento_xy(epoch)
+                    status = self.recuperar_status_movimento_xy(epoch, prazo=prazo)
                 leitura = self.capturar_posicao()
                 if (not status or not self._serial_sincronizada or epoch != self._serial_epoch
                         or leitura.sessao != epoch or not leitura.recente()
@@ -141,12 +149,18 @@
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     erro = math.hypot(*(atual[i]-delta[i] for i in (0,1)))
-                    if diagnostico and self._diagnostico_xy_cancelado:
+                    completo = (all(abs(atual[i]-delta[i]) <= tol[i] for i in (0,1)) if diagnostico
+                                else erro <= TOL_POSICAO_XY_MM)
+                    if self._jog_cancelado and not completo:
                         # Jog cancelado pelo operador (0x85): parada controlada
-                        # em Idle, sem reset; nao e falha de calibracao.
-                        self.invalidar_home_xy("Diagnostico XY cancelado; Home necessario apenas para plotagem.")
-                        registrar_log("Diagnostico XY cancelado por Pausar: deslocamento reportado " + str(atual), "aviso")
-                        return False, "Diagnostico XY cancelado por Pausar; Jog parado em Idle, sem reset.", list(atual)
+                        # em Idle, sem reset. O GRBL conserva a posicao, entao o
+                        # Home do jog manual continua valido.
+                        self._home_movimento_pendente = False
+                        if diagnostico:
+                            self.invalidar_home_xy("Diagnostico XY cancelado; Home necessario apenas para plotagem.")
+                        registrar_log("Jog cancelado por Pausar: deslocamento reportado " + str(atual), "aviso")
+                        return False, "Jog cancelado por Pausar; parado em Idle, sem reset.", list(atual)
+                    # Pausar depois de o jog terminar nao altera o resultado.
                     if diagnostico:
                         if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
                             raise RuntimeError("Idle sem deslocamento MPos esperado.")
@@ -171,6 +185,9 @@
                 self.invalidar_home_xy("Jog XY interrompido; Home necessario apenas para plotagem.")
             return False, detalhe, None
         finally:
+            with self._write_lock:
+                self._jog_limitado_ativo = False
+                self._jog_cancelado = False
             if reserva_propria:
                 liberar_operacao()
 
@@ -340,7 +357,54 @@
 
         epoch = self._serial_epoch
         inicio = time.monotonic()
-        for tentativa in range(MAX_REVALIDACOES_XY + 1):
+        with self._write_lock:
+            self._movimento_xy_ativo = True
+        retorno_normal = False
+        try:
+            resultado = self._enviar_e_monitorar_xy(x_mm, y_mm, vel, timeout, relativo, epoch, inicio)
+            retorno_normal = True
+            return resultado
+        finally:
+            self._encerrar_movimento_xy(retorno_normal)
+
+    def _encerrar_movimento_xy(self, retorno_normal):
+        """Fim de G1 manual: um Pausar que chegou sem movimento a pausar
+        (G1 ja concluido, ou antes do envio) deixaria o GRBL em Hold sem
+        operacao para retomar. Em todo retorno normal a fila do GRBL esta
+        vazia (chegada em Idle, recusa antes/no envio ou parada com reset),
+        entao '~' apenas devolve o GRBL a Idle, sem movimento."""
+        with self._write_lock:
+            # Depois disto, Pausar em manual_xy e recusado (controlar_pausa).
+            self._movimento_xy_ativo = False
+        if retorno_normal:
+            self.liberar_hold_apos_operacao("manual_xy")
+
+    def liberar_hold_apos_operacao(self, tipo):
+        """Chamado so quando a operacao terminou com a fila do GRBL vazia.
+        Se um Pausar chegou sem movimento a pausar, envia '~' para o GRBL
+        sair de Hold (sem movimento) antes de a reserva ser liberada."""
+        global _job_pausado
+        retomar = False
+        with self._write_lock:
+            with _job_lock:
+                if (_tipo_operacao == tipo and _job_pausado
+                        and not operacao_cancelada() and not _paradas_em_curso):
+                    _job_pausado = False
+                    self._pausa_xy = self._pausa_xy.retomar(time.monotonic())
+                    retomar = True
+            if retomar and self.ser:
+                try:
+                    self.ser.write(b"~")
+                except Exception as exc:
+                    registrar_log(f"Nao foi possivel liberar Hold apos a operacao: {exc}", "erro")
+                    return False
+        if retomar:
+            registrar_terminal("RT", "Operacao ja concluida: Hold liberado com '~', sem movimento.", "aviso")
+        return retomar
+
+    def _enviar_e_monitorar_xy(self, x_mm, y_mm, vel, timeout, relativo, epoch, inicio):
+        tentativa = 0
+        while True:
             plano, erro = self._preparar_movimento_xy(x_mm, y_mm, vel, timeout, relativo, epoch, inicio)
             if erro is not None:
                 return erro
@@ -349,7 +413,11 @@
                                            leitura_xy=leitura)
             if ok:
                 return self._monitorar_movimento_xy(comando, alvo_x, alvo_y, prazo, epoch, inicio)
-            if isinstance(resp, ComandoXYRevalidar) and tentativa < MAX_REVALIDACOES_XY:
+            if isinstance(resp, ComandoXYRevalidar) and (_job_pausado or tentativa < MAX_REVALIDACOES_XY):
+                # Pausa antes do envio: a preparacao aguarda a retomada e
+                # relê a posicao; pausas repetidas nao esgotam as tentativas.
+                if not _job_pausado:
+                    tentativa += 1
                 continue
             if isinstance(resp, ComandoXYNaoEnviado):
                 return False, "movimento nao enviado", str(resp)
@@ -385,7 +453,8 @@
                 return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
             if (_tipo_operacao != "job" and not st and not pausado and not _job_pausado
                     and self._sessao_xy_valida(epoch) and not operacao_cancelada()):
-                st = self.recuperar_status_movimento_xy(epoch)
+                # Recuperacao limitada ao que resta do prazo deste movimento.
+                st = self.recuperar_status_movimento_xy(epoch, prazo=agora+max(0.0, prazo-tempo_ativo))
                 if operacao_cancelada():
                     break
                 if not self._sessao_xy_valida(epoch):
