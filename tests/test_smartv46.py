@@ -1723,14 +1723,42 @@ class SmartV46Tests(unittest.TestCase):
         porta.write = escrever
         serial_falso = Mock()
         serial_falso.Serial.return_value = porta
-        with patch.object(m,'serial',serial_falso), patch.object(m,'SIMULADO',False), patch.object(m,'TIMEOUT_BOOT_GRBL_S',0.02), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
-            self.assertTrue(grbl.conectar('/dev/ttyACM0'))
+        with patch.object(m,'serial',serial_falso), patch.object(m,'SIMULADO',False), patch.object(m,'TIMEOUT_BOOT_GRBL_S',60.0), patch.object(m,'JANELA_BANNER_INICIAL_S',0.02), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
+            with patch.object(grbl,'_aguardar_grbl_pronto_nolock',wraps=grbl._aguardar_grbl_pronto_nolock) as esperar:
+                self.assertTrue(grbl.conectar('/dev/ttyACM0'))
+                esperar.assert_called_once_with(0.02, interromper_se_abortado=True)
             self.assertTrue(grbl._serial_sincronizada)
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertFalse(grbl.posicao_trabalho_confirmada())
             self.assertEqual(escritos[:2],[b'?',b'$G\n'])
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
             self.assertTrue(all(v in (b'?',b'$G\n',b'$$\n',b'G21 G90 G54\n') for v in escritos),escritos)
+
+    def test_banner_durante_primeira_sondagem_permite_preparacao(self):
+        import threading
+        from unittest.mock import Mock
+        porta = m.PortaSimulada("grbl")
+        porta.fila.clear()
+        original = porta.write
+        escritos = []
+        def escrever(dado):
+            escritos.append(dado)
+            if escritos == [b'?']:
+                porta.fila.append(("Grbl 1.1h ['$' for help]",0.0))
+                # Placa ainda inicializava e nao respondeu ao primeiro '?'.
+                return len(dado)
+            return original(dado)
+        porta.write = escrever
+        serial_falso = Mock()
+        serial_falso.Serial.return_value = porta
+        grbl = m.ControladorGRBL()
+        with patch.object(m,'serial',serial_falso), patch.object(m,'SIMULADO',False), patch.object(m,'JANELA_BANNER_INICIAL_S',0.02), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
+            self.assertTrue(grbl.conectar('/dev/ttyACM1'))
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertEqual(escritos[0],b'?')
+            self.assertGreaterEqual(escritos.count(b'?'),2)
+            self.assertTrue(all(v in (b'?',b'G21 G90 G54\n') for v in escritos))
 
     def test_inicio_sem_banner_rejeita_ack_antigo(self):
         import threading

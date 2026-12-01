@@ -175,6 +175,9 @@ TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta 
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
+# Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
+# Nao e timeout de movimento nem limite para receber respostas GRBL.
+JANELA_BANNER_INICIAL_S = 0.20
 
 
 class ComandoXYNaoEnviado(str):
