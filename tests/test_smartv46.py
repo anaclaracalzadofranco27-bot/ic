@@ -709,7 +709,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl._serial_sincronizada)
 
     def test_job_xy_recupera_duas_consultas_perdidas_entre_pontos(self):
-        import threading,time
+        import threading
         with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao','job'), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_XY_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
             grbl=self._grbl_xy_confirmado()
             original=grbl.enviar_comando
@@ -718,16 +718,29 @@ class SmartV46Tests(unittest.TestCase):
                 if resultado[0] and ' G1 X' in args[0]:
                     grbl.ser.perder_proximos_status=2
                 return resultado
-            inicio=time.monotonic()
-            with patch.object(grbl,'enviar_comando',side_effect=enviar), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever, patch.object(grbl,'parar_grbl') as parar:
+            with patch.object(grbl,'enviar_comando',side_effect=enviar), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever, patch.object(grbl,'parar_grbl') as parar, patch.object(grbl,'_ler_status_nolock',wraps=grbl._ler_status_nolock) as consultar, patch.object(grbl,'_renovar_consulta_status_nolock',wraps=grbl._renovar_consulta_status_nolock) as renovar:
                 self.assertTrue(grbl.mover_xy_e_aguardar(-3,3,feed=900)[0])
                 self.assertTrue(grbl.mover_xy_e_aguardar(-6,3,feed=900)[0])
                 dados=[c.args[0] for c in escrever.call_args_list]
                 self.assertEqual(sum(b' G1 X' in d for d in dados),2)
                 self.assertTrue(grbl.posicao_trabalho_confirmada())
                 parar.assert_not_called()
-                self.assertLess(time.monotonic()-inicio,3)
+                # Mede a politica de consulta e renovacao, nao a latencia
+                # global do runner (que pode ser suspenso pelo host).
+                self.assertGreaterEqual(dados.count(b'?'),8)
+                self.assertGreaterEqual(renovar.call_count,4)
+                for chamada in consultar.call_args_list:
+                    self.assertGreater(chamada.args[0],0)
+                    self.assertLessEqual(chamada.args[0],0.10)
+                    self.assertTrue(chamada.kwargs['prazo_apos_envio'])
+                    self.assertIn('prazo_absoluto',chamada.kwargs)
                 self.assertEqual(m.TIMEOUT_STATUS_XY_MOV_S,60.0)
+
+    def test_janelas_de_telemetria_job_producao(self):
+        self.assertEqual(m.STATUS_INTERVALO_MIN_S,0.20)
+        self.assertEqual(m.JANELA_TENTATIVA_STATUS_XY_S,0.50)
+        self.assertEqual(m.TIMEOUT_STATUS_XY_MOV_S,60.0)
+        self.assertEqual(m.TIMEOUT_STATUS_PARADO_S,60.0)
 
     def test_job_status_sem_resposta_respeita_prazo_total(self):
         import threading,time
