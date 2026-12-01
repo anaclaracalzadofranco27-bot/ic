@@ -1226,7 +1226,9 @@ async function atualizarStatus() {
     renderDiagnostico(st);
     const posicaoValida = st.posicao_valida === true && Array.isArray(st.wpos)
       && st.wpos.slice(0,2).length === 2 && st.wpos.slice(0,2).every(Number.isFinite);
-    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
+    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' :
+      (Number.isFinite(st.ultima_wpos_conhecida?.[i]) ? 'Última: '+st.ultima_wpos_conhecida[i].toFixed(3)+' mm' :
+        (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida'));
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;

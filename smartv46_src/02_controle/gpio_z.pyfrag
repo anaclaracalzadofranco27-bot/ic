@@ -338,7 +338,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
-    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
+    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_ALVO_Z_MM:
         return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
     # Teste eletrico isolado nao movimenta o cabeçote: a alimentacao
     # dos atuadores deve estar fisicamente isolada pelo operador.

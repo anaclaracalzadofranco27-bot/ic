@@ -109,6 +109,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "modo_z": obter_estado_modo_z(),
                 "estado_grbl": leitura.estado,
                 "wpos": leitura.wpos if posicao_valida else None,
+                "ultima_wpos_conhecida": leitura.ultima_wpos_conhecida,
+                "ultima_wpos_idade_s": (max(0.0, agora-leitura.ultima_wpos_ts)
+                                        if leitura.ultima_wpos_ts is not None else None),
+                "ultima_wpos_sessao": leitura.ultima_wpos_sessao,
                 "pinos_ativos": leitura.pinos_pn if recente else None,
                 "coord": obter_estado_coordenadas(),
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,

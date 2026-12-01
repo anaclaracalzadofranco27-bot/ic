@@ -23,6 +23,7 @@
         atual = self.capturar_posicao()
         leitura = atual if leitura is None else leitura
         return (leitura is atual and self._serial_sincronizada
+                and not self._status_pendente and self._comando_pendente is None
                 and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
 
     def _leitura_home_valida(self, leitura, status, mpos_home):
@@ -42,7 +43,10 @@
             if (leitura is not self._posicao or operacao_cancelada()
                     or not self._leitura_home_valida(leitura, status, mpos_home)):
                 return False
-            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
+            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2],
+                                    ultima_wpos_conhecida=leitura.wpos,
+                                    ultima_wpos_ts=leitura.ultimo_status_ts,
+                                    ultima_wpos_sessao=leitura.sessao)
             return True
 
     @staticmethod
@@ -115,14 +119,19 @@
                 # Nao aceitar um Idle sem qualquer coordenada como leitura valida.
                 if mp is None and wp is None and estado not in ("ALARM","SLEEP","DOOR"):
                     raise ValueError("Report sem coordenadas")
+                ts = time.monotonic()
+                historico = {}
+                if home and wp is not None and wco is not None:
+                    historico = dict(ultima_wpos_conhecida=logico,
+                                     ultima_wpos_ts=ts, ultima_wpos_sessao=self._serial_epoch)
                 self._atualizar_posicao(
                     estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
                     mpos=mp if mp is not None else (0.0,0.0,0.0),
                     wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
                     mpos_valido=mp is not None, wpos_valido=wp is not None,
                     wco_valido=wco is not None, status_valido=True,
-                    ultimo_status_ts=time.monotonic(), home_xy_referenciado=home,
-                    wco_home_xy=wco_home)
+                    ultimo_status_ts=ts, home_xy_referenciado=home,
+                    wco_home_xy=wco_home, **historico)
             except (ValueError, OverflowError):
                 self._invalidar_leitura_posicao()
                 return False

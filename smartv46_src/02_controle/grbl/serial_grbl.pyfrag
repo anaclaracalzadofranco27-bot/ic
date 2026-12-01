@@ -17,8 +17,12 @@ class EstadoPosicaoGRBL:
     pinos_pn: str = ""
     home_xy_referenciado: bool = False
     wco_home_xy: object = None
+    ultima_wpos_conhecida: object = None
+    ultima_wpos_ts: object = None
+    ultima_wpos_sessao: object = None
 
-    def recente(self, max_idade=3.0, agora=None):
+    def recente(self, max_idade=None, agora=None):
+        max_idade = IDADE_MAX_STATUS_EXECUCAO_S if max_idade is None else max_idade
         agora = time.monotonic() if agora is None else agora
         return (self.sincronizada and self.status_valido
                 and self.ultimo_status_ts is not None
@@ -618,7 +622,9 @@ class ControladorGRBL:
     def _ler_status_nolock(self, timeout=None, diagnostico_parado=False,
                             prazo_apos_envio=False, prazo_absoluto=None):
         timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
-        self._invalidar_leitura_posicao()
+        # O ultimo report nao desaparece ao iniciar outra consulta.
+        # Falha efetiva invalida a leitura para execucao; a ultima WPos
+        # conhecida permanece armazenada separadamente.
         # Converte o prazo monotonic uma vez; nao soma cadencia ao limite global.
         teto = (math.inf if prazo_absoluto is None else
                 time.perf_counter()+max(0.0,prazo_absoluto-time.monotonic()))

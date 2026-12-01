@@ -195,11 +195,15 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000, posicao_inicial=None):
     }
 
 
-def validar_programa_antes_movimento(grbl, programa):
-    """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
+def validar_programa_antes_movimento(grbl, programa, status_confirmado=None):
+    """Valida os blocos; reutiliza o Idle final da preparacao se ainda valido."""
     posicao = None
-    st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
+    st = status_confirmado
+    if (not st or leitura.ultimo_status_raw != st
+            or not grbl.posicao_trabalho_confirmada(leitura)):
+        st = ler_status_com_retentativa(grbl)
+        leitura = grbl.capturar_posicao()
     if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
     wx, wy = leitura.wpos[:2]

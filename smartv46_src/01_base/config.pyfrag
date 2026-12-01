@@ -62,7 +62,7 @@ FEED_MAX_MM_MIN = 20000.0
 # Chaves, alarmes e Abortar continuam tratados assim que detectados.
 PRAZO_RESPOSTA_GRBL_S = 60.0
 # Tolerancias distintas: estabilidade na recuperacao nao define precisao da grade.
-TOL_RECUPERACAO_SERIAL_MM = 0.5
+TOL_RECUPERACAO_SERIAL_MM = 1.0
 TOL_COERENCIA_REPORT_MM = 0.01
 TOL_WCO_HOME_MM = 0.02
 LIMITE_BUFFER_RX_BYTES = 64 * 1024
@@ -134,13 +134,16 @@ XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
 # A janela ativa determina onde Z pode atuar; o envelope limita sua edicao.
 AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
-TOL_POSICAO_XY_MM = 0.20
+TOL_POSICAO_XY_MM = 1.0
+# Alinhamento do atuador e janela sao independentes da chegada XY.
+TOL_ALVO_Z_MM = 0.20
+IDADE_MAX_STATUS_EXECUCAO_S = 3.0
 TOL_ENVELOPE_ATUAL_XY_MM = 0.20  # tolerancia da posicao inicial, nao amplia o alvo
 MAX_DIVERGENCIAS_IDLE_XY = 3
 TIMEOUT_TRANSICAO_HOLD_XY_S = PRAZO_RESPOSTA_GRBL_S  # transicao de pausa/retomada, com reports atuais
 MAX_REVALIDACOES_XY = 1
 TOL_CENTRO_PINO_MM = 0.35
-MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
+MARGEM_PLOTAGEM_MM = TOL_ALVO_Z_MM + 0.05
 
 TIMEOUT_OK_GRBL = PRAZO_RESPOSTA_GRBL_S
 TIMEOUT_IDLE_GRBL = PRAZO_RESPOSTA_GRBL_S

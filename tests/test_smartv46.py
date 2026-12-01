@@ -5,10 +5,34 @@ import smartv46 as m
 
 class SmartV46Tests(unittest.TestCase):
     def test_tolerancias_de_recuperacao_independentes_da_grade(self):
-        self.assertEqual(m.TOL_RECUPERACAO_SERIAL_MM,0.5)
+        self.assertEqual(m.TOL_RECUPERACAO_SERIAL_MM,1.0)
+        self.assertEqual(m.TOL_POSICAO_XY_MM,1.0)
+        self.assertEqual(m.TOL_ALVO_Z_MM,0.20)
+        self.assertAlmostEqual(m.MARGEM_PLOTAGEM_MM,0.25)
         self.assertEqual(m.LIMITE_BUFFER_RX_BYTES,65536)
         self.assertEqual(m.TOL_CENTRO_PINO_MM,0.35)
         self.assertEqual(m.TOL_WCO_HOME_MM,0.02)
+
+    def test_ultima_wpos_permanece_apos_expirar_e_perder_status(self):
+        grbl = m.ControladorGRBL()
+        grbl._serial_sincronizada = True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0|WCO:5,15,0>'))
+        leitura = grbl.capturar_posicao()
+        self.assertTrue(grbl._confirmar_home_posicao(leitura, leitura.ultimo_status_raw, leitura.mpos))
+        leitura = grbl.capturar_posicao()
+        self.assertEqual(leitura.ultima_wpos_conhecida, (0,0,0))
+        self.assertFalse(leitura.recente(agora=leitura.ultimo_status_ts+60))
+        grbl._invalidar_leitura_posicao()
+        leitura = grbl.capturar_posicao()
+        self.assertEqual(leitura.ultima_wpos_conhecida, (0,0,0))
+        self.assertFalse(grbl.posicao_trabalho_confirmada(leitura))
+        self.assertIsNotNone(leitura.ultima_wpos_ts)
+
+    def test_programa_reutiliza_report_idle_da_preparacao(self):
+        grbl = self._grbl_xy_confirmado()
+        st = grbl.capturar_posicao().ultimo_status_raw
+        with patch.object(m,'ler_status_com_retentativa',side_effect=AssertionError('consulta redundante')):
+            self.assertTrue(m.validar_programa_antes_movimento(grbl,[{'tipo':'xy','x':-3,'y':3,'linha':1}],status_confirmado=st))
 
     def test_prazos_de_producao_60_segundos(self):
         for nome in ("HOME_TIMEOUT_ACK_S", "HOME_TIMEOUT_ACK_JOG_S", "HOME_TIMEOUT_SEM_PROGRESSO_S", "HOME_MARGEM_BUSCA_S", "HOME_TIMEOUT_TRANSICAO_S", "HOME_TIMEOUT_LIBERACAO_S", "HOME_TIMEOUT_ORIGEM_S", "TIMEOUT_TRANSICAO_HOLD_XY_S", "TIMEOUT_OK_GRBL", "TIMEOUT_IDLE_GRBL", "MARGEM_TIMEOUT_MOV_S", "TIMEOUT_STATUS_PARADO_S", "TIMEOUT_STATUS_HOME_IDLE_S", "TIMEOUT_STATUS_XY_MOV_S", "TIMEOUT_STATUS_HOME_MOV_S", "TIMEOUT_BOOT_GRBL_S"):
@@ -434,7 +458,10 @@ class SmartV46Tests(unittest.TestCase):
                     ok, resultado, _ = grbl.mover_xy_e_aguardar(-3, 3)
                     self.assertFalse(ok)
                     self.assertEqual(resultado, esperado)
-                    parar.assert_called_once()
+                    if cenario == "divergente":
+                        parar.assert_not_called()
+                    else:
+                        parar.assert_called_once()
                     self.assertEqual(status.call_count, m.MAX_DIVERGENCIAS_IDLE_XY if cenario == "divergente" else 1)
                     status.assert_called_with(timeout=m.TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
 

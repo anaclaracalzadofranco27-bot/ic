@@ -310,7 +310,12 @@
                 continue
             if isinstance(resp, ComandoXYNaoEnviado):
                 return False, "movimento nao enviado", str(resp)
-            # Recusa explicita e falha incerta preservam a politica de parada.
+            if isinstance(resp, ComandoXYRecusado):
+                # error: e uma recusa explicita, nao um ACK perdido. O G1
+                # partiu de Idle e nao foi aceito; nao repetir nem resetar.
+                registrar_log("XY recusado pelo GRBL: " + str(resp), "aviso")
+                return False, "movimento nao aceito", str(resp)
+            # Transmissao/estado incerto ainda exige parada.
             return self._falha_movimento_xy("movimento nao aceito", resp)
 
     def _monitorar_movimento_xy(self, comando, alvo_x, alvo_y, prazo, epoch, inicio):
@@ -390,7 +395,10 @@
                     detalhe = (f"Alvo ({alvo_x:.3f},{alvo_y:.3f}); GRBL convertido para coordenadas logicas "
                                f"({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; "
                                f"limite={TOL_POSICAO_XY_MM:.2f} mm.")
-                    return self._falha_movimento_xy("posicao divergente", detalhe)
+                    # O report atual confirmou Idle, sessao e chaves livres.
+                    # Encerra o trabalho, sem resetar uma maquina ja parada.
+                    registrar_log("XY em Idle com posicao divergente: " + detalhe, "aviso")
+                    return False, "posicao divergente", detalhe
             else:
                 divergencias_idle = 0
         return False, "interrompido", "Movimento cancelado."
