@@ -2560,10 +2560,51 @@ class ControladorGRBL:
                 return self.capturar_posicao().ultimo_status_raw
         return ""
 
-    def status_pre_home(self):
-        """Somente antes da busca; perda de report parado nao exige reset."""
+    def status_pre_home(self, prazo=None):
+        """Antes de cada busca: recupera '?' em janelas curtas, sem mover.
+        O prazo de 60 s e total, nao uma espera por tentativa.
+        """
+        prazo = min(prazo if prazo is not None else math.inf,
+                    time.monotonic()+TIMEOUT_STATUS_HOME_IDLE_S)
         with self.lock:
-            return self._status_parado_nolock(pre_home=True)
+            if not self.ser or operacao_cancelada():
+                return ""
+            if not self._serial_sincronizada:
+                if not self._garantir_sessao_nolock(max(0.0,prazo-time.monotonic())):
+                    return ""
+            epoch = self._serial_epoch
+            recuperando = self._status_pendente
+            idle_confirmado = False
+            while time.monotonic() < prazo:
+                if (operacao_cancelada() or _job_pausado or _paradas_em_curso
+                        or epoch != self._serial_epoch or not self._serial_sincronizada
+                        or self._comando_pendente is not None):
+                    return ""
+                if self._status_pendente:
+                    recuperando = True
+                    antigo = self._renovar_consulta_status_nolock(epoch,prazo)
+                    if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")):
+                        return antigo
+                timeout = min(JANELA_TENTATIVA_STATUS_HOME_S, prazo-time.monotonic())
+                if timeout <= 0:
+                    break
+                status = self._ler_status_nolock(timeout, diagnostico_parado=True,
+                                                prazo_absoluto=prazo)
+                if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
+                    return ""
+                if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")):
+                    return status
+                leitura = self.capturar_posicao()
+                if (status and leitura.ultimo_status_raw == status and leitura.recente()
+                        and leitura.mpos_valido and not self._status_pendente):
+                    if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
+                        return status
+                    idle_confirmado = True
+                    continue
+                recuperando = True
+                idle_confirmado = False
+                abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+        return ""
 
     def consultar_status_diagnostico(self):
         """Consulta explicita do terminal. Nunca revalida Home por report bruto."""
@@ -2654,9 +2695,10 @@ class ControladorGRBL:
                 # do preflight; enquanto isso a posicao continua invalida.
                 return
             if self._serial_sincronizada or self._aguarda_banner:
-                # Polling em repouso nao usa o prazo curto dos sensores
-                # durante movimento. Mantem um unico report pendente.
-                self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+                # O painel nao deve monopolizar o lock serial por 60 s.
+                # Se nao receber resposta, entrega a consulta pendente ao
+                # preflight da proxima operacao, sem cancelar movimento.
+                self._ler_status_nolock(JANELA_TENTATIVA_STATUS_HOME_S, diagnostico_parado=True)
         finally:
             self.lock.release()
 
@@ -3702,8 +3744,8 @@ class ControladorGRBL:
         self._validar_sessao_home()
         if self._home_epoch is not None:
             raise RuntimeError("Diagnostico inicial nao permitido durante sessao de Home.")
-        status = self.status_pre_home()
         limite = time.monotonic() + HOME_TIMEOUT_TRANSICAO_S
+        status = self.status_pre_home(prazo=limite)
         aviso = False
         while True:
             self._validar_sessao_home()
@@ -3719,8 +3761,7 @@ class ControladorGRBL:
             if not aviso:
                 registrar_log("Home: aguardando termino do movimento anterior, sem enviar novo jog.", "info")
                 aviso = True
-            status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
-                                          prazo_apos_envio=True, prazo_absoluto=limite)
+            status = self.status_pre_home(prazo=limite)
 
     def _status_home_xy(self, parado=False, *, prazo=None, repouso=False, recuperar_busca=False):
         """Report atual; busca pode recuperar somente apos cancelar e confirmar Idle."""
@@ -4026,8 +4067,12 @@ class ControladorGRBL:
                 raise RuntimeError("Home cancelado antes da busca.")
             # $ exige repouso no firmware. Aguarda a transicao em vez de
             # rejeitar um Jog/Run transitorio; nao emite movimento anterior.
+            self._estado_home_xy("Confirmando repouso GRBL")
+            registrar_log("Home: confirmando Idle antes da busca.", "info")
             self._aguardar_idle_home()
             self._home_epoch = self._serial_epoch
+            self._estado_home_xy("Validando configuracao GRBL")
+            registrar_log("Home: verificando perfil GRBL ($$ se necessario).", "info")
             ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(
                 home_epoch=self._home_epoch, reutilizar=True,
                 obrigatorios=("$13","$20","$21","$22","$100","$101","$110","$111","$120","$121","$130","$131","$3","$5","$10"))
