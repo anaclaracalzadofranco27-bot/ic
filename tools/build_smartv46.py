@@ -26,7 +26,7 @@ PARTES = [
     "smartv46_src/04_interface/projeto.pyfrag",
     "smartv46_src/04_interface/servidor.pyfrag"
 ]
-DESTINOS = ("smartv46.py", "smartv42.py")
+DESTINOS = ("smartv46.py",)
 
 
 def gerar():
