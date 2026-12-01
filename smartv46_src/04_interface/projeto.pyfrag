@@ -12,6 +12,7 @@ _gcode_atual = []
 _trajetoria_atual = []
 estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None}
 _imagem_origem = None
+_niveis_cinza_atual = 8
 _estado_projeto_lock = threading.RLock()
 # Fonte e numero de revisao pertencem somente ao RepositorioProjetoStudio.
 

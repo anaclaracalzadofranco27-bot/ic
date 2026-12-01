@@ -480,9 +480,16 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           ⬆ Carregar Imagem IA (ONNX)
           <input type="file" id="inp-file-img" accept="image/*" style="display:none;" onchange="enviarImagemIA(this)">
         </label>
-        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; tons intermediarios = Z1 a Z7.">
+        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; use o seletor de 6 ou 8 tons.">
           ⬆ Carregar imagem em tons de cinza
           <input type="file" id="inp-file-cinza" accept="image/*" style="display:none;" onchange="enviarImagemIA(this, 'cinza')">
+        </label>
+        <label style="display:flex;gap:5px;align-items:center;font-size:10px;">
+          <span id="lbl-niveis-cinza">Tons de cinza:</span>
+          <select id="sel-niveis-cinza" style="width:150px;" onchange="reprocessarNiveisCinza()" aria-label="Tons de cinza sem IA">
+            <option value="8">8 tons (Z1–Z8)</option>
+            <option value="6">6 tons (Z3–Z8)</option>
+          </select>
         </label>
         <label class="btn btn-sky" style="cursor:pointer;" title="Importe XY logico (X negativo, Y positivo); conversao ao GRBL automatica; Z aos GPIOs">
           ⬆ Importar G-code logico XY + Z
@@ -586,6 +593,7 @@ let configCoord = {};
 let fonteJobAtiva = 'matriz';
 let primeiroDeslocamento = null;
 let imagemIAAtiva = false;
+let imagemCinzaAtiva = false;
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
 let descricaoTrabalho = null;
@@ -922,6 +930,14 @@ async function reprocessarProfundidade() {
   await carregarEstadoInicial();
 }
 
+async function reprocessarNiveisCinza() {
+  const niveis_cinza = Number(document.getElementById('sel-niveis-cinza').value);
+  if (!imagemCinzaAtiva) return; // prepara a proxima imagem em cinza
+  const resp = await apiPost('mudar_niveis_cinza', { niveis_cinza });
+  if (!resp.ok) alert(resp.erro || 'Nao foi possivel reprocessar os tons de cinza.');
+  await carregarEstadoInicial();
+}
+
 async function importarGcodeHibrido(input) {
   if (!input.files || !input.files[0]) return;
   const arquivo = input.files[0];
@@ -949,7 +965,8 @@ async function enviarImagemIA(input, processamento = 'ia') {
   const reader = new FileReader();
   reader.onload = async function(e) {
     const modo = document.getElementById('sel-profundidade').value;
-    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, processamento, nome: arquivo.name });
+    const niveis_cinza = Number(document.getElementById('sel-niveis-cinza').value);
+    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, niveis_cinza, processamento, nome: arquivo.name });
     if (!resp.ok) { alert(resp.erro || 'Falha ao carregar imagem.'); return; }
     await carregarEstadoInicial();
   };
@@ -1219,6 +1236,10 @@ async function carregarEstadoInicial() {
     lblJ.textContent = janelaInvalida ? '⚠ 0 pinos nessa janela! Confira os limites Z.' : '';
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
+  imagemCinzaAtiva = fonteJobAtiva === 'matriz' && d.imagem_cinza_ativa === true;
+  const seletorCinza = document.getElementById('sel-niveis-cinza');
+  if (imagemCinzaAtiva && [6,8].includes(d.niveis_cinza)) seletorCinza.value = String(d.niveis_cinza);
+  seletorCinza.title = imagemCinzaAtiva ? 'Reprocessar a imagem atual; Z0 permanece fundo.' : 'Escolher os tons da próxima imagem em cinza; o trabalho atual não muda.';
   const seletorProf = document.getElementById('sel-profundidade');
   imagemIAAtiva = fonteJobAtiva === 'matriz' && d.imagem_ia_ativa === true;
   seletorProf.disabled = false;
@@ -1245,7 +1266,7 @@ async function carregarEstadoInicial() {
   } else {
     info.textContent = '';
     info.style.display = 'none';
-    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — ' + (d.niveis_cinza === 6 ? '6 tons (Z3–Z8)' : '8 tons (Z1–Z8)') + ' sem IA' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
   }
   if (primeiroDeslocamento) {
     info.style.display = 'block';

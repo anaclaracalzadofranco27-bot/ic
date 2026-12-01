@@ -183,12 +183,12 @@ def processar_imagem_para_matriz(
     return matriz.astype(np.uint8), tempo_ms
 
 
-def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
-    """Mapa direto de luminancia: preto=0, branco=Z8, sem segmentacao/ONNX."""
+def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX, *, nivel_min=1):
+    """Quantiza luminancia em Z0 e nos niveis fisicos de nivel_min a niveis_max."""
     if Image is None:
         raise RuntimeError("Biblioteca Pillow indisponivel.")
-    if not isinstance(niveis_max, int) or not 1 <= niveis_max <= NIVEIS_MAX:
-        raise ValueError("Quantidade de niveis invalida.")
+    if type(niveis_max) is not int or type(nivel_min) is not int or not 1 <= nivel_min <= niveis_max <= NIVEIS_MAX:
+        raise ValueError("Faixa de niveis invalida.")
     t0 = time.perf_counter()
     if isinstance(caminho_ou_pil, str):
         with Image.open(caminho_ou_pil) as arquivo:
@@ -202,9 +202,11 @@ def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
     escala = min(TAMANHO_MATRIZ[1] / iw, TAMANHO_MATRIZ[0] / ih)
     w, h = max(1, round(iw * escala)), max(1, round(ih * escala))
     amostra = cinza.resize((w, h), Image.Resampling.NEAREST)
-    # Quantizacao fixa e arredondada: sem normalizar contraste nem forcar Z>=1.
+    # Quantiza toda a luminancia em 0..quantidade; Z0 continua sendo fundo.
     pixels = np.asarray(amostra, dtype=np.uint16)
-    matriz = ((pixels * niveis_max + 127) // 255).astype(np.uint8)
+    quantidade = niveis_max - nivel_min + 1
+    tons = (pixels * quantidade + 127) // 255
+    matriz = np.where(tons > 0, tons + nivel_min - 1, 0).astype(np.uint8)
     tempo_ms = (time.perf_counter() - t0) * 1000.0
     registrar_log(f"Imagem em tons de cinza sem IA ({tempo_ms:.1f} ms).")
     return matriz, tempo_ms
