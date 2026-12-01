@@ -64,37 +64,15 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   }
   .workspace {
     display: grid;
-    grid-template-columns: 165px minmax(300px, 370px) minmax(0, 1fr);
+    grid-template-columns: minmax(300px, 370px) minmax(0, 1fr);
     flex: 1;
     min-height: 0;
-  }
-  .sidebar {
-    background: #0d1428;
-    border-right: 1px solid var(--border);
-    padding: 10px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .nav-btn {
-    width: 100%; text-align: left; padding: 8px 10px;
-    background: transparent; border: 1px solid transparent;
-    color: var(--text); border-radius: 7px; cursor: pointer;
-    font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 8px;
   }
   #tab-simulacao[hidden] { display:none; }
   .diag-grade { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
   .diag-item { padding:7px; background:var(--bg-main); border-radius:6px; border:1px solid var(--border); font-size:11px; min-width:0; overflow-wrap:anywhere; }
   .diag-item small { display:block; color:var(--muted); margin-bottom:3px; }
   .diag-trafego { max-height:310px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:10px/1.5 monospace; background:var(--bg-main); padding:8px; border-radius:6px; border:1px solid var(--border); }
-  .nav-btn:hover, .nav-btn.active {
-    background: var(--bg-card); border-color: var(--border); color: var(--accent);
-  }
-  .sidebar-footer {
-    margin-top: auto; padding: 8px; border-radius: 7px;
-    background: rgba(56, 189, 248, 0.08); border: 1px solid var(--border);
-    font-size: 10.5px; color: var(--muted); line-height: 1.35;
-  }
   .left-panel {
     background: var(--bg-panel);
     border-right: 1px solid var(--border);
@@ -242,10 +220,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 </header>
 
 <div class="workspace">
-  <aside class="sidebar" role="tablist" aria-label="Seções da máquina" aria-orientation="vertical">
-    <button class="nav-btn active" id="tab-operacao" role="tab" aria-selected="true" aria-controls="aba-operacao" onclick="abrirAba('operacao')">▦ Operação</button>
-  </aside>
-
   <section class="left-panel">
     <div class="controles-fixos">
     <!-- VISOR DIGITAL UGS (WPos / MPos) -->
@@ -289,7 +263,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
     </div>
     </div>
     <div class="conteudo-abas">
-      <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-operacao">
+      <div id="aba-operacao" class="painel-aba" role="tabpanel" aria-label="Operação">
         <section class="secao-operacao" id="sec-area" aria-label="Área de plotagem">
     <!-- AREA COM PINOS (JANELA DE PLOTAGEM) -->
     <div class="card" style="border-color:#38bdf8;">
@@ -322,11 +296,9 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
       </div>
       <div class="row" style="font-size:11px;margin-bottom:7px;">
         <span>Passo (mm):</span>
-        <label><input type="radio" name="jog-step" value="0.5">0.5</label>
-        <label><input type="radio" name="jog-step" value="1.0">1.0</label>
-        <label><input type="radio" name="jog-step" value="2.5" checked>2.5</label>
+        <label><input type="radio" name="jog-step" value="3" checked>3</label>
+        <label><input type="radio" name="jog-step" value="5">5</label>
         <label><input type="radio" name="jog-step" value="10">10</label>
-        <label><input type="radio" name="jog-step" value="25">25</label>
       </div>
       <div style="font-size:10px;color:var(--muted);">Sem Home: jog relativo até 25 mm/eixo, velocidade até 120 mm/min. Confira o percurso livre.</div>
       <div class="jog-container">
@@ -795,7 +767,7 @@ async function conectarPortas() {
 
 function obterPassoJog() {
   const sel = document.querySelector('input[name="jog-step"]:checked');
-  return sel ? parseFloat(sel.value) : 2.5;
+  return sel ? parseFloat(sel.value) : 3;
 }
 
 async function jog(dxSign, dySign) {
