@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import socketserver
 import subprocess
@@ -57,6 +58,7 @@ PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM1")
 BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
+FEED_MIN_GCODE_MM_MIN = 1.0  # menor F aceito em G-code importado
 
 # Prazo de tolerancia a atraso de resposta, nao intervalo entre consultas.
 # Chaves, alarmes e Abortar continuam tratados assim que detectados.
@@ -179,6 +181,7 @@ JANELA_STATUS_ATRASADO_S = 0.25
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
 JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
+DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # reserva que aceita Pausar como Jog Cancel
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.
@@ -680,26 +683,59 @@ def obter_estado_modo_z():
     }
 
 
+MSG_FALHA_DESLIGAR_Z = "FALHA AO DESLIGAR RELE Z: CORTE A ALIMENTACAO DOS ATUADORES."
+
+
 def _desligar_e_liberar_reles_z():
-    """Chamado apenas com trava_gpio_z adquirida."""
+    """Chamado apenas com trava_gpio_z adquirida. Retorna False se algum
+    rele nao confirmou o desligamento (off() falhou duas vezes)."""
+    todos_desligados = True
     for rele in tuple(reles_z):
-        try:
-            rele.off()
-        except Exception as exc:
-            registrar_log(f"Nao foi possivel desligar rele Z: {exc}", "erro")
+        desligado = False
+        for tentativa in (1, 2):
+            try:
+                rele.off()
+                desligado = True
+                break
+            except Exception as exc:
+                registrar_log(f"Nao foi possivel desligar rele Z (tentativa {tentativa}/2): {exc}", "erro")
+        if not desligado:
+            todos_desligados = False
         try:
             rele.close()
         except Exception as exc:
             registrar_log(f"Nao foi possivel liberar GPIO Z: {exc}", "erro")
     reles_z.clear()
+    return todos_desligados
+
+
+def desligar_z_no_encerramento(timeout_s=5.0):
+    """Encerramento: sistema_ativo ja foi limpo, o que interrompe pulsos em
+    curso. Aguarda no maximo timeout_s pela trava para nao travar a saida."""
+    global MODO_Z_FISICO_HABILITADO
+    if not trava_gpio_z.acquire(timeout=timeout_s):
+        registrar_log("Encerramento: trava GPIO Z ocupada; " + MSG_FALHA_DESLIGAR_Z, "erro")
+        return False
+    try:
+        MODO_Z_FISICO_HABILITADO = False
+        ok = _desligar_e_liberar_reles_z()
+    finally:
+        trava_gpio_z.release()
+    if not ok:
+        registrar_log("Encerramento: " + MSG_FALHA_DESLIGAR_Z, "erro")
+    return ok
 
 
 def bloquear_z_fisico(motivo="Modo Teste fisico XY: Z bloqueado"):
-    """Desarma e libera objetos fisicos; seguro mesmo se GRBL mudar para simulacao."""
+    """Desarma e libera objetos fisicos; seguro mesmo se GRBL mudar para simulacao.
+    Retorna False se algum rele nao confirmou o desligamento."""
     global MODO_Z_FISICO_HABILITADO
     with trava_gpio_z:
         MODO_Z_FISICO_HABILITADO = False
-        _desligar_e_liberar_reles_z()
+        ok = _desligar_e_liberar_reles_z()
+    if not ok:
+        registrar_log(f"{MSG_FALHA_DESLIGAR_Z} ({motivo})", "erro")
+        return False
     registrar_log(f"Z fisico desabilitado: {motivo}", "aviso")
     return True
 
@@ -1012,15 +1048,21 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 if _job_pausado:
-                    # Nao perder pulsos: aguardar retomada e revalidar.
-                    while _job_pausado:
+                    # Nao perder pulsos: aguardar retomada e revalidar. Uma
+                    # nova pausa durante a revalidacao volta a aguardar.
+                    interrompido = False
+                    while True:
                         if not aguardar_liberacao_z():
+                            interrompido = True
                             break
-                    if not aguardar_liberacao_z():
-                        break
-                    pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
-                    if not pronto or _job_pausado or abortar_job_evento.is_set():
-                        info["erro"] = motivo or "Z interrompido antes do pulso."
+                        pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
+                        if not pronto or abortar_job_evento.is_set():
+                            info["erro"] = motivo or "Z interrompido antes do pulso."
+                            interrompido = True
+                            break
+                        if not _job_pausado:
+                            break
+                    if interrompido:
                         break
                 rele.on()
                 try:
@@ -1752,6 +1794,7 @@ class ControladorGRBL:
         self._assinatura_home_xy = None
         self._home_epoch = None
         self._home_movimento_pendente = False
+        self._diagnostico_xy_cancelado = False  # Pausar no diagnostico XY envia 0x85
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
@@ -1897,7 +1940,20 @@ class ControladorGRBL:
             if separador >= 0:
                 dados = bytes(self._rx_buffer[:separador])
                 del self._rx_buffer[:separador+1]
-                linha = dados.decode("utf-8", errors="strict").strip()
+                linha = dados.decode("utf-8", errors="replace").strip()
+                if "\ufffd" in linha or "\x00" in linha:
+                    if self._aguarda_banner and not self._serial_sincronizada:
+                        # Ruido de abertura/reset da USB (CH340, DTR) antes do
+                        # banner: descarta bytes invalidos e conserva a espera.
+                        limpa = linha.replace("\ufffd", "").replace("\x00", "").strip()
+                        registrar_terminal("RX", f"Ruido serial antes do banner descartado ({len(dados)} bytes).", "aviso")
+                        if not limpa:
+                            continue
+                        linha = limpa
+                    else:
+                        # Em sessao sincronizada, linha corrompida continua
+                        # sendo falha de protocolo, como antes.
+                        raise ValueError(f"Linha serial com bytes invalidos: {dados[:40]!r}")
                 if linha:
                     return linha
                 continue
@@ -2932,10 +2988,37 @@ class ControladorGRBL:
         global _job_pausado
         with _job_lock:
             tipo = _tipo_operacao
+            detalhe = _detalhe_operacao
             geracao = _geracao_operacao
         if pausar and tipo == "home":
             ok = self.parar_grbl()
             return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
+        if tipo == "manual" and detalhe == DETALHE_DIAGNOSTICO_XY:
+            if not pausar:
+                return False, "Diagnostico XY nao tem retomada; inicie um novo teste."
+            # $J nao entra em Hold: 0x85 desacelera e cancela o Jog sem reset,
+            # preservando a contagem de passos. O diagnostico encerra em Idle.
+            try:
+                with self._write_lock:
+                    with _job_lock:
+                        if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao:
+                            return False, "Diagnostico ja encerrado."
+                    if not self.ser:
+                        raise RuntimeError("GRBL desconectado")
+                    self._diagnostico_xy_cancelado = True
+                    enviados = self.ser.write(b"\x85")
+                    if enviados is not None and enviados != 1:
+                        raise RuntimeError("Escrita parcial")
+                registrar_terminal("RT", "Jog Cancel (0x85) enviado ao diagnostico XY.", "info")
+                return True, "Diagnostico XY: Jog cancelado (0x85), sem reset."
+            except Exception as exc:
+                self.parar_grbl()
+                return False, f"Falha ao cancelar Jog: {exc}; confira parada fisica."
+        if not pausar and tipo in ("job", "manual_xy"):
+            leitura = self.capturar_posicao()
+            if leitura.recente(max_idade=1.0) and leitura.ultimo_status_raw.startswith("<Hold:1"):
+                # GRBL descarta '~' enquanto ainda desacelera (Hold:1).
+                return False, "A maquina ainda esta desacelerando (Hold:1); aguarde parar e clique Retomar novamente."
         if tipo not in ("job", "manual_xy"):
             return False, "Nenhum movimento XY ou job ativo para pausar/retomar."
         def operacao_interrompida():
@@ -3328,8 +3411,10 @@ class ControladorGRBL:
     def _jog_nativo_limitado(self, delta, feed, *, diagnostico=False):
         """Jog relativo em MPos; nunca cria origem de trabalho."""
         reserva_propria = diagnostico or _tipo_operacao is None
-        if reserva_propria and not reservar_operacao("manual" if diagnostico else "manual_xy"):
+        if reserva_propria and not (reservar_operacao("manual", detalhe=DETALHE_DIAGNOSTICO_XY) if diagnostico
+                                    else reservar_operacao("manual_xy")):
             return False, "Maquina ocupada.", None
+        self._diagnostico_xy_cancelado = False
         if not reserva_propria and _tipo_operacao != "manual_xy":
             return False, "Maquina ocupada.", None
         tentou = False
@@ -3417,6 +3502,8 @@ class ControladorGRBL:
                 return estado, atual
 
             comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
+            if diagnostico and self._diagnostico_xy_cancelado:
+                return False, "Diagnostico XY cancelado por Pausar antes do envio; nenhum Jog enviado.", None
             tentou = True
             ok, detalhe = self.enviar_comando(comando, timeout=HOME_TIMEOUT_ACK_JOG_S,
                                              home_epoch=epoch, leitura_home=leitura,
@@ -3448,6 +3535,12 @@ class ControladorGRBL:
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     erro = math.hypot(*(atual[i]-delta[i] for i in (0,1)))
+                    if diagnostico and self._diagnostico_xy_cancelado:
+                        # Jog cancelado pelo operador (0x85): parada controlada
+                        # em Idle, sem reset; nao e falha de calibracao.
+                        self.invalidar_home_xy("Diagnostico XY cancelado; Home necessario apenas para plotagem.")
+                        registrar_log("Diagnostico XY cancelado por Pausar: deslocamento reportado " + str(atual), "aviso")
+                        return False, "Diagnostico XY cancelado por Pausar; Jog parado em Idle, sem reset.", list(atual)
                     if diagnostico:
                         if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
                             raise RuntimeError("Idle sem deslocamento MPos esperado.")
@@ -4913,8 +5006,10 @@ def analisar_gcode_hibrido(texto):
                 if not math.isfinite(numero_float):
                     raise ValueError(f"Linha {indice}: valor nao finito.")
                 parametros[eixo] = numero_float
-            if "F" in parametros and not (0 < parametros["F"] <= FEED_MAX_MM_MIN):
-                raise ValueError(f"Linha {indice}: Feed deve estar em (0,{FEED_MAX_MM_MIN:g}] mm/min.")
+            # Minimo de 1 mm/min: feeds menores eram aceitos aqui e recusados
+            # apos o arredondamento do G1, interrompendo o job no meio.
+            if "F" in parametros and not (FEED_MIN_GCODE_MM_MIN <= parametros["F"] <= FEED_MAX_MM_MIN):
+                raise ValueError(f"Linha {indice}: Feed deve estar entre {FEED_MIN_GCODE_MM_MIN:g} e {FEED_MAX_MM_MIN:g} mm/min.")
             if "X" not in parametros and "Y" not in parametros:
                 raise ValueError(f"Linha {indice}: movimento sem X/Y.")
             bloco.update(tipo="xy", x=parametros.get("X"),
@@ -5361,8 +5456,9 @@ class MotorExecucaoGCode:
         finally:
             # Libera os GPIOs tanto no sucesso quanto na falha, sem exigir
             # que o operador altere um modo manual entre trabalhos.
-            if MODO_Z_FISICO_HABILITADO or reles_z:
-                bloquear_z_fisico("Operacao encerrada")
+            if (MODO_Z_FISICO_HABILITADO or reles_z) and not bloquear_z_fisico("Operacao encerrada"):
+                _job_progresso["concluido"] = False
+                _job_progresso["erro"] = MSG_FALHA_DESLIGAR_Z
             _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0})
             liberar_operacao()
 
@@ -7580,14 +7676,26 @@ def main():
         registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
     threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()
 
+    def encerrar_por_sinal(signum, _frame):
+        # kill/systemd (SIGTERM) e fechamento do terminal (SIGHUP) passam pelo
+        # mesmo encerramento do Ctrl+C, que desliga Z e para o GRBL.
+        raise KeyboardInterrupt(f"sinal {signum}")
+
+    for nome_sinal in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, nome_sinal):
+            signal.signal(getattr(signal, nome_sinal), encerrar_por_sinal)
+
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:
         registrar_log("Encerrando Smart Matrix Studio...")
     finally:
         sistema_ativo.clear()
-        _grbl_global.parar_grbl()
-        servidor.server_close()
+        try:
+            desligar_z_no_encerramento()
+        finally:
+            _grbl_global.parar_grbl()
+            servidor.server_close()
 
 
 if __name__ == "__main__":
