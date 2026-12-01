@@ -2035,6 +2035,24 @@ class SmartV46Tests(unittest.TestCase):
                 dados=[c.args[0] for c in escrever.call_args_list]
                 self.assertEqual(dados,[b'$G\n',b'?',b'?'])
 
+    def test_polling_perdido_nao_prende_pre_home_por_60s(self):
+        import threading,time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_HOME_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.perder_proximos_status=1
+            inicio=time.monotonic()
+            grbl.atualizar_status()
+            self.assertLess(time.monotonic()-inicio,1)
+            self.assertTrue(grbl._status_pendente)
+            with patch.object(m,'_tipo_operacao','home'), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl._aguardar_idle_home().startswith('<Idle|'))
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertGreaterEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d==b'?' for d in dados),dados)
+            self.assertLess(time.monotonic()-inicio,2)
+            self.assertEqual(m.TIMEOUT_STATUS_HOME_IDLE_S,60.0)
+
     def test_pre_home_recupera_report_perdido_parado(self):
         # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
         prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
@@ -2049,7 +2067,9 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.ler_status_grbl(.05))
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 self.assertTrue(grbl.status_pre_home().startswith('<Idle'))
-                self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$G\n',b'?',b'?'])
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertGreaterEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d==b'?' for d in dados),dados)
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
@@ -2158,7 +2178,7 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl.conectar('SIMULADO'))
             with patch.object(grbl,'_ler_status_nolock',wraps=grbl._ler_status_nolock) as ler:
                 self.assertTrue(grbl.status_pre_home().startswith('<Idle|'))
-                self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_IDLE_S)
+                self.assertLessEqual(ler.call_args.args[0],m.JANELA_TENTATIVA_STATUS_HOME_S)
                 self.assertGreaterEqual(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
                 self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
                 self.assertLessEqual(ler.call_args.args[0],m.JANELA_TENTATIVA_STATUS_HOME_S)

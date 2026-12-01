@@ -47,8 +47,8 @@
         self._validar_sessao_home()
         if self._home_epoch is not None:
             raise RuntimeError("Diagnostico inicial nao permitido durante sessao de Home.")
-        status = self.status_pre_home()
         limite = time.monotonic() + HOME_TIMEOUT_TRANSICAO_S
+        status = self.status_pre_home(prazo=limite)
         aviso = False
         while True:
             self._validar_sessao_home()
@@ -64,8 +64,7 @@
             if not aviso:
                 registrar_log("Home: aguardando termino do movimento anterior, sem enviar novo jog.", "info")
                 aviso = True
-            status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_HOME_MOV_S,
-                                          prazo_apos_envio=True, prazo_absoluto=limite)
+            status = self.status_pre_home(prazo=limite)
 
     def _status_home_xy(self, parado=False, *, prazo=None, repouso=False, recuperar_busca=False):
         """Report atual; busca pode recuperar somente apos cancelar e confirmar Idle."""
@@ -371,8 +370,12 @@
                 raise RuntimeError("Home cancelado antes da busca.")
             # $ exige repouso no firmware. Aguarda a transicao em vez de
             # rejeitar um Jog/Run transitorio; nao emite movimento anterior.
+            self._estado_home_xy("Confirmando repouso GRBL")
+            registrar_log("Home: confirmando Idle antes da busca.", "info")
             self._aguardar_idle_home()
             self._home_epoch = self._serial_epoch
+            self._estado_home_xy("Validando configuracao GRBL")
+            registrar_log("Home: verificando perfil GRBL ($$ se necessario).", "info")
             ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(
                 home_epoch=self._home_epoch, reutilizar=True,
                 obrigatorios=("$13","$20","$21","$22","$100","$101","$110","$111","$120","$121","$130","$131","$3","$5","$10"))
