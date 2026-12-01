@@ -258,7 +258,7 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Falha ao aguardar banner: " + str(exc), epoch)
         return False
 
-    def _sondar_sessao_nolock(self, epoch, origem, timeout=2.5, cancelar_jog=False):
+    def _sondar_sessao_nolock(self, epoch, origem, timeout=None, cancelar_jog=False):
         """Uma rotina para inicio, reset sem ACK incerto e perda de report.
 
         Nenhum report intermediario publica posicao. $G tem resposta
@@ -266,6 +266,7 @@ class ControladorGRBL:
         Dois reports parados na recuperacao, um na abertura inicial.
         Nunca reenvia comandos de movimento.
         """
+        timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
         inicio = origem == "inicio"
         reset = origem == "reset"
         if self._exige_banner_reset or self._comando_pendente is not None:
@@ -358,7 +359,7 @@ class ControladorGRBL:
             if not inicio:
                 # Drenagem limitada, apenas de reports/mensagens. Um ACK
                 # inesperado nesta fronteira continua sendo falha de protocolo.
-                fim = time.perf_counter()+1.0
+                fim = time.perf_counter()+PRAZO_RESPOSTA_GRBL_S
                 silencio = time.perf_counter()+0.25
                 while time.perf_counter()<silencio:
                     verificar()
@@ -461,7 +462,7 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Diagnostico serial falhou: " + str(exc),epoch)
             return False
 
-    def _sincronizar_inicio_sem_banner_nolock(self, timeout=2.5):
+    def _sincronizar_inicio_sem_banner_nolock(self, timeout=None):
         if (not self._inicio_sem_banner_permitido or self._exige_banner_reset
                 or self._serial_sincronizada or not self._aguarda_banner or not self.ser
                 or operacao_cancelada()):
@@ -469,7 +470,8 @@ class ControladorGRBL:
         self._inicio_sem_banner_permitido = False
         return self._sondar_sessao_nolock(self._serial_epoch,"inicio",timeout)
 
-    def _garantir_sessao_nolock(self, timeout=2.5):
+    def _garantir_sessao_nolock(self, timeout=None):
+        timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
         if self._serial_sincronizada:
             return True
         # Reset real com ACK de linha incerto ainda exige banner. Somente
@@ -483,7 +485,7 @@ class ControladorGRBL:
             return self._aguardar_grbl_pronto_nolock(timeout-0.35, interromper_se_abortado=False)
         return False
 
-    def ler_status_grbl(self, timeout=1.2, prazo_apos_envio=False, *, prazo_absoluto=None):
+    def ler_status_grbl(self, timeout=None, prazo_apos_envio=False, *, prazo_absoluto=None):
         if not self.ser:
             self._invalidar_leitura_posicao()
             return ""
@@ -561,8 +563,9 @@ class ControladorGRBL:
             registrar_terminal("RX", "Resposta nao utilizada em status: " + linha, "aviso")
         return ""
 
-    def _ler_status_nolock(self, timeout=0.5, diagnostico_parado=False,
+    def _ler_status_nolock(self, timeout=None, diagnostico_parado=False,
                             prazo_apos_envio=False, prazo_absoluto=None):
+        timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
         self._invalidar_leitura_posicao()
         # Converte o prazo monotonic uma vez; nao soma cadencia ao limite global.
         teto = (math.inf if prazo_absoluto is None else
@@ -730,7 +733,7 @@ class ControladorGRBL:
                         n = self.ser.write(b"?")
                         if n is not None and n != 1:
                             raise OSError("Escrita parcial de consulta '?'")
-                limite = time.perf_counter()+1.2
+                limite = time.perf_counter()+PRAZO_RESPOSTA_GRBL_S
                 while (epoch == self._serial_epoch and sistema_ativo.is_set() and not _paradas_em_curso
                        and (abortado or not operacao_cancelada())):
                     linha = self._ler_linha_nolock(limite, interromper_se_abortado=not abortado)

@@ -129,7 +129,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
     ajuste = RE_AJUSTE_GRBL.fullmatch(up)
     if ajuste:
         codigo, valor = ajuste[1].lstrip("0") or "0", ajuste[2].replace(",", ".")
-        ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=5.0, logar=True)
+        ok, resp = ctrl_grbl.enviar_comando(f"${codigo}={valor}", timeout=TIMEOUT_OK_GRBL, logar=True)
         if ok:
             msg = f"${codigo}={valor} gravado no GRBL."
             if codigo not in PARAMETROS_SEM_NOVO_HOME_GRBL:
@@ -139,7 +139,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         return {"ok": False, "resposta": resp}
     if up not in (*CONSULTAS_GRBL_LEITURA, "$X", *MODAIS_GRBL_XY_INDIVIDUAIS, MODAIS_GRBL_XY):
         return {"ok":False,"resposta":"Comando nao permitido. Use HELP para consultas, movimentos XY e ajustes $numero=valor."}
-    timeout_cmd = 8.0
+    timeout_cmd = TIMEOUT_OK_GRBL
     ok, resp = ctrl_grbl.enviar_comando(cmd, timeout=timeout_cmd, logar=True)
     # Consultas de linha ja tem resposta propria; nao criar outro '?'.
     if up not in CONSULTAS_GRBL_LEITURA:

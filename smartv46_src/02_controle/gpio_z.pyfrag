@@ -242,7 +242,8 @@ def teste_xy_em_reposo_confirmado(grbl):
             and not any(p in pinos_ativos(leitura.ultimo_status_raw) for p in "XY"))
 
 
-def ler_status_com_retentativa(grbl, tentativas=3, timeout=0.7):
+def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
+    timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
     if teste_xy_em_reposo_confirmado(grbl):
         epoch = grbl._serial_epoch
         while not operacao_cancelada():
@@ -284,7 +285,7 @@ def consultar_status_para_z(grbl):
                 status = grbl._ler_status_nolock(
                     timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         else:
-            status = grbl._ler_status_nolock(timeout=0.7, prazo_apos_envio=True)
+            status = grbl._ler_status_nolock(timeout=TIMEOUT_STATUS_PARADO_S, prazo_apos_envio=True)
         return status, grbl.capturar_posicao()
 
 

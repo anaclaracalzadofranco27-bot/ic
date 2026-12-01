@@ -4,6 +4,22 @@ import numpy as np
 import smartv46 as m
 
 class SmartV46Tests(unittest.TestCase):
+    def test_prazos_de_producao_60_segundos(self):
+        for nome in ("HOME_TIMEOUT_ACK_S", "HOME_TIMEOUT_ACK_JOG_S", "HOME_TIMEOUT_SEM_PROGRESSO_S", "HOME_MARGEM_BUSCA_S", "HOME_TIMEOUT_TRANSICAO_S", "HOME_TIMEOUT_LIBERACAO_S", "HOME_TIMEOUT_ORIGEM_S", "TIMEOUT_TRANSICAO_HOLD_XY_S", "TIMEOUT_OK_GRBL", "TIMEOUT_IDLE_GRBL", "MARGEM_TIMEOUT_MOV_S", "TIMEOUT_STATUS_PARADO_S", "TIMEOUT_STATUS_HOME_IDLE_S", "TIMEOUT_STATUS_XY_MOV_S", "TIMEOUT_STATUS_HOME_MOV_S", "TIMEOUT_BOOT_GRBL_S"):
+            with self.subTest(nome=nome):
+                self.assertGreaterEqual(getattr(m,nome),60.0)
+        self.assertGreaterEqual(m.PRAZO_RESPOSTA_GRBL_S,60.0)
+
+    def test_status_xy_aceita_atraso_superior_a_meio_segundo(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0):
+            grbl = m.ControladorGRBL()
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.atraso_proximo_status_s = 0.8
+            self.assertTrue(grbl.ler_status_grbl(timeout=m.TIMEOUT_STATUS_XY_MOV_S,prazo_apos_envio=True).startswith('<Idle'))
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertFalse(grbl._status_pendente)
+
     def test_coordenadas(self):
         self.assertEqual(m.xy_logico_grbl(-124, 44.7), (124, 44.7))
         self.assertEqual(m.xy_logico_grbl(124, 44.7), (-124, 44.7))
@@ -1636,6 +1652,10 @@ class SmartV46Tests(unittest.TestCase):
                 recuperar.assert_not_called()
 
     def test_perda_status_home_recupera_idle_e_continua_busca(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_HOME_MOV_S',0.15):
@@ -1717,6 +1737,10 @@ class SmartV46Tests(unittest.TestCase):
             self.assertTrue(grbl._serial_sincronizada)
 
     def test_diagnostico_recupera_status_perdido_em_alarm_sem_unlock(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
@@ -1758,6 +1782,10 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_polling_nao_repete_espera_de_status_perdido(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
@@ -1776,6 +1804,10 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(dados,[b'$G\n',b'?',b'?'])
 
     def test_pre_home_recupera_report_perdido_parado(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','home'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
@@ -1830,6 +1862,10 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual([c.args[0] for c in escrever.call_args_list],[b'$$\n',b'$G\n',b'$#\n'])
 
     def test_recuperacao_aceita_status_intercalado_com_modal(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
@@ -1855,6 +1891,10 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_reset_sem_banner_sem_ack_incerto_recupera_alarm(self):
+        # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
+        prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)
+        prazo_teste.start()
+        self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
         with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao',None), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
@@ -1887,10 +1927,10 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl,'_ler_status_nolock',wraps=grbl._ler_status_nolock) as ler:
                 self.assertTrue(grbl.status_pre_home().startswith('<Idle|'))
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_IDLE_S)
-                self.assertGreater(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
+                self.assertGreaterEqual(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
                 self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
-                self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,5.0)
+                self.assertGreaterEqual(m.TIMEOUT_STATUS_HOME_MOV_S,60.0)
 
     def test_z_reutiliza_xy_confirmado_e_reserva_serial(self):
         import threading

@@ -58,24 +58,28 @@ BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
 
+# Prazo de tolerancia a atraso de resposta, nao intervalo entre consultas.
+# Chaves, alarmes e Abortar continuam tratados assim que detectados.
+PRAZO_RESPOSTA_GRBL_S = 60.0
+
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # mesma velocidade de busca e recuo; sem alterar bancada
 HOME_AUTO_TRECHO_MM = 10.0  # reduz pausas entre Jogs; um unico trecho por vez
 HOME_AUTO_RECUO_X_MM = 9.0
 HOME_AUTO_RECUO_Y_MM = 5.5
-HOME_TIMEOUT_ACK_S = 5.0
-HOME_TIMEOUT_ACK_JOG_S = 1.0  # ACK apenas; prazo de status independente
-HOME_TIMEOUT_SEM_PROGRESSO_S = 3.0
-HOME_MARGEM_BUSCA_S = 12.0
+HOME_TIMEOUT_ACK_S = PRAZO_RESPOSTA_GRBL_S
+HOME_TIMEOUT_ACK_JOG_S = PRAZO_RESPOSTA_GRBL_S  # ACK apenas; prazo de status independente
+HOME_TIMEOUT_SEM_PROGRESSO_S = PRAZO_RESPOSTA_GRBL_S
+HOME_MARGEM_BUSCA_S = PRAZO_RESPOSTA_GRBL_S
 HOME_FATOR_PRAZO_BUSCA = 3.0
 HOME_INTERVALO_LOG_S = 1.5
 HOME_RESOLUCAO_COMANDO_MM = 0.001
 HOME_FRACAO_MIN_TRECHO = 0.5
 HOME_FRACAO_TOL_RECUO = 0.25
-HOME_TIMEOUT_TRANSICAO_S = 6.0
-HOME_TIMEOUT_LIBERACAO_S = 3.0
-HOME_TIMEOUT_ORIGEM_S = 4.0
+HOME_TIMEOUT_TRANSICAO_S = PRAZO_RESPOSTA_GRBL_S
+HOME_TIMEOUT_LIBERACAO_S = PRAZO_RESPOSTA_GRBL_S
+HOME_TIMEOUT_ORIGEM_S = PRAZO_RESPOSTA_GRBL_S
 HOME_TOL_CURSO_MM = 0.06
 HOME_TOL_RECUO_MM = 0.35
 HOME_TOL_G54_MM = 0.15
@@ -128,15 +132,15 @@ AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 TOL_POSICAO_XY_MM = 0.20
 TOL_ENVELOPE_ATUAL_XY_MM = 0.20  # tolerancia da posicao inicial, nao amplia o alvo
 MAX_DIVERGENCIAS_IDLE_XY = 3
-TIMEOUT_TRANSICAO_HOLD_XY_S = 2.0  # transicao de pausa/retomada, com reports atuais
+TIMEOUT_TRANSICAO_HOLD_XY_S = PRAZO_RESPOSTA_GRBL_S  # transicao de pausa/retomada, com reports atuais
 MAX_REVALIDACOES_XY = 1
 TOL_CENTRO_PINO_MM = 0.35
 MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
 
-TIMEOUT_OK_GRBL = 5.0
-TIMEOUT_IDLE_GRBL = 10.0
+TIMEOUT_OK_GRBL = PRAZO_RESPOSTA_GRBL_S
+TIMEOUT_IDLE_GRBL = PRAZO_RESPOSTA_GRBL_S
 FATOR_TIMEOUT_MOV = 1.5
-MARGEM_TIMEOUT_MOV_S = 5.0
+MARGEM_TIMEOUT_MOV_S = PRAZO_RESPOSTA_GRBL_S
 VELOCIDADE_FALLBACK_GRBL_MM_MIN = 900.0  # estimativa sem EEPROM, nao altera feed
 
 # Tempos de pulso em segundos (padrão 10 ms = 0.01 s, configuráveis pelo usuário em ms)
@@ -156,13 +160,13 @@ USAR_PULSOS_FIXOS = False
 
 TIMEOUT_LEITURA_SERIAL_S = 0.05
 STATUS_INTERVALO_MIN_S = 0.20  # no maximo cinco consultas ? por segundo
-TIMEOUT_STATUS_PARADO_S = 3.0  # diagnostico, nunca monitoramento em movimento
-TIMEOUT_STATUS_HOME_IDLE_S = 10.0  # somente Home com ultimo Idle e sem jog pendente
+TIMEOUT_STATUS_PARADO_S = PRAZO_RESPOSTA_GRBL_S  # diagnostico, nunca monitoramento em movimento
+TIMEOUT_STATUS_HOME_IDLE_S = PRAZO_RESPOSTA_GRBL_S  # somente Home com ultimo Idle e sem jog pendente
 TENTATIVAS_STATUS_PARADO = 5
-TIMEOUT_STATUS_XY_MOV_S = 0.5  # prazo apos envio de consulta em movimento XY
-TIMEOUT_STATUS_HOME_MOV_S = 5.0  # prazo de resposta no Home; sem novo Jog enquanto aguarda
+TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta em movimento XY
+TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
-TIMEOUT_BOOT_GRBL_S = 3.0
+TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 
 
 class ComandoXYNaoEnviado(str):

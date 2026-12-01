@@ -169,7 +169,7 @@
             if operacao_cancelada():
                 return falha("Comando cancelado antes do envio.", ComandoXYNaoEnviado)
             if not self._serial_sincronizada:
-                if home_epoch is not None or not self._garantir_sessao_nolock(2.5):
+                if home_epoch is not None or not self._garantir_sessao_nolock(PRAZO_RESPOSTA_GRBL_S):
                     return falha(self.erro_serial or "Serial dessincronizada. Restabeleca comunicacao GRBL; Home apenas para plotagem.")
             if ajuste_grbl:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
@@ -183,7 +183,7 @@
                 if home_epoch is not None:
                     return falha("Status pendente antes do comando Home; sem nova escrita.")
                 consulta_parado = consulta_somente_leitura or cmd_upper == "$X"
-                status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(0.7)
+                status = self._status_parado_nolock() if consulta_parado else self._ler_status_nolock(TIMEOUT_STATUS_PARADO_S)
                 if not status or not self._serial_sincronizada or self._status_pendente:
                     return falha("Status pendente sem confirmacao; comando nao enviado. " + self.erro_serial)
             epoch = self._serial_epoch
@@ -365,7 +365,7 @@
                         f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
     def consultar_configuracoes_grbl(self, *, home_epoch=None):
-        ok, resp = self.enviar_comando("$$", timeout=5.0, logar=True, home_epoch=home_epoch)
+        ok, resp = self.enviar_comando("$", timeout=TIMEOUT_OK_GRBL, logar=True, home_epoch=home_epoch)
         if not ok:
             return False, resp, {}
         if not self.config_eeprom:
