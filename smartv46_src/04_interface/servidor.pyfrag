@@ -62,6 +62,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
                 imagem_ia_ativa = fonte["fonte_ativa"] == "matriz" and _modo_operacao_atual == "Imagem IA (ONNX)" and _imagem_origem is not None
                 modo_profundidade_ia = MODO_PROFUNDIDADE
+                niveis_imagem = _niveis_imagem
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
                 # sua propria previa, alinhada aos mesmos 4 cantos fisicos.
                 programa_importado = estado_importacao_gcode["programa"]
@@ -84,6 +85,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "imagem_cinza_direta": imagem_cinza_direta,
                 "imagem_ia_ativa": imagem_ia_ativa,
                 "modo_profundidade_ia": modo_profundidade_ia,
+                "niveis_imagem": niveis_imagem,
                 "linhas_importadas": linhas_importadas,
                 "pinos_ativos": pins, "coord": coord, "fontes_job": fonte,
             })
@@ -200,7 +202,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem, _niveis_imagem
 
         if acao == "simulacao_diagnostico":
             porta = obter_porta_diagnostico_virtual(_grbl_global)
@@ -423,6 +425,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True})
             return
 
+        if acao == "mudar_niveis_imagem":
+            niveis = dados.get("niveis")
+            if type(niveis) is not int or niveis not in (6, 8):
+                raise ValueError("Selecione 6 ou 8 tons.")
+            with _estado_projeto_lock:
+                if niveis != _niveis_imagem:
+                    if (_repositorio_projeto.fonte_ativa() == "matriz" and
+                            _modo_operacao_atual in ("Imagem IA (ONNX)", "Imagem em tons de cinza (sem IA)")):
+                        if _imagem_origem is None:
+                            raise RuntimeError("Reimporte a imagem original para alterar os tons.")
+                        processamento = "cinza" if _modo_operacao_atual == "Imagem em tons de cinza (sem IA)" else "ia"
+                        nova, _ = processar_imagem_com_alturas(_imagem_origem, processamento, niveis, MODO_PROFUNDIDADE)
+                        atualizar_matriz_global(nova)
+                    _niveis_imagem = niveis
+            self._enviar_json({"ok": True, "niveis_imagem": _niveis_imagem})
+            return
+
         if acao == "mudar_profundidade":
             if _repositorio_projeto.fonte_ativa() == "gcode":
                 self._enviar_json({"ok": False, "erro": "G-code ativo: profundidade nao altera este trabalho."}, 409)
@@ -439,10 +458,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             MODO_PROFUNDIDADE = modo
             if _imagem_origem is not None:
-                nova, _ = processar_imagem_para_matriz(_imagem_origem, modo_profundidade=modo)
+                nova, _ = processar_imagem_com_alturas(_imagem_origem, "ia", _niveis_imagem, modo)
             elif _matriz_atual is not None:
                 mascara = ((_matriz_bruta if _matriz_bruta is not None else _matriz_atual) > 0).astype(np.uint8)
-                nova = mascara * NIVEIS_MAX if modo == "binario" else calcular_niveis_por_distancia(mascara, NIVEIS_MAX)
+                tons = mascara * _niveis_imagem if modo == "binario" else calcular_niveis_por_distancia(mascara, _niveis_imagem)
+                nova = mapear_alturas_imagem(tons, _niveis_imagem)
             else:
                 self._enviar_json({"ok": False, "erro": "Nao ha matriz para reprocessar."}, 409)
                 return
@@ -462,18 +482,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             raw = base64.b64decode(b64_str, validate=True)
             with Image.open(io.BytesIO(raw)) as arquivo:
                 pil_img = arquivo.convert("RGBA" if processamento == "cinza" else "RGB")
-            if processamento == "cinza":
-                nova, _ = processar_imagem_cinza_para_matriz(pil_img)
-                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True, nome_imagem=dados.get("nome"))
-                _imagem_origem = None
-            else:
-                modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
-                if modo not in ("distancia", "luminancia", "binario"):
-                    raise ValueError("Modo de profundidade invalido.")
-                nova, _ = processar_imagem_para_matriz(pil_img, modo_profundidade=modo)
-                atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True, nome_imagem=dados.get("nome"))
+            with _estado_projeto_lock:
+                if processamento == "cinza":
+                    nova, _ = processar_imagem_com_alturas(pil_img, "cinza", _niveis_imagem)
+                    atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True, nome_imagem=dados.get("nome"))
+                else:
+                    modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
+                    if modo not in ("distancia", "luminancia", "binario"):
+                        raise ValueError("Modo de profundidade invalido.")
+                    nova, _ = processar_imagem_com_alturas(pil_img, "ia", _niveis_imagem, modo)
+                    atualizar_matriz_global(nova, "Imagem IA (ONNX)", descartar_importacao=True, nome_imagem=dados.get("nome"))
+                    MODO_PROFUNDIDADE = modo
                 _imagem_origem = pil_img.copy()
-                MODO_PROFUNDIDADE = modo
             self._enviar_json({"ok": True})
             return
 
