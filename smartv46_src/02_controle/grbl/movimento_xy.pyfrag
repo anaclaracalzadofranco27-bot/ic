@@ -16,7 +16,10 @@
 
     def _jog_nativo_limitado(self, delta, feed, *, diagnostico=False):
         """Jog relativo em MPos; nunca cria origem de trabalho."""
-        if diagnostico and not reservar_operacao("manual"):
+        reserva_propria = diagnostico or _tipo_operacao is None
+        if reserva_propria and not reservar_operacao("manual" if diagnostico else "manual_xy"):
+            return False, "Maquina ocupada.", None
+        if not reserva_propria and _tipo_operacao != "manual_xy":
             return False, "Maquina ocupada.", None
         tentou = False
         try:
@@ -24,7 +27,7 @@
                     or (diagnostico and (SIMULADO or self.modo_simulacao or not self.conexao_real))
                     or (not diagnostico and (self.conexao_real == self.modo_simulacao or (SIMULADO and self.conexao_real)))):
                 raise RuntimeError("Conexao GRBL indisponivel ou inconsistente.")
-            bloquear_z_fisico("Diagnostico fisico XY")
+            bloquear_z_fisico("Diagnostico fisico XY" if diagnostico else "Jog manual XY")
             if z_em_execucao.is_set():
                 raise RuntimeError("Z em acionamento; teste bloqueado.")
             if diagnostico:
@@ -103,7 +106,7 @@
                 self.invalidar_home_xy("Jog XY interrompido; Home necessario apenas para plotagem.")
             return False, detalhe, None
         finally:
-            if diagnostico:
+            if reserva_propria:
                 liberar_operacao()
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
@@ -117,7 +120,9 @@
             if (not all(math.isfinite(v) for v in (dx, dy, vel))
                     or not 0 < max(abs(dx), abs(dy)) <= 25 or not 0 < vel <= FEED_MAX_MM_MIN):
                 return False, "Jog sem Home: passo maximo de 25 mm por eixo e feed valido."
-            delta = xy_logico_grbl(dx, dy)
+            delta = tuple(round(v, 3) for v in xy_logico_grbl(dx, dy))
+            if not any(delta) or round(vel, 1) <= 0:
+                return False, "Jog abaixo da resolucao de comando."
             ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
             return ok, detalhe
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)

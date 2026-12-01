@@ -9,7 +9,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         ajuda = (
             "=== COMANDOS DO TERMINAL INTEGRADO (UGS + SMART MATRIX) ===\n"
             "  [GRBL / UGS]  $$ (Consultar EEPROM) | $# (Offsets) | $G (Modais) | $I (Info) | $N (Startup)\n"
-            "                $X (Destravar; requer novo Home) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
+            "                $X (Destravar; Home apenas para plotagem) | RESET / CTRL+X | ! (Pausar) | ~ (Retomar)\n"
             "  [PARAMETROS GRBL] $numero=valor: qualquer parametro numerico suportado pelo firmware.\n"
             "                    Ex.: $3=1, $101=38.632. Altere com a maquina parada. Refaca Home quando indicado.\n"
             "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
@@ -105,7 +105,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
 
     if up in ("RESET", "CTRL+X", "CTRL-X", "0X18"):
         ok = ctrl_grbl.parar_grbl()
-        return {"ok": ok, "resposta": "Parada e reset enviados; refaca Home." if ok else "Falha de parada; use E-stop fisico."}
+        return {"ok": ok, "resposta": "Parada e reset enviados; Home apenas para plotagem." if ok else "Falha de parada; use E-stop fisico."}
 
     if up == "?":
         registrar_terminal("TX", ">>> ?", "cmd")

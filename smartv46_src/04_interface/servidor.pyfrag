@@ -309,6 +309,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if not ok:
                     raise RuntimeError(f"Retorno a origem falhou: {detalhe}")
             elif cmd == "teste_t":
+                if (not _grbl_global.capturar_posicao().home_xy_referenciado
+                        and dados.get("seguranca_confirmada") is not True):
+                    raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
                 if not testar_reles_um_a_um():
                     self._enviar_json({"ok": False, "erro": "Teste Z interrompido ou bloqueado."}, 409)
                     return

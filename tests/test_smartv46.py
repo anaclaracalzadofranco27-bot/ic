@@ -310,6 +310,21 @@ class SmartV46Tests(unittest.TestCase):
         grbl._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=grbl.capturar_posicao().wco[:2])
         return grbl
 
+    def test_jog_manual_sem_home_nao_cria_referencia(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            grbl = m.ControladorGRBL()
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                ok, detalhe = grbl.executar_jog_ugs(dx=-1,dy=0,feed=300)
+                self.assertTrue(ok,detalhe)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+                self.assertIn(b'$J=G91 G21 X1.000 F120.0\n',[c.args[0] for c in escrever.call_args_list])
+                self.assertFalse(grbl.mover_xy_e_aguardar(-1,0)[0])
+                self.assertFalse(grbl.voltar_origem()[0])
+                self.assertFalse(grbl.executar_jog_ugs(dx=26,feed=120)[0])
+                self.assertIsNone(m._tipo_operacao)
+
     def test_jog_consulta_uma_vez_antes_do_g1(self):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01), patch.object(m, 'bloquear_z_fisico'):
@@ -1940,6 +1955,28 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn('fora da area',info['erro'])
             reles[0].on.assert_called_once()
+
+    def test_z_manual_sem_home_mas_plotagem_bloqueada(self):
+        import threading
+        from unittest.mock import Mock
+        grbl=m.ControladorGRBL()
+        grbl.ser=Mock()
+        grbl.conexao_real=True
+        grbl.modo_simulacao=False
+        grbl.porta_atual='TESTE_FISICO_VIRTUAL'
+        grbl._serial_sincronizada=True
+        self.assertTrue(grbl._parse_status('<Idle|MPos:120,3,0,0>'))
+        reles=[Mock() for _ in m.PINOS_GPIO_Z]
+        with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'GPIO_DISPONIVEL',True), patch.object(m,'OutputDevice',Mock(side_effect=reles),create=True), patch.object(m,'MODO_Z_FISICO_HABILITADO',False), patch.object(m,'reles_z',[]), patch.object(m,'_tipo_operacao',None), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False):
+            ok,info=m.acionar_eixo_z(1,pulsos_override=1,on_ms_override=1,off_ms_override=1,teste_eletrico=True)
+            self.assertTrue(ok,info)
+            reles[0].on.assert_called_once()
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+            self.assertFalse(m.habilitar_z_fisico()[0])
+            self.assertFalse(m.acionar_eixo_z(1,alvo_xy=(-150,48))[0])
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            grbl.ser.write.assert_not_called()
 
     def test_z_leitura_expirada_exige_atualizacao(self):
         import time
