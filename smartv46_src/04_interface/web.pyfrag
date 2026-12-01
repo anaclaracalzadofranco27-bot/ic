@@ -102,6 +102,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   .row:last-child { margin-bottom: 0; }
   .home-acoes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; align-items:stretch; }
   .home-acoes .btn { white-space:normal; min-height:30px; }
+  .prensa-acoes { display:grid; grid-template-columns: 2fr 1fr; gap:6px; margin-top:6px; }
+  .prensa-acoes .btn { white-space:normal; min-height:30px; }
   .teste-feed-xy { display:grid; grid-template-columns:minmax(0,1.2fr) auto minmax(48px,1fr) auto; gap:5px; align-items:center; min-width:0; }
   .teste-feed-xy input { min-width:0; width:100%; }
   .teste-feed-xy label { font-size:10px; line-height:1.2; color:var(--muted); }
@@ -259,6 +261,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_X__" style="width:100%" /></label>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_Y__" style="width:100%" /></label>
       </div>
+      <div class="prensa-acoes">
+        <button id="btn-prensa" class="btn btn-sky" onclick="acionarPrensa()" disabled title="Leva o cabeçote ao Home e nivela todos os pinos com a prensa. Abortar interrompe: a chapa sobe e o carro volta ao Home.">⤓ Resetar pinos (prensa)</button>
+        <button class="btn" onclick="reconectarPrensa()" title="Reabre a USB do Arduino da prensa (reinicia o Arduino).">Reconectar prensa</button>
+      </div>
+      <div id="prensa-status" style="font-size:11px;color:var(--muted);margin-top:4px">Prensa: aguardando conexão…</div>
 
     </div>
     </div>
@@ -801,6 +808,46 @@ async function acaoUGS(tipo) {
   atualizarStatus();
 }
 
+let prensaPedidoEmCurso = false;
+let prensaPorta = '';
+async function acionarPrensa() {
+  if (prensaPedidoEmCurso) return;
+  if (!confirm('Nivelar todos os pinos com a prensa? O cabeçote vai para o Home e a imagem atual será desfeita.')) return;
+  prensaPedidoEmCurso = true;
+  try {
+    const resp = await apiPost('prensa_iniciar');
+    if (!resp.ok) alert(resp.erro || 'Prensa não iniciada.');
+  } catch(e) { alert('Falha de comunicação ao acionar a prensa.'); }
+  finally { prensaPedidoEmCurso = false; atualizarStatus(); }
+}
+async function reconectarPrensa() {
+  const resp = await apiPost('prensa_conectar', { porta: prensaPorta });
+  if (!resp.ok) alert(resp.erro || 'Prensa não conectada.');
+  atualizarStatus();
+}
+function renderPrensa(st) {
+  const p = st.prensa, caixa = document.getElementById('prensa-status'), botao = document.getElementById('btn-prensa');
+  if (!caixa || !botao) return;
+  if (!p) { caixa.textContent = 'Prensa: não configurada.'; botao.disabled = true; return; }
+  prensaPorta = p.porta || prensaPorta;
+  const porta = p.simulada ? 'simulada' : (p.porta || '—');
+  let texto;
+  if (p.em_ciclo) {
+    const ciclo = p.total ? ` · ciclo ${p.ciclo} de ${p.total}` : '';
+    texto = `Prensa (${porta}): ${p.fase === 'abortando' ? 'abortando' : 'em ciclo'}${ciclo}${p.etapa ? ' · ' + p.etapa : ''}${p.tempo_s != null ? ' · ' + Math.round(p.tempo_s) + ' s' : ''}`;
+  } else if (st.reserva && st.reserva.operacao === 'prensa') {
+    texto = `Prensa (${porta}): ${p.etapa || 'preparando'}…`;
+  } else if (!p.conectada) {
+    texto = `Prensa (${porta}): desconectada${p.erro ? ' — ' + p.erro : ''}`;
+  } else {
+    const nomes = {concluido: 'último ciclo concluído', abortado: 'último ciclo abortado', falha: 'último ciclo com falha'};
+    texto = `Prensa (${porta}): pronta${p.resultado ? ' · ' + nomes[p.resultado] : ''}${p.erro ? ' — ' + p.erro : ''}`;
+  }
+  caixa.textContent = texto;
+  caixa.style.color = p.erro ? '#fbbf24' : 'var(--muted)';
+  botao.disabled = !p.conectada || !p.pronta || p.em_ciclo || !!(st.reserva && st.reserva.operacao);
+}
+
 let homePedidoEmCurso = false;
 async function homeAutomatico() {
   if (homePedidoEmCurso) return;
@@ -1260,6 +1307,7 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     renderDiagnostico(st);
+    renderPrensa(st);
     const posicaoValida = st.posicao_valida === true && Array.isArray(st.wpos)
       && st.wpos.slice(0,2).length === 2 && st.wpos.slice(0,2).every(Number.isFinite);
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' :

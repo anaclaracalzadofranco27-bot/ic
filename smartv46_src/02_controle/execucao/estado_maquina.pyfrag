@@ -42,7 +42,8 @@ def obter_estado_reserva():
 def motivo_maquina_ocupada():
     estado = obter_estado_reserva()
     nomes = {"conexao_inicial": "conexao inicial GRBL", "job": "plotagem/teste XY",
-             "home": "Home XY", "manual": "comando manual", "manual_xy": "movimento manual XY"}
+             "home": "Home XY", "manual": "comando manual", "manual_xy": "movimento manual XY",
+             "prensa": "prensa (reset dos pinos)"}
     if estado["paradas"]:
         return "Parada GRBL em andamento; aguarde a finalizacao."
     tipo = estado["operacao"]

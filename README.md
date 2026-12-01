@@ -100,6 +100,17 @@ O leitor conserva bytes parciais entre consultas e separa linhas LF/CRLF, inclus
 
 EstadoPosicaoGRBL e um registro imutavel por publicacao: MPos, WPos logico, WCO, chaves, estado, revisao, sessao e validade da referencia. WPos nativo e interpretado temporariamente, sem armazenamento duplicado. Campos FS/Ov sao aceitos no report, mas nao armazenados porque nao possuem consumidores. A API de status nao envia mais MPos/WCO/WPos nativo, indicadores de validade individuais, revisao/sessao ou WCS sem consumidores na interface; mantem posicao logica, estado, chaves e diagnostico virtual com report bruto. Os dados internos de MPos/WCO, revisao/sessao e validade permanecem para validacao. O parser calcula os vetores antes de publicar; WCO periodico so pode ser reaproveitado dentro da mesma sessao. A API, validacoes XY/Z, preflight e confirmacao de Home usam uma leitura unica, sem arredondar valores aos pinos. Os consumidores acessam exclusivamente capturar_posicao(); as propriedades antigas de compatibilidade foram removidas. O interpretador de reports e compartilhado entre a leitura normal e a sondagem serial, sem publicar dados por si so. A confirmacao G54 usa a mesma validacao geometrica na espera e na confirmacao final sob lock; nenhuma tolerancia ou prazo foi alterado. A interface recebe null para coordenadas nao confirmadas, em vez de confundir zero com posicao desconhecida. Registro anterior nao pode autorizar nova operacao apos invalidacao. O estado do job, progresso e informacoes auxiliares de interface ainda usam estruturas existentes e serao revisados nas proximas etapas; nao sao parte do snapshot de posicao. Nenhum parametro fisico, firmware, percurso ou tolerancia foi alterado.
 
+## Prensa de reset dos pinos
+
+A prensa e controlada por um Arduino Mega separado, com o firmware proprio ja gravado (9600 baud): `I` + Enter inicia o ciclo e qualquer caractere durante o ciclo aborta (a chapa sobe e o carro volta ao Home da prensa). Nao e necessario instalar a IDE do Arduino no Raspberry.
+
+- Porta padrao `/dev/ttyACM0` (GRBL em `/dev/ttyACM1`). Altere com `--porta-prensa` ou `SMART_MATRIX_PORTA_PRENSA`. O GRBL nunca abre a porta da prensa, e a prensa recusa a porta do GRBL.
+- Botao **Resetar pinos (prensa)** no Controle de plotagem, somente manual, com confirmacao. Exige Home valido: o cabecote vai primeiro para a origem (0,0) e so entao o ciclo comeca. Depois de Abortar, faca Home XY (ele termina na origem) e acione a prensa.
+- Durante o ciclo a maquina fica reservada (sem plotagem, Home, jog ou Z) e o programa so escuta o Arduino. A tela mostra ciclo, etapa e tempo.
+- Abortar interrompe a prensa. Prazo do ciclo: 5 minutos (`PRENSA_PRAZO_CICLO_S`); acima disso o abortar e enviado automaticamente.
+- Abrir ou fechar a USB do Mega o reinicia (relés desligados). Ao fechar o programa durante um ciclo, ele aborta e espera ate 20 s pelo recolhimento antes de fechar a porta.
+- Com dois Arduinos, `ttyACM0` e `ttyACM1` podem trocar depois de reiniciar o Raspberry. Se a porta da prensa responder como GRBL, o programa avisa e bloqueia o botao. Para nomes fixos, use os caminhos de `/dev/serial/by-id/`.
+
 ## Valores vigentes de prazos e Home
 
 Os valores abaixo vem de `smartv46_src/01_base/config.pyfrag` e prevalecem sobre numeros citados nas secoes de historico mais abaixo.

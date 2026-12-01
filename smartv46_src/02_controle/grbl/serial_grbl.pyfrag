@@ -64,6 +64,8 @@ class ControladorGRBL:
         self._jog_cancelado = False
         # G1 de mover_xy_e_aguardar em andamento (preparacao a confirmacao).
         self._movimento_xy_ativo = False
+        # Portas de outros dispositivos (Arduino da prensa): o GRBL nunca as abre.
+        self.portas_reservadas = set()
         # Abortar: frenagem com '!' antes do Ctrl+X (parar_grbl).
         self._frenagem_em_curso = False
         self._frenagem_concluida = threading.Event()
@@ -135,10 +137,15 @@ class ControladorGRBL:
                 registrar_log("pyserial ausente: conexao fisica indisponivel. Sem fallback para simulacao.", "erro")
                 return False
             else:
+                if porta in self.portas_reservadas:
+                    self.ser = None
+                    self.porta_atual = "DESCONECTADO"
+                    registrar_log(f"{porta} e a porta da prensa; escolha a porta do GRBL.", "erro")
+                    return False
                 candidatas = [porta]
                 if procurar_alternativas:
                     for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
-                        if p_alt not in candidatas and os.path.exists(p_alt):
+                        if p_alt not in candidatas and p_alt not in self.portas_reservadas and os.path.exists(p_alt):
                             candidatas.append(p_alt)
                 conectou_real = False
                 ultimo_erro = ""
