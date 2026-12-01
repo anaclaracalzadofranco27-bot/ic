@@ -756,6 +756,35 @@ class ControladorGRBL:
                 self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
                 return ""
 
+    def renovar_consulta_status_home(self, epoch, prazo):
+        """Trata o report pendente sem repetir nenhum Jog ou ACK.
+        Preserva fragmentos e entrega contatos/estados inseguros ao Home.
+        """
+        with self.lock:
+            try:
+                def valido():
+                    return (self.ser and self._serial_sincronizada
+                            and epoch == self._serial_epoch and not operacao_cancelada()
+                            and not _job_pausado and not _paradas_em_curso
+                            and self._comando_pendente is None and time.monotonic() < prazo)
+                if not valido() or not self._status_pendente:
+                    return ""
+                limite = time.perf_counter()+min(JANELA_STATUS_ATRASADO_S,
+                                                max(0.0,prazo-time.monotonic()))
+                antigo = self._receber_status_nolock(limite, epoch, publicar=True)
+                if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                    return antigo
+                # Report atrasado sem contato nao basta para autorizar novo
+                # trecho. O proximo ciclo solicita uma amostra atual.
+                if self._status_pendente and not self._rx_buffer:
+                    with self._write_lock:
+                        if valido():
+                            self._status_pendente = False
+                return ""
+            except Exception as exc:
+                self._falha_protocolo_nolock("Falha recuperando status Home: " + str(exc), epoch)
+                return ""
+
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1

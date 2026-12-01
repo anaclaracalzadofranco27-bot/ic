@@ -1337,13 +1337,14 @@ class SmartV46Tests(unittest.TestCase):
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
         self.assertEqual((cfg.recuo,cfg.recuo_y),(9,5.5))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
-        self.assertEqual(cfg.passo,10.0)
+        self.assertEqual(cfg.passo,100.0)
+        self.assertEqual(m.HOME_MAX_TRECHO_MM,100.0)
         ajustada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=3.5,recuo_y=7.5)
         self.assertEqual((ajustada.recuo,ajustada.recuo_y),(3.5,7.5))
         ampliada = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,recuo=100,recuo_y=75)
         self.assertEqual((ampliada.recuo,ampliada.recuo_y),(100,75))
         for invalido in ({"direcao_x":1},{"direcao_y":1},{"recuo_y":0},{"recuo":101},{"recuo_y":float("nan")},
-                         {"coord_x":1},{"curso_x":301},{"feed":float("nan")}):
+                         {"coord_x":1},{"curso_x":301},{"passo":101},{"feed":float("nan")}):
             with self.subTest(invalido=invalido), self.assertRaises(ValueError):
                 m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True,**invalido)
         with self.assertRaises(ValueError):
@@ -1459,12 +1460,12 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(any(v in escritas for v in (b'G21\n', b'G90\n', b'G54\n')))
                 jogs=[v for v in escritas if v.startswith(b'$J=')]
                 self.assertTrue(jogs)
-                self.assertIn(b'X-10.000 Y-10.000 F300.0',jogs[0])
+                self.assertIn(b'X-100.000 Y-100.000 F300.0',jogs[0])
                 recuo_x=next(i for i,j in enumerate(jogs) if b'X3.500' in j and b' Y' not in j)
                 restantes=jogs[recuo_x+1:]
                 self.assertTrue(restantes)
                 self.assertTrue(all(b' X' not in j and b' Y' in j for j in restantes))
-                self.assertTrue(any(b'Y-10.000' in j for j in restantes))
+                self.assertTrue(any(b'Y-100.000' in j for j in restantes))
                 self.assertTrue(any(b'Y7.500' in j for j in restantes))
                 self.assertEqual(grbl.home_xy_estado['chaves_encontradas'],['X','Y'])
             self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
@@ -1593,9 +1594,10 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False):
             self.assertTrue(grbl.conectar('SIMULADO'))
             with patch.object(grbl,'ler_status_grbl',return_value='') as ler, patch.object(grbl,'recuperar_perda_status_home') as recuperar:
-                with self.assertRaisesRegex(RuntimeError,"em repouso"):
-                    grbl._status_home_xy(repouso=True)
-                self.assertEqual(ler.call_count,2)
+                with patch.object(m,'TIMEOUT_STATUS_HOME_MOV_S',0.12):
+                    with self.assertRaisesRegex(RuntimeError,"em repouso"):
+                        grbl._status_home_xy(repouso=True)
+                self.assertGreaterEqual(ler.call_count,2)
                 recuperar.assert_not_called()
 
     def test_home_prazo_absoluto_nao_envia_consulta_apos_limite(self):
@@ -1855,7 +1857,7 @@ class SmartV46Tests(unittest.TestCase):
         self.addCleanup(prazo_teste.stop)
         import threading
         grbl=m.ControladorGRBL()
-        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_HOME_MOV_S',0.15):
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_HOME_MOV_S',3.0), patch.object(m,'JANELA_TENTATIVA_STATUS_HOME_S',0.15), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
             self.assertTrue(grbl.conectar('SIMULADO'))
             porta=grbl.ser
             porta.home_simulado_x=-6.0
@@ -2137,7 +2139,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_IDLE_S)
                 self.assertGreaterEqual(m.TIMEOUT_STATUS_HOME_IDLE_S,m.TIMEOUT_STATUS_PARADO_S)
                 self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
-                self.assertEqual(ler.call_args.args[0],m.TIMEOUT_STATUS_HOME_MOV_S)
+                self.assertLessEqual(ler.call_args.args[0],m.JANELA_TENTATIVA_STATUS_HOME_S)
                 self.assertGreaterEqual(m.TIMEOUT_STATUS_HOME_MOV_S,60.0)
 
     def test_z_reutiliza_xy_confirmado_e_reserva_serial(self):
@@ -2290,6 +2292,21 @@ class SmartV46Tests(unittest.TestCase):
             with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
                 grbl.atualizar_status()
                 escrever.assert_not_called()
+
+    def test_home_consulta_perdida_renovada_sem_esperar_60s(self):
+        import threading, time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_HOME_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.perder_proximos_status=1
+            inicio=time.monotonic()
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl._status_home_xy().startswith('<Idle|'))
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertGreaterEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d==b'?' for d in dados),dados)
+            self.assertLess(time.monotonic()-inicio,2)
+            self.assertEqual(m.TIMEOUT_STATUS_HOME_MOV_S,60.0)
 
     def test_home_status_prazo_contado_apos_envio(self):
         import threading, time

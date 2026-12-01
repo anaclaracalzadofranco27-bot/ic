@@ -365,8 +365,10 @@
                             if logar:
                                 registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
                             if jog_home and self._status_pendente:
-                                # ACK ja confirmado e registrado; resta apenas
-                                # supervisionar a consulta realtime em curso.
+                                # O fluxo Home supervisionado ja tem monitor
+                                # de contato apos ACK; nao aguarda 60 s aqui.
+                                if contato_home is not None and not jog_manual and _tipo_operacao == "home":
+                                    return True, "\n".join(linhas_resposta)
                                 ack_confirmado = True
                                 continue
                             return True, "\n".join(linhas_resposta)

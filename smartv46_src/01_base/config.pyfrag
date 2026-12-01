@@ -70,7 +70,8 @@ LIMITE_BUFFER_RX_BYTES = 64 * 1024
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # mesma velocidade de busca e recuo; sem alterar bancada
-HOME_AUTO_TRECHO_MM = 10.0  # reduz pausas entre Jogs; um unico trecho por vez
+HOME_AUTO_TRECHO_MM = 100.0  # um unico trecho por vez; supervisao de chaves mantida
+HOME_MAX_TRECHO_MM = 100.0
 HOME_AUTO_RECUO_X_MM = 9.0
 HOME_AUTO_RECUO_Y_MM = 5.5
 HOME_TIMEOUT_ACK_S = PRAZO_RESPOSTA_GRBL_S
@@ -174,6 +175,8 @@ TENTATIVAS_STATUS_PARADO = 5
 TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta em movimento XY
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
+# Janela de tentativa, nao prazo de cancelamento do Home.
+JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.
