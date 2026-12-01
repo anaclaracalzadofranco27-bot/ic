@@ -131,12 +131,29 @@
                 # Diferencia reset apos report perdido de reset com ACK
                 # de linha incerto. Neste ultimo caso banner continua obrigatorio.
                 incerto = self._exige_banner_reset or self._comando_pendente is not None
+                # Segundo Abortar (clique duplo) antes do banner do primeiro:
+                # o reset ja foi escrito; outro Ctrl+X geraria um banner extra
+                # e desalinharia os ACKs dos comandos seguintes.
+                reset_recente = (self._aguarda_banner and self._ultimo_reset_ts is not None
+                                 and time.perf_counter()-self._ultimo_reset_ts < JANELA_RESET_DUPLICADO_S)
+                sem_banner_anterior = self._reset_sem_banner_permitido
                 self._nova_sessao_serial_nolock(sincronizada=False, exige_banner=incerto)
                 self.erro_serial = "Parada solicitada; aguardando novo banner GRBL."
                 self.invalidar_home_xy("Abortar/Reset GRBL: nova sessao serial")
                 porta = self.ser
                 if porta is None:
                     falhas.append("GRBL desconectado")
+                elif reset_recente:
+                    try:
+                        enviados = porta.write(b"!")
+                        if enviados is not None and enviados != 1:
+                            falhas.append("escrita parcial")
+                    except Exception as exc:
+                        falhas.append(str(exc))
+                    # Continua aguardando o banner do reset ja enviado.
+                    self._aguarda_banner = True
+                    self._reset_sem_banner_permitido = sem_banner_anterior and not incerto
+                    registrar_terminal("RT", "Abortar repetido: reset anterior ainda sem banner; Ctrl+X nao reenviado.", "aviso")
                 else:
                     for dado in (b"!", b"\x18"):
                         try:
@@ -146,6 +163,7 @@
                             elif dado == b"\x18":
                                 self._aguarda_banner = True
                                 self._reset_sem_banner_permitido = not incerto
+                                self._ultimo_reset_ts = time.perf_counter()
                         except Exception as exc:
                             falhas.append(str(exc))
             if falhas:
@@ -339,6 +357,17 @@
                             continue
                         break
                     if tipo_linha == "banner":
+                        if enviado:
+                            # A linha ja foi escrita: o banner pode ser de um
+                            # reset anterior ainda no buffer, e o GRBL pode
+                            # executar e confirmar esta linha depois. Sessao
+                            # incerta; exige novo reset em vez de atribuir o
+                            # proximo ACK ao comando errado.
+                            enviado = False
+                            self._falha_protocolo_nolock(
+                                f"Banner GRBL recebido apos enviar '{cmd_limpo}'; resultado incerto. "
+                                "Clique em Reiniciar GRBL antes de continuar.", epoch)
+                            return falha("GRBL reiniciou durante comando; resultado incerto. Clique em Reiniciar GRBL. Home apenas para plotagem.")
                         self._registrar_banner_nolock(linha, epoch)
                         return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
                     if tipo_linha == "status":
