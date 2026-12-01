@@ -42,7 +42,9 @@ def iniciar_home_xy_em_background(grbl, **parametros):
     if not grbl.ser or grbl.conexao_real == grbl.modo_simulacao:
         return False, "Conecte GRBL fisico ou simulador antes de iniciar Home XY."
     if not reservar_operacao("home"):
-        return False, "Maquina ocupada com job, comando manual ou parada."
+        motivo = motivo_maquina_ocupada()
+        registrar_log("Home nao iniciado: " + motivo, "aviso")
+        return False, motivo
     def _worker():
         try:
             if not operacao_cancelada():

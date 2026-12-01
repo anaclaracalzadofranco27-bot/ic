@@ -182,6 +182,12 @@ class ControladorGRBL:
                 return False
             registrar_log(f"GRBL sincronizado em {time.perf_counter() - t0:.2f}s.", "ok")
 
+        # Sondagem ja confirmou Alarm: nao ha motivo para outra consulta
+        # de preparacao modal antes do desbloqueio explicito do operador.
+        leitura = self.capturar_posicao()
+        if leitura.recente() and leitura.estado == "ALARM":
+            registrar_log("GRBL conectado em Alarm; use Desbloquear alarme apos verificar a causa.", "aviso")
+            return False
         status_grbl = self.preparar_grbl()
         registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
         if not status_grbl:

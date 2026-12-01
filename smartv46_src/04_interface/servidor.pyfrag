@@ -101,6 +101,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                               and not fora_dos_limites(*leitura.wpos[:2]))
             self._enviar_json({
                 "conexao_em_andamento": _tipo_operacao == "conexao_inicial",
+                "reserva": obter_estado_reserva(),
                 "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
                 "status_recente": recente,
@@ -159,8 +160,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                      (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
                      (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
         consulta_status = acao == "terminal_cmd" and str(dados.get("cmd", "")).strip() == "?"
-        if not reservar_operacao("manual_xy" if manual_xy else "manual", preservar_abortamento=consulta_status):
-            self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
+        detalhe = acao
+        if acao == "ugs_cmd":
+            detalhe = {"unlock": "desbloquear alarme", "ir_zero_trabalho": "retorno a origem"}.get(dados.get("cmd"), str(dados.get("cmd", "")))
+        elif acao == "terminal_cmd":
+            detalhe = "terminal GRBL"
+        if not reservar_operacao("manual_xy" if manual_xy else "manual", preservar_abortamento=consulta_status, detalhe=detalhe):
+            motivo = motivo_maquina_ocupada()
+            registrar_log(f"Acao {acao} recusada: {motivo}", "aviso")
+            self._enviar_json({"ok": False, "erro": motivo}, 409)
             return
         try:
             return self._executar_acao_com_erros(acao, dados)
@@ -501,6 +509,7 @@ def iniciar_conexao_grbl_background(grbl, porta, baud):
             registrar_log(f"Falha na conexao inicial GRBL: {exc}; interface permanece disponivel.", "erro")
         finally:
             liberar_operacao()
+            registrar_log("Conexao inicial finalizada; reserva da maquina liberada.", "info")
 
     worker = threading.Thread(target=conectar, name="conexao-inicial-grbl", daemon=True)
     try:

@@ -197,6 +197,19 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('id="tab-simulacao"', m.HTML_CONCEITUAL)
         self.assertIn('#tab-simulacao[hidden]', m.HTML_CONCEITUAL)
 
+    def test_reserva_identifica_operacao_e_limpa_detalhe(self):
+        import threading
+        with patch.object(m,'_tipo_operacao',None), patch.object(m,'_detalhe_operacao',''), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_job_pausado',False), patch.object(m,'abortar_job_evento',threading.Event()):
+            self.assertTrue(m.reservar_operacao('manual',detalhe='desbloquear alarme'))
+            try:
+                self.assertFalse(m.reservar_operacao('home'))
+                self.assertIn('desbloquear alarme',m.motivo_maquina_ocupada())
+                self.assertEqual(m.obter_estado_reserva()['operacao'],'manual')
+            finally:
+                m.liberar_operacao()
+            self.assertIsNone(m.obter_estado_reserva()['operacao'])
+            self.assertEqual(m.obter_estado_reserva()['detalhe'],'')
+
     def test_conexao_inicial_background_reserva_sem_bloquear_http(self):
         import threading
         from unittest.mock import Mock
