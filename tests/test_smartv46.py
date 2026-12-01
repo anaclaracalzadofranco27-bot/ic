@@ -455,12 +455,21 @@ class SmartV46Tests(unittest.TestCase):
             grbl = m.ControladorGRBL()
             self.assertTrue(grbl.conectar('SIMULADO'))
             self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
-            original = grbl._status_parado_nolock
+            original = grbl._consultar_status_xy_nolock
             chamadas = []
+            escritas = []
+            escrever_original = grbl.ser.write
+            def registrar_escrita(dados):
+                escritas.append(dados)
+                return escrever_original(dados)
             def consultar(*args, **kwargs):
+                # Conta apenas consultas de repouso antes do Jog; o monitor
+                # de movimento usa a mesma consulta em janelas curtas.
+                if any(v.startswith(b'$J=') for v in escritas):
+                    return original(*args, **kwargs)
                 chamadas.append(1)
                 return "" if len(chamadas) == 1 else original(*args, **kwargs)
-            with patch.object(grbl,'_status_parado_nolock',side_effect=consultar), patch.object(grbl,'consultar_configuracoes_grbl',side_effect=AssertionError('EEPROM redundante')), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+            with patch.object(grbl,'_consultar_status_xy_nolock',side_effect=consultar), patch.object(grbl,'consultar_configuracoes_grbl',side_effect=AssertionError('EEPROM redundante')), patch.object(grbl.ser,'write',side_effect=registrar_escrita) as escrever:
                 ok, detalhe = grbl.executar_jog_ugs(dx=-1,dy=0,feed=120)
                 self.assertTrue(ok,detalhe)
                 self.assertEqual(len(chamadas),2)
@@ -523,7 +532,7 @@ class SmartV46Tests(unittest.TestCase):
             with self.subTest(cenario=cenario), patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
                 grbl = self._grbl_xy_confirmado()
                 inicial = grbl.capturar_posicao().ultimo_status_raw
-                def ler(**kwargs):
+                def ler(*args, **kwargs):
                     if cenario == "sessao":
                         grbl._serial_epoch += 1
                     estado = "Jog" if cenario == "estado" else "Hold:0" if cenario == "hold" else "Idle"
@@ -533,7 +542,8 @@ class SmartV46Tests(unittest.TestCase):
                     if cenario == "invalida":
                         grbl.invalidar_home_xy("Teste")
                     return report
-                with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', return_value=(True, "")), patch.object(grbl, 'ler_status_grbl', side_effect=ler) as status, patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+                with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', return_value=(True, "")), patch.object(grbl, 'consultar_status_xy_job', side_effect=ler) as status, patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+                    epoch = grbl._serial_epoch
                     ok, resultado, _ = grbl.mover_xy_e_aguardar(-3, 3)
                     self.assertFalse(ok)
                     self.assertEqual(resultado, esperado)
@@ -542,7 +552,9 @@ class SmartV46Tests(unittest.TestCase):
                     else:
                         parar.assert_called_once()
                     self.assertEqual(status.call_count, m.MAX_DIVERGENCIAS_IDLE_XY if cenario == "divergente" else 1)
-                    status.assert_called_with(timeout=m.TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                    # Movimento manual usa janelas curtas dentro do prazo total.
+                    self.assertLessEqual(status.call_args.args[0], m.TIMEOUT_STATUS_XY_MOV_S)
+                    self.assertEqual(status.call_args.kwargs, {"epoch": epoch})
 
     def test_xy_revalidacao_sem_reset_e_sem_reenviar_g1(self):
         import threading
@@ -568,7 +580,7 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
             grbl = self._grbl_xy_confirmado()
             original = grbl.enviar_comando
-            ler = grbl.ler_status_grbl
+            ler = grbl.consultar_status_xy_job
             chamadas = []
             reports_pausados = []
             def enviar(*args, **kwargs):
@@ -583,7 +595,7 @@ class SmartV46Tests(unittest.TestCase):
                     reports_pausados.append(report)
                     self.assertTrue(grbl.controlar_pausa(False)[0])
                 return report
-            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
+            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'consultar_status_xy_job', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
                 ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
                 self.assertTrue(ok, detalhe)
                 self.assertTrue(reports_pausados)
@@ -598,7 +610,7 @@ class SmartV46Tests(unittest.TestCase):
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):
             grbl = self._grbl_xy_confirmado()
             original = grbl.enviar_comando
-            ler = grbl.ler_status_grbl
+            ler = grbl.consultar_status_xy_job
             reports_pausados = []
             def enviar(*args, **kwargs):
                 res = original(*args, **kwargs)
@@ -612,7 +624,7 @@ class SmartV46Tests(unittest.TestCase):
                     if len(reports_pausados) == 2:
                         self.assertTrue(grbl.controlar_pausa(False)[0])
                 return report
-            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
+            with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'consultar_status_xy_job', side_effect=status), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
                 ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
                 self.assertTrue(ok, detalhe)
                 self.assertEqual(len(reports_pausados), 2)
@@ -785,7 +797,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl.controlar_pausa(True)[0])
                 return res
             inicial = grbl.capturar_posicao().ultimo_status_raw
-            with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'ler_status_grbl', return_value=''), patch.object(grbl, 'parar_grbl', return_value=True) as parar:
+            with patch.object(m, 'ler_status_com_retentativa', return_value=inicial), patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl, 'consultar_status_xy_job', return_value=''), patch.object(grbl, 'parar_grbl', return_value=True) as parar:
                 ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
                 self.assertFalse(ok)
                 self.assertEqual(estado, 'sem status')
