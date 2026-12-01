@@ -307,7 +307,7 @@ def consultar_repouso_z_manual(grbl):
             timeout = min(JANELA_TENTATIVA_STATUS_Z_S, prazo-time.monotonic())
             if timeout <= 0:
                 break
-            status = grbl.renovar_consulta_status_home(epoch,prazo) if grbl._status_pendente else ""
+            status = grbl._renovar_consulta_status_nolock(epoch,prazo) if grbl._status_pendente else ""
             if not status:
                 status = grbl._ler_status_nolock(timeout=timeout, prazo_apos_envio=True,
                                                 prazo_absoluto=prazo, diagnostico_parado=True)

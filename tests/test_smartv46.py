@@ -2300,6 +2300,17 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(status,'')
             consulta.assert_called_once_with(grbl)
 
+    def test_renovacao_z_usa_rotina_sem_reentrada_da_trava(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_Z_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.perder_proximos_status=1
+            with patch.object(grbl,'renovar_consulta_status_home',side_effect=AssertionError('nao readquirir lock serial')), patch.object(grbl,'_renovar_consulta_status_nolock',wraps=grbl._renovar_consulta_status_nolock) as renovar:
+                status,leitura=m.consultar_status_para_z(grbl)
+                self.assertTrue(m.leitura_idle_z(grbl,status,leitura))
+                self.assertGreaterEqual(renovar.call_count,1)
+
     def test_z_manual_recupera_status_perdido_sem_movimento(self):
         import threading,time
         grbl=m.ControladorGRBL()
