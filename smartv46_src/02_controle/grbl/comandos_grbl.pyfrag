@@ -46,29 +46,31 @@
         global _job_pausado
         with _job_lock:
             tipo = _tipo_operacao
-            detalhe = _detalhe_operacao
             geracao = _geracao_operacao
         if pausar and tipo == "home":
             ok = self.parar_grbl()
             return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
-        if tipo == "manual" and detalhe == DETALHE_DIAGNOSTICO_XY:
+        if tipo in ("manual", "manual_xy") and self._jog_limitado_ativo:
+            # Jog manual ou diagnostico ($J). GRBL nao pausa um $J: '!' cancela
+            # o Jog no firmware real e, antes do envio, deixaria o GRBL parado
+            # em Hold sem operacao para retomar. 0x85 desacelera e cancela sem
+            # reset, preservando posicao; antes do envio, o $J e recusado.
             if not pausar:
-                return False, "Diagnostico XY nao tem retomada; inicie um novo teste."
-            # $J nao entra em Hold: 0x85 desacelera e cancela o Jog sem reset,
-            # preservando a contagem de passos. O diagnostico encerra em Idle.
+                return False, "Jog nao tem retomada: Pausar cancela o jog. Envie um novo jog."
             try:
                 with self._write_lock:
                     with _job_lock:
-                        if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao:
-                            return False, "Diagnostico ja encerrado."
+                        if (operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao
+                                or not self._jog_limitado_ativo):
+                            return False, "Jog ja encerrado."
                     if not self.ser:
                         raise RuntimeError("GRBL desconectado")
-                    self._diagnostico_xy_cancelado = True
+                    self._jog_cancelado = True
                     enviados = self.ser.write(b"\x85")
                     if enviados is not None and enviados != 1:
                         raise RuntimeError("Escrita parcial")
-                registrar_terminal("RT", "Jog Cancel (0x85) enviado ao diagnostico XY.", "info")
-                return True, "Diagnostico XY: Jog cancelado (0x85), sem reset."
+                registrar_terminal("RT", "Jog Cancel (0x85) enviado.", "info")
+                return True, "Jog cancelado (0x85), sem reset."
             except Exception as exc:
                 self.parar_grbl()
                 return False, f"Falha ao cancelar Jog: {exc}; confira parada fisica."
@@ -259,13 +261,19 @@
                     with self._write_lock:
                         if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                             return falha("Comando cancelado ou sessao serial alterada.")
+                        # Recusas abaixo ocorrem antes de qualquer escrita:
+                        # ComandoXYNaoEnviado evita reset/perda de Home no jog.
+                        if cmd_upper.startswith("$J=") and self._jog_limitado_ativo and self._jog_cancelado:
+                            # Mesma trava de controlar_pausa: Pausar chega antes
+                            # desta checagem (recusa) ou depois da escrita (0x85).
+                            return falha(MSG_JOG_CANCELADO_ANTES_ENVIO, ComandoXYNaoEnviado)
                         if home_epoch is not None and (home_epoch != self._serial_epoch or _job_pausado):
-                            return falha("Sessao do Home alterada ou operacao interrompida.")
+                            return falha("Sessao do Home alterada ou operacao interrompida.", ComandoXYNaoEnviado)
                         if leitura_home is not None and (leitura_home is not self.capturar_posicao()
                                 or leitura_home.sessao != epoch or not leitura_home.recente()
                                 or not (leitura_home.mpos_valido or (jog_manual and leitura_home.wpos_valido))
                                 or (jog_manual and (leitura_home.estado != "IDLE" or any(p in leitura_home.pinos_pn for p in "XY")))):
-                            return falha("Leitura inicial do Home mudou antes do Jog.")
+                            return falha("Leitura inicial do Home mudou antes do Jog.", ComandoXYNaoEnviado)
                         if self._comando_pendente is not None:
                             return falha("Ja existe comando serial pendente.")
                         if leitura_xy is not None and _job_pausado:

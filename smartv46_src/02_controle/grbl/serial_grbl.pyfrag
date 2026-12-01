@@ -58,7 +58,10 @@ class ControladorGRBL:
         self._assinatura_home_xy = None
         self._home_epoch = None
         self._home_movimento_pendente = False
-        self._diagnostico_xy_cancelado = False  # Pausar no diagnostico XY envia 0x85
+        # Jog manual/diagnostico ($J) em andamento: Pausar envia 0x85 (Jog
+        # Cancel) em vez de '!'; GRBL nao pausa um $J, apenas o cancela.
+        self._jog_limitado_ativo = False
+        self._jog_cancelado = False
         self._ultimo_reset_ts = None  # ultimo Ctrl+X escrito por parar_grbl
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL

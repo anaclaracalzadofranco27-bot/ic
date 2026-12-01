@@ -183,7 +183,8 @@ JANELA_DRENAGEM_BANNER_S = 0.25  # descarta banner/ACK atrasado logo apos um ban
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
 JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
-DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # reserva que aceita Pausar como Jog Cancel
+DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # detalhe da reserva do diagnostico
+MSG_JOG_CANCELADO_ANTES_ENVIO = "Jog cancelado por Pausar antes do envio; nenhum movimento."
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.

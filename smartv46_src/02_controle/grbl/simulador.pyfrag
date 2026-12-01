@@ -215,9 +215,11 @@ class PortaSimulada:
                 self.fila.append(report)
             return
         if dados == b"!":
-            # Home usa parada/reset, nao retoma fila de Jog apos Hold.
+            # GRBL 1.1: Feed Hold durante $J cancela o Jog (vai a Idle, sem
+            # Hold); nos demais estados entra em Hold.
+            em_jog = bool(self._jogs) and self.tipo_movimento == "Jog" and agora < self.ocupado_ate
             self._jogs.clear()
-            self.estado = "Hold"
+            self.estado = "Idle" if em_jog else "Hold"
             self.ocupado_ate = 0.0
             return
         if dados == b"~":
