@@ -325,6 +325,24 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertFalse(grbl.executar_jog_ugs(dx=26,feed=120)[0])
                 self.assertIsNone(m._tipo_operacao)
 
+    def test_jog_apos_reset_sem_refazer_home(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            grbl = self._grbl_xy_confirmado()
+            self.assertTrue(m.reservar_operacao('manual_xy'))
+            try:
+                self.assertTrue(grbl.parar_grbl())
+            finally:
+                m.liberar_operacao()
+            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertTrue(m.reservar_operacao('manual_xy'))
+            try:
+                ok, detalhe = grbl.executar_jog_ugs(dx=-1,dy=0,feed=120)
+                self.assertTrue(ok,detalhe)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            finally:
+                m.liberar_operacao()
+
     def test_jog_consulta_uma_vez_antes_do_g1(self):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01), patch.object(m, 'bloquear_z_fisico'):
@@ -526,6 +544,7 @@ class SmartV46Tests(unittest.TestCase):
                 ok, estado, detalhe = grbl.mover_xy_e_aguardar(-3, 3)
                 self.assertFalse(ok)
                 self.assertEqual(estado, 'sem status')
+                self.assertNotIn('refaca Home', detalhe)
                 parar.assert_called_once()
 
     def test_xy_classifica_transacao_pendente_e_rejeicao_local(self):

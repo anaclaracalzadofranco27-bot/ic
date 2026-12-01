@@ -324,7 +324,7 @@
                                 if ajuste_grbl:
                                     self.config_eeprom["$" + codigo] = valor
                                     if codigo not in PARAMETROS_SEM_NOVO_HOME_GRBL:
-                                        self.invalidar_home_xy("Configuracao GRBL alterada; execute novo Home.")
+                                        self.invalidar_home_xy("Configuracao GRBL alterada; Home apenas para plotagem e coordenadas absolutas.")
                                 if not ajuste_grbl and re.match(r"^(?:G10\b|G92\b|\$X\b)", cmd_limpo, re.I):
                                     self.invalidar_home_xy("Referencia alterada por comando GRBL externo")
                         if ack_ok:

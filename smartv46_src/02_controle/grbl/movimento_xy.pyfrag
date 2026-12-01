@@ -126,6 +126,8 @@
             ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
             return ok, detalhe
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
+        if not ok and not self.capturar_posicao().home_xy_referenciado:
+            detalhe = (str(detalhe or estado) + " Jog relativo disponivel sem Home apos confirmar comunicacao e Idle.")
         return ok, detalhe or estado
 
     def validar_sentido_home_plotagem(self):
@@ -193,14 +195,14 @@
             if operacao_cancelada():
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch):
-                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
             status = ler_status_com_retentativa(self)
             leitura = self.capturar_posicao()
             pausado, pausa = self._capturar_pausa_xy()
             if operacao_cancelada():
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch) or leitura.sessao != epoch:
-                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; refaca Home.")
+                return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
             if (not status or leitura.ultimo_status_raw != status
                     or not self.posicao_trabalho_confirmada(leitura)):
                 erro = "Sem coordenadas de trabalho confirmadas."
@@ -241,7 +243,7 @@
     def mover_xy_e_aguardar(self, x_mm, y_mm, timeout=None, feed=None, *, relativo=False):
         """Orquestra preparacao, uma transmissao G1 e monitoramento."""
         if not self.capturar_posicao().home_xy_referenciado:
-            return False, "sem referencia XY", "Execute Home pelas chaves."
+            return False, "sem referencia XY", "Home necessario para coordenadas absolutas e plotagem; jog relativo e testes Z nao exigem Home."
         sentido_ok, motivo = self.validar_sentido_home_plotagem()
         if not sentido_ok:
             return False, "sentido Home incompativel", motivo
@@ -291,7 +293,7 @@
         ciclo_confirmado = None
         while not operacao_cancelada():
             if not self._sessao_xy_valida(epoch):
-                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
             agora = time.monotonic()
             pausado, pausa = self._capturar_pausa_xy()
             tempo_ativo = agora-inicio_monitor-max(0.0, pausa.tempo_pausado(agora)-base_pausa)
@@ -301,15 +303,15 @@
             if operacao_cancelada():
                 break
             if not self._sessao_xy_valida(epoch):
-                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; refaca Home.")
+                return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
             if not st:
-                return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada, refaca Home.")
+                return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada. Confira a parada fisica e a comunicacao GRBL antes de tentar novamente.")
             leitura = self.capturar_posicao()
             if any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD"):
                 return self._falha_movimento_xy("movimento interrompido", st)
             if (leitura.ultimo_status_raw != st or leitura.sessao != epoch
                     or not self.posicao_trabalho_confirmada(leitura)):
-                return self._falha_movimento_xy("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; refaca Home.")
+                return self._falha_movimento_xy("posicao invalida", "GRBL sem posicao de trabalho atual confirmada durante movimento; confira a parada fisica e a comunicacao.")
             if not self._posicao_xy_no_envelope(leitura):
                 return self._falha_movimento_xy("fora do envelope", f"Posicao reportada fora do envelope: {leitura.wpos[:2]}.")
             pausado, pausa_atual = self._capturar_pausa_xy()

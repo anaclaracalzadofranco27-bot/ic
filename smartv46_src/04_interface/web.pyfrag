@@ -1253,7 +1253,7 @@ async function atualizarStatus() {
     posCabecote = {
       valido: posicaoValida,
       simulado: st.simulado === true,
-      motivo: !st.status_recente ? 'sem leitura atual' : !st.home_xy?.referenciado ? 'execute Home XY' : 'posição não confirmada',
+      motivo: !st.status_recente ? 'sem leitura atual' : !st.home_xy?.referenciado ? 'sem referência de plotagem' : 'posição não confirmada',
       x_mm: posicaoValida ? st.wpos[0] : null,
       y_mm: posicaoValida ? st.wpos[1] : null,
       x_idx: posicaoValida && st.idx ? st.idx[0] : null,
@@ -1270,7 +1270,7 @@ async function atualizarStatus() {
       document.getElementById('info-progresso').textContent = `${st.job.nome_programa || 'Job'}: ${st.job.atual}/${st.job.total} (X=${st.job.x_mm}mm, Y=${st.job.y_mm}mm)`;
     } else {
       document.getElementById('info-progresso').textContent =
-        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Execute Home XY'));
+        st.job.erro ? 'Falha: ' + st.job.erro : (st.job.concluido ? 'Concluido' : (st.home_xy?.erro ? 'Home: '+st.home_xy.erro : st.home_xy?.referenciado ? 'Home XY concluído · primeiro pino (0,0)' : 'Home XY pendente para plotagem · testes manuais disponíveis após conexão'));
     }
     if (st.logs) {
       const lb = document.getElementById('box-logs');
