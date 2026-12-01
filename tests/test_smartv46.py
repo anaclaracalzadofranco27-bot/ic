@@ -880,11 +880,17 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
-        self.assertIn('id="tab-operacao"', html)
+        # Sem barra lateral: o painel de operacao e o unico visivel.
+        self.assertNotIn('class="sidebar"', html)
+        self.assertNotIn('id="tab-operacao"', html)
         self.assertIn('id="aba-operacao"', html)
         self.assertNotIn('id="tab-simulacao"', html)
         self.assertNotIn('<option value="SIMULADO">', html)
-        self.assertEqual(html.count('role="tab" aria-selected='), 1)
+        self.assertEqual(html.count('role="tab" aria-selected='), 0)
+        for passo in ('3', '5', '10'):
+            self.assertIn(f'name="jog-step" value="{passo}"', html)
+        self.assertEqual(html.count('type="radio" name="jog-step"'), 3)
+        self.assertIn('name="jog-step" value="3" checked', html)
         self.assertIn('id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden', html)
         self.assertEqual(html.count('role="tabpanel"'), 2)
         principal = html.split('<div id="aba-operacao"',1)[1].split('<div id="aba-simulacao"',1)[0]
@@ -1422,7 +1428,7 @@ class SmartV46Tests(unittest.TestCase):
     def test_home_config_unica_sem_sentido_incompativel(self):
         cfg = m.ConfiguracaoHomeXY.validar(seguranca_confirmada=True)
         self.assertEqual((cfg.direcao_x,cfg.direcao_y),(-1,-1))
-        self.assertEqual((cfg.recuo,cfg.recuo_y),(9,5.5))
+        self.assertEqual((cfg.recuo,cfg.recuo_y),(14,7.3))
         self.assertEqual((cfg.curso_x,cfg.curso_y),(300,300))
         self.assertEqual(cfg.passo,100.0)
         self.assertEqual(m.HOME_MAX_TRECHO_MM,100.0)
@@ -1450,11 +1456,11 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(iniciar.call_count, 1)
             m.StudioRequestHandler._executar_acao_POST(handler, 'iniciar_home_xy',
                 {'seguranca_confirmada': True})
-            self.assertEqual(iniciar.call_args.kwargs['recuo'], 9.0)
-            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 5.5)
+            self.assertEqual(iniciar.call_args.kwargs['recuo'], 14.0)
+            self.assertEqual(iniciar.call_args.kwargs['recuo_y'], 7.3)
         html = m.HTML_CONCEITUAL
-        self.assertIn('id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="9"', html)
-        self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="5.5"', html)
+        self.assertIn('id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="14"', html)
+        self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="7.3"', html)
         self.assertNotIn('smartv46.home.recuos', html)
         self.assertIn('id="home-recuo-x"', html)
         self.assertIn('id="home-recuo-y" type="number" min="0.1" max="100"', html)
