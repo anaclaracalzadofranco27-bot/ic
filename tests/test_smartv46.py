@@ -1448,6 +1448,12 @@ class SmartV46Tests(unittest.TestCase):
         grbl = m.ControladorGRBL()
         with patch.object(m,'_grbl_global',grbl), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'MODO_Z_FISICO_HABILITADO',False):
             self.assertTrue(grbl.conectar('SIMULADO'))
+            # O Home depende da distancia percorrida entre amostras. A
+            # escala 12x comprime o deslocamento, mas nao a cadencia serial,
+            # simulando ate 12x a velocidade nominal junto das chaves.
+            # Neste teste de contato/recuo use tempo fisico nominal e mantenha
+            # a cadencia real de 200 ms e os recuos originais do teste.
+            grbl.ser.escala_tempo_jog = 1.0
             # Contatos em distancias distintas exercitam busca simultanea e retomada de um eixo.
             grbl.ser.home_simulado_x = -10.0
             grbl.ser.home_simulado_y = -23.0
@@ -1472,6 +1478,22 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(grbl.capturar_posicao().wpos[:2],(0,0))
             self.assertEqual(grbl.capturar_posicao().pinos_pn,'')
             self.assertFalse(m.MODO_Z_FISICO_HABILITADO)
+
+    def test_home_chave_nao_liberada_nao_autoriza_novo_movimento(self):
+        import threading
+        grbl = m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.02), patch.object(m,'HOME_TIMEOUT_LIBERACAO_S',0.25):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.configurar_diagnostico('chave','acionada','X')
+            estado = grbl.ler_status_grbl()
+            self.assertIn('Pn:X',estado)
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                with self.assertRaises(RuntimeError):
+                    grbl._confirmar_chaves_liberadas_home(('X',),estado)
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertTrue(dados)
+                self.assertTrue(all(d==b'?' for d in dados),dados)
+                self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
 
     def test_home_y_inicial_ambiguo_nao_envia_jog_nem_reset(self):
         import threading
