@@ -197,6 +197,51 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn('id="tab-simulacao"', m.HTML_CONCEITUAL)
         self.assertIn('#tab-simulacao[hidden]', m.HTML_CONCEITUAL)
 
+    def test_conexao_inicial_background_reserva_sem_bloquear_http(self):
+        import threading
+        from unittest.mock import Mock
+        entrou, liberar = threading.Event(), threading.Event()
+        grbl = Mock()
+        def conectar(porta, baud):
+            entrou.set()
+            liberar.wait(2)
+            return False
+        grbl.conectar.side_effect = conectar
+        with patch.object(m,'_tipo_operacao',None), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_job_pausado',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'sistema_ativo',threading.Event()):
+            m.sistema_ativo.set()
+            worker = m.iniciar_conexao_grbl_background(grbl,'/dev/ttyACM1',115200)
+            try:
+                self.assertTrue(entrou.wait(1))
+                self.assertTrue(worker.is_alive())
+                self.assertEqual(m._tipo_operacao,'conexao_inicial')
+                self.assertFalse(m.reservar_operacao('manual_xy'))
+                self.assertFalse(m.reservar_operacao('home'))
+                self.assertFalse(m.reservar_operacao('job'))
+                self.assertIn('conexao_em_andamento',m.HTML_CONCEITUAL)
+            finally:
+                liberar.set()
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(m._tipo_operacao)
+
+    def test_main_abre_servidor_independente_da_conexao(self):
+        from unittest.mock import Mock
+        eventos = []
+        servidor = Mock()
+        servidor.server_address = ('127.0.0.1', 12345)
+        servidor.serve_forever.side_effect = lambda: eventos.append('http')
+        grbl = Mock()
+        def criar_servidor(*args):
+            eventos.append('socket')
+            return servidor
+        def conexao(*args):
+            eventos.append('conexao_background')
+        with patch.object(m,'ControladorGRBL',return_value=grbl), patch.object(m,'ThreadingHTTPServer',side_effect=criar_servidor), patch.object(m,'iniciar_conexao_grbl_background',side_effect=conexao), patch.object(m,'threading') as threads, patch.object(m,'bloquear_z_fisico'), patch.object(m,'atualizar_matriz_global'), patch.object(m,'registrar_log'), patch.object(m,'sistema_ativo',Mock()), patch.object(m,'_grbl_global',None), patch.object(m,'SIMULADO',False):
+            m.main()
+        self.assertEqual(eventos,['socket','conexao_background','http'])
+        grbl.conectar.assert_not_called()
+        servidor.server_close.assert_called_once()
+
     def test_conectar_portas_sem_prensa(self):
         from unittest.mock import Mock
         handler = Mock()
