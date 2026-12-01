@@ -177,6 +177,7 @@ TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; 
 JANELA_STATUS_ATRASADO_S = 0.25
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
+JANELA_TENTATIVA_STATUS_Z_S = 0.50
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.
@@ -802,18 +803,62 @@ def consultar_status_para_z(grbl):
     Nao exige o campo Pn: ele e omitido quando nenhuma chave esta ativa.
     Nao inicia movimento nem aceita coordenadas antigas.
     """
+    if _tipo_operacao in (None, "manual"):
+        return consultar_repouso_z_manual(grbl)
     with grbl.lock:
         if grbl.capturar_posicao().ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
-            if _tipo_operacao != "job" and _tipo_operacao in (None, "manual"):
-                status = grbl._status_parado_nolock()
-            else:
-                # Se a leitura anterior expirou, atualiza com XY parado,
-                # sem iniciar sondagem modal no job.
-                status = grbl._ler_status_nolock(
-                    timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+            # Se a leitura anterior expirou, atualiza com XY parado,
+            # sem iniciar sondagem modal no job.
+            status = grbl._ler_status_nolock(
+                timeout=TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
         else:
             status = grbl._ler_status_nolock(timeout=TIMEOUT_STATUS_PARADO_S, prazo_apos_envio=True)
         return status, grbl.capturar_posicao()
+
+
+def consultar_repouso_z_manual(grbl):
+    """Recupera telemetria em janelas curtas, sem autorizar pulso sem Idle.
+    Nunca envia movimento, desbloqueio ou reset. Job conserva seu caminho.
+    """
+    prazo = time.monotonic()+TIMEOUT_STATUS_PARADO_S
+    with grbl.lock:
+        epoch = grbl._serial_epoch
+        recuperando = grbl._status_pendente
+        idle_confirmado = False
+        status = ""
+        aviso = False
+        while time.monotonic() < prazo:
+            if (operacao_cancelada() or _paradas_em_curso or _job_pausado
+                    or epoch != grbl._serial_epoch or not grbl._serial_sincronizada
+                    or grbl._comando_pendente is not None or not grbl.ser):
+                return "", grbl.capturar_posicao()
+            timeout = min(JANELA_TENTATIVA_STATUS_Z_S, prazo-time.monotonic())
+            if timeout <= 0:
+                break
+            status = grbl._renovar_consulta_status_nolock(epoch,prazo) if grbl._status_pendente else ""
+            if not status:
+                status = grbl._ler_status_nolock(timeout=timeout, prazo_apos_envio=True,
+                                                prazo_absoluto=prazo, diagnostico_parado=True)
+            leitura = grbl.capturar_posicao()
+            if epoch != grbl._serial_epoch or not grbl._serial_sincronizada or operacao_cancelada():
+                return "", leitura
+            if (status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep"))
+                    or any(p in pinos_ativos(status) for p in "XY")):
+                return status, leitura
+            if leitura_idle_z(grbl,status,leitura):
+                if not recuperando or idle_confirmado:
+                    return status, leitura
+                idle_confirmado = True
+                continue
+            idle_confirmado = False
+            if status and leitura.estado not in ("IDLE","JOG","RUN"):
+                return status, leitura
+            recuperando = True
+            if not aviso:
+                registrar_log("Teste Z: aguardando Idle atual; nenhum pulso enviado.", "info")
+                aviso = True
+            abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+        return "", grbl.capturar_posicao()
 
 
 def leitura_idle_z(grbl, status, leitura):
@@ -2415,33 +2460,37 @@ class ControladorGRBL:
                 return ""
 
     def renovar_consulta_status_home(self, epoch, prazo):
-        """Trata o report pendente sem repetir nenhum Jog ou ACK.
-        Preserva fragmentos e entrega contatos/estados inseguros ao Home.
-        """
+        """Entrada para Home, que ainda nao possui a trava serial."""
         with self.lock:
-            try:
-                def valido():
-                    return (self.ser and self._serial_sincronizada
-                            and epoch == self._serial_epoch and not operacao_cancelada()
-                            and not _job_pausado and not _paradas_em_curso
-                            and self._comando_pendente is None and time.monotonic() < prazo)
-                if not valido() or not self._status_pendente:
-                    return ""
-                limite = time.perf_counter()+min(JANELA_STATUS_ATRASADO_S,
-                                                max(0.0,prazo-time.monotonic()))
-                antigo = self._receber_status_nolock(limite, epoch, publicar=True)
-                if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
-                    return antigo
-                # Report atrasado sem contato nao basta para autorizar novo
-                # trecho. O proximo ciclo solicita uma amostra atual.
-                if self._status_pendente and not self._rx_buffer:
-                    with self._write_lock:
-                        if valido():
-                            self._status_pendente = False
+            return self._renovar_consulta_status_nolock(epoch, prazo)
+
+    def _renovar_consulta_status_nolock(self, epoch, prazo):
+        """Chamador ja possui self.lock; nunca tenta adquiri-la novamente.
+        Preserva fragmentos e entrega contatos/estados inseguros.
+        """
+        try:
+            def valido():
+                return (self.ser and self._serial_sincronizada
+                        and epoch == self._serial_epoch and not operacao_cancelada()
+                        and not _job_pausado and not _paradas_em_curso
+                        and self._comando_pendente is None and time.monotonic() < prazo)
+            if not valido() or not self._status_pendente:
                 return ""
-            except Exception as exc:
-                self._falha_protocolo_nolock("Falha recuperando status Home: " + str(exc), epoch)
-                return ""
+            limite = time.perf_counter()+min(JANELA_STATUS_ATRASADO_S,
+                                            max(0.0,prazo-time.monotonic()))
+            antigo = self._receber_status_nolock(limite, epoch, publicar=True)
+            if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                return antigo
+            # Report atrasado sem contato nao basta para autorizar novo
+            # trecho. O proximo ciclo solicita uma amostra atual.
+            if self._status_pendente and not self._rx_buffer:
+                with self._write_lock:
+                    if valido():
+                        self._status_pendente = False
+            return ""
+        except Exception as exc:
+            self._falha_protocolo_nolock("Falha recuperando status Home/Z: " + str(exc), epoch)
+            return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
@@ -6043,7 +6092,10 @@ async function acaoUGS(tipo) {
     return;
   }
   const testeZ = tipo === 'seq_cabecote' || tipo === 'teste_t';
-  if (testeZ && !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+  if (testeZ) {
+    if (testeZEmCurso || !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+    return executarTesteZ('ugs_cmd',{cmd:tipo,seguranca_confirmada:true},'Teste sequência Z');
+  }
   const resp = await apiPost('ugs_cmd', { cmd: tipo, seguranca_confirmada: testeZ });
   if (!resp.ok) alert(resp.erro || 'Comando nao executado.');
   atualizarStatus();
@@ -6076,9 +6128,32 @@ async function testarXY44(){
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
 }
 
+let testeZEmCurso = false;
+let textoTesteZ = '';
+function atualizarBotoesTesteZ(ocupado) {
+  document.querySelectorAll('#sec-z .gpio-btn, #sec-z button[onclick*="seq_cabecote"]').forEach(b => b.disabled = ocupado);
+}
+async function executarTesteZ(acao, dados, descricao) {
+  if (testeZEmCurso) return;
+  testeZEmCurso = true;
+  textoTesteZ = descricao + ' — aguardando repouso XY / execução';
+  atualizarBotoesTesteZ(true);
+  document.getElementById('estado-modo-z').textContent = textoTesteZ;
+  try {
+    const r = await apiPost(acao,dados);
+    if (!r.ok) alert('Falha no acionamento Z: ' + ((r.info && r.info.erro) || r.erro || 'consulte os logs'));
+  } catch (e) {
+    alert('Sem confirmação do teste Z. Verifique o estado antes de repetir.');
+  } finally {
+    testeZEmCurso = false;
+    textoTesteZ = '';
+    atualizarBotoesTesteZ(false);
+    atualizarStatus();
+  }
+}
 async function testarNivelZ(nv) {
-  const resultado = await apiPost('testar_gpio_isolado', { nivel: nv });
-  if (!resultado.ok) alert('Falha no acionamento Z: ' + ((resultado.info && resultado.info.erro) || resultado.erro || 'consulte os logs'));
+  if (testeZEmCurso) return;
+  await executarTesteZ('testar_gpio_isolado',{nivel:nv},'Teste Z'+nv);
 }
 
 async function salvarConfigCabecote() {
@@ -6477,7 +6552,10 @@ async function atualizarStatus() {
         inconsistente: 'Falha de modo — Z bloqueado'
       };
       const el = document.getElementById('estado-modo-z');
-      el.textContent = nomesModo[st.modo_z.modo] || st.modo_z.mensagem;
+      const testeServidor = st.reserva?.operacao === 'manual' &&
+        ['testar_z','testar_gpio_isolado','seq_cabecote','teste_t'].includes(st.reserva.detalhe);
+      el.textContent = testeZEmCurso ? textoTesteZ : testeServidor ? 'Teste Z em andamento' : (nomesModo[st.modo_z.modo] || st.modo_z.mensagem);
+      atualizarBotoesTesteZ(testeZEmCurso || testeServidor);
       el.style.color = st.modo_z.fisico_habilitado ? '#fbbf24' : '#38bdf8';
     }
 
