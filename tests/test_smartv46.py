@@ -1743,6 +1743,17 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
             self.assertTrue(grbl._serial_sincronizada)
 
+    def test_recuperacao_status_idle_preserva_home_com_wco_confirmado(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_PARADO_S',0.08):
+            grbl = self._grbl_xy_confirmado()
+            grbl.ser.perder_proximos_status = 1
+            self.assertFalse(grbl.ler_status_grbl(timeout=0.02))
+            ok,msg = grbl.consultar_status_diagnostico()
+            self.assertTrue(ok,msg)
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertTrue(grbl.posicao_trabalho_confirmada())
+
     def test_diagnostico_recupera_status_perdido_em_alarm_sem_unlock(self):
         # Falhas deliberadas no simulador usam prazo curto apenas neste teste.
         prazo_teste = patch.object(m, 'TIMEOUT_STATUS_PARADO_S', 3.0)

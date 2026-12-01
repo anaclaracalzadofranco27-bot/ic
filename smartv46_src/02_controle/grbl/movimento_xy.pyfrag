@@ -332,6 +332,15 @@
                 break
             if not self._sessao_xy_valida(epoch):
                 return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
+            if (not st and self._status_pendente and not pausado
+                    and self._sessao_xy_valida(epoch) and not operacao_cancelada()):
+                # Aguarda report atrasado, sem reenviar G1 nem sobrepor '?'.
+                registrar_log("XY: telemetria atrasada; aguardando recuperacao sem repetir movimento.", "aviso")
+                st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                if operacao_cancelada():
+                    break
+                if not self._sessao_xy_valida(epoch):
+                    return self._falha_movimento_xy("sessao alterada", "Comunicacao alterada durante recuperacao de status.")
             if not st:
                 return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada. Confira a parada fisica e a comunicacao GRBL antes de tentar novamente.")
             leitura = self.capturar_posicao()

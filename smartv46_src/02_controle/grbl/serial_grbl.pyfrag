@@ -271,8 +271,19 @@ class ControladorGRBL:
         reset = origem == "reset"
         if self._exige_banner_reset or self._comando_pendente is not None:
             return False
+        # A recuperacao de telemetria sem reset pode conservar uma origem
+        # previamente confirmada. Nenhuma coordenada antiga autoriza movimento.
+        referencia_anterior = self.capturar_posicao()
+        home_anterior = dict(self.home_xy_estado)
+        pode_preservar_home = (
+            origem == "status" and not cancelar_jog
+            and referencia_anterior.sessao == epoch
+            and referencia_anterior.home_xy_referenciado
+            and referencia_anterior.wco_home_xy is not None
+            and referencia_anterior.ultimo_status_raw.startswith("<Idle|")
+        )
         self._serial_sincronizada = False
-        self.invalidar_home_xy("Diagnostico serial; referencia de plotagem invalidada.", estado_grbl="RECUPERANDO SERIAL")
+        self._invalidar_leitura_posicao(estado="RECUPERANDO SERIAL")
         fase = "status"
         modal_confirmado = False
         def verificar():
@@ -432,14 +443,34 @@ class ControladorGRBL:
                 verificar()
                 self._nova_sessao_serial_nolock(sincronizada=True)
                 self.erro_serial = ""
-                self.invalidar_home_xy("Comunicacao confirmada; testes manuais sem Home.",estado_grbl=amostra[0])
+                # A fronteira de recuperacao nao e necessariamente um reset.
+                # Exige WCO fresco (ou derivado de MPos/WPos) no report final;
+                # nao restaura a referencia por mera coincidencia de Idle.
+                _, _, _, wco_novo = self._interpretar_report_grbl(ultimo)
+                preservar_home = (
+                    pode_preservar_home and amostra[0] == "IDLE"
+                    and not any(p in pinos_ativos(ultimo) for p in "XY")
+                    and "G54" in modal.split() and "G21" in modal.split()
+                    and wco_novo is not None
+                    and all(abs(wco_novo[i]-referencia_anterior.wco_home_xy[i]) <= TOL_WCO_HOME_MM for i in (0,1))
+                )
+                if preservar_home:
+                    self._atualizar_posicao(home_xy_referenciado=True,
+                        wco_home_xy=referencia_anterior.wco_home_xy,
+                        wco_valido=False)
+                else:
+                    self.invalidar_home_xy("Comunicacao confirmada; testes manuais sem Home.",estado_grbl=amostra[0])
                 if not self._parse_status(ultimo):
                     self._serial_sincronizada = False
                     self._exige_banner_reset = True
                     self.invalidar_home_xy("Report final invalido.")
                     return False
+                if preservar_home and self.posicao_trabalho_confirmada():
+                    self.home_xy_estado.update(home_anterior)
             registrar_log("GRBL identificado por ? e $G sem banner de partida." if inicio else
-                          f"Status recuperado: $G e dois {amostra[0]} estaveis. Home apenas para plotagem e coordenadas absolutas.", "ok")
+                          f"Status recuperado: $G e dois {amostra[0]} estaveis. " +
+                          ("Referencia Home preservada." if preservar_home and self.posicao_trabalho_confirmada()
+                           else "Home apenas para plotagem e coordenadas absolutas."), "ok")
             return True
         except InterruptedError:
             return False
@@ -521,6 +552,21 @@ class ControladorGRBL:
                 raise OSError("Escrita parcial de consulta '?'")
         return True
 
+    @staticmethod
+    def _tipo_linha_grbl(linha):
+        """Classificacao unica, sem confundir telemetria com ACK de linha."""
+        if linha.startswith("Grbl "):
+            return "banner"
+        if linha.startswith("ALARM:"):
+            return "alarme"
+        if linha.startswith("<") and linha.endswith(">"):
+            return "status"
+        if linha == "ok":
+            return "ack"
+        if linha.startswith("error:"):
+            return "erro"
+        return "informacao"
+
     def _receber_status_nolock(self, limite, epoch, publicar, diagnostico_parado=False):
         """Report atrasado e drenado sem publicar coordenadas."""
         while sistema_ativo.is_set() and time.perf_counter() < limite:
@@ -529,19 +575,25 @@ class ControladorGRBL:
             linha = self._ler_linha_nolock(limite)
             if not linha:
                 break
-            if linha.startswith("Grbl "):
+            tipo = self._tipo_linha_grbl(linha)
+            if tipo == "banner":
                 self._registrar_banner_nolock(linha, epoch)
                 return "<Alarm:Reset>"
             if epoch != self._serial_epoch:
                 return ""
-            if linha.startswith("ALARM:"):
+            if tipo == "alarme":
                 self.invalidar_home_xy(f"GRBL informou {linha}", estado_grbl="ALARM")
                 registrar_terminal("RX", explicar_alarme(linha), "erro")
                 return linha
-            if linha == "ok" or linha.startswith("error:"):
+            if tipo == "ack" and self._comando_pendente is None:
+                # Nao confirma nenhum comando: ACK extra em uma consulta de
+                # status sincronizada pode ser registrado e descartado.
+                registrar_terminal("RX", "ACK sem comando pendente descartado: " + linha, "aviso")
+                continue
+            if tipo in ("ack", "erro"):
                 self._falha_protocolo_nolock("Resposta de comando sem transacao pendente: " + linha, epoch)
                 return ""
-            if linha.startswith("<") and linha.endswith(">"):
+            if tipo == "status":
                 with self._write_lock:
                     if epoch != self._serial_epoch or not self._serial_sincronizada:
                         return ""

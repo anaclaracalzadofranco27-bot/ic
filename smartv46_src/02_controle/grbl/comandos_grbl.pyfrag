@@ -278,10 +278,11 @@
                         if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
-                    if linha.startswith("Grbl "):
+                    tipo_linha = self._tipo_linha_grbl(linha)
+                    if tipo_linha == "banner":
                         self._registrar_banner_nolock(linha, epoch)
                         return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
-                    if linha.startswith("<"):
+                    if tipo_linha == "status":
                         if leitura_xy is not None and any(p in pinos_ativos(linha) for p in "XY"):
                             self._falha_protocolo_nolock("Fim de curso XY durante ACK de movimento: " + linha, epoch)
                             return falha(linha)
@@ -309,11 +310,14 @@
                         else:
                             registrar_terminal("RX", "Status nao solicitado (ignorado): " + linha, "aviso")
                             continue
-                    if jog_home and ack_confirmado and (linha == "ok" or linha.startswith("error:")):
-                        self._falha_protocolo_nolock("ACK duplicado durante Home.", epoch)
-                        return falha("ACK duplicado durante Home.")
-                    ack_ok = linha == "ok"
-                    if ack_ok or linha.startswith("error:"):
+                    if jog_home and ack_confirmado and tipo_linha == "ack":
+                        registrar_terminal("RX", "ACK duplicado descartado; aguardando status.", "aviso")
+                        continue
+                    if jog_home and ack_confirmado and tipo_linha == "erro":
+                        self._falha_protocolo_nolock("Erro inesperado apos ACK de Jog.", epoch)
+                        return falha(linha)
+                    ack_ok = tipo_linha == "ack"
+                    if ack_ok or tipo_linha == "erro":
                         with self._write_lock:
                             if (epoch != self._serial_epoch or operacao_cancelada()
                                     or not self._serial_sincronizada or self._comando_pendente != cmd_limpo):
@@ -343,7 +347,7 @@
                         registrar_log(f"GRBL retornou '{msg}' ({cmd_limpo})", "erro")
                         registrar_terminal("RX", msg, "erro")
                         return falha(msg, ComandoXYRecusado)
-                    if linha.startswith("ALARM:"):
+                    if tipo_linha == "alarme":
                         msg = explicar_alarme(linha)
                         self._falha_protocolo_nolock(msg, epoch)
                         return falha(msg)
