@@ -4616,12 +4616,12 @@ def processar_imagem_para_matriz(
     return matriz.astype(np.uint8), tempo_ms
 
 
-def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
-    """Mapa direto de luminancia: preto=0, branco=Z8, sem segmentacao/ONNX."""
+def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX, *, nivel_min=1):
+    """Quantiza luminancia em Z0 e nos niveis fisicos de nivel_min a niveis_max."""
     if Image is None:
         raise RuntimeError("Biblioteca Pillow indisponivel.")
-    if not isinstance(niveis_max, int) or not 1 <= niveis_max <= NIVEIS_MAX:
-        raise ValueError("Quantidade de niveis invalida.")
+    if type(niveis_max) is not int or type(nivel_min) is not int or not 1 <= nivel_min <= niveis_max <= NIVEIS_MAX:
+        raise ValueError("Faixa de niveis invalida.")
     t0 = time.perf_counter()
     if isinstance(caminho_ou_pil, str):
         with Image.open(caminho_ou_pil) as arquivo:
@@ -4635,9 +4635,11 @@ def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
     escala = min(TAMANHO_MATRIZ[1] / iw, TAMANHO_MATRIZ[0] / ih)
     w, h = max(1, round(iw * escala)), max(1, round(ih * escala))
     amostra = cinza.resize((w, h), Image.Resampling.NEAREST)
-    # Quantizacao fixa e arredondada: sem normalizar contraste nem forcar Z>=1.
+    # Quantiza toda a luminancia em 0..quantidade; Z0 continua sendo fundo.
     pixels = np.asarray(amostra, dtype=np.uint16)
-    matriz = ((pixels * niveis_max + 127) // 255).astype(np.uint8)
+    quantidade = niveis_max - nivel_min + 1
+    tons = (pixels * quantidade + 127) // 255
+    matriz = np.where(tons > 0, tons + nivel_min - 1, 0).astype(np.uint8)
     tempo_ms = (time.perf_counter() - t0) * 1000.0
     registrar_log(f"Imagem em tons de cinza sem IA ({tempo_ms:.1f} ms).")
     return matriz, tempo_ms
@@ -5861,9 +5863,16 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           ⬆ Carregar Imagem IA (ONNX)
           <input type="file" id="inp-file-img" accept="image/*" style="display:none;" onchange="enviarImagemIA(this)">
         </label>
-        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; tons intermediarios = Z1 a Z7.">
+        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; use o seletor de 6 ou 8 tons.">
           ⬆ Carregar imagem em tons de cinza
           <input type="file" id="inp-file-cinza" accept="image/*" style="display:none;" onchange="enviarImagemIA(this, 'cinza')">
+        </label>
+        <label style="display:flex;gap:5px;align-items:center;font-size:10px;">
+          <span id="lbl-niveis-cinza">Tons de cinza:</span>
+          <select id="sel-niveis-cinza" style="width:150px;" onchange="reprocessarNiveisCinza()" aria-label="Tons de cinza sem IA">
+            <option value="8">8 tons (Z1–Z8)</option>
+            <option value="6">6 tons (Z3–Z8)</option>
+          </select>
         </label>
         <label class="btn btn-sky" style="cursor:pointer;" title="Importe XY logico (X negativo, Y positivo); conversao ao GRBL automatica; Z aos GPIOs">
           ⬆ Importar G-code logico XY + Z
@@ -5967,6 +5976,7 @@ let configCoord = {};
 let fonteJobAtiva = 'matriz';
 let primeiroDeslocamento = null;
 let imagemIAAtiva = false;
+let imagemCinzaAtiva = false;
 let revisaoProjeto = null;
 let nomeGcodeCarregado = null;
 let descricaoTrabalho = null;
@@ -6303,6 +6313,14 @@ async function reprocessarProfundidade() {
   await carregarEstadoInicial();
 }
 
+async function reprocessarNiveisCinza() {
+  const niveis_cinza = Number(document.getElementById('sel-niveis-cinza').value);
+  if (!imagemCinzaAtiva) return; // prepara a proxima imagem em cinza
+  const resp = await apiPost('mudar_niveis_cinza', { niveis_cinza });
+  if (!resp.ok) alert(resp.erro || 'Nao foi possivel reprocessar os tons de cinza.');
+  await carregarEstadoInicial();
+}
+
 async function importarGcodeHibrido(input) {
   if (!input.files || !input.files[0]) return;
   const arquivo = input.files[0];
@@ -6330,7 +6348,8 @@ async function enviarImagemIA(input, processamento = 'ia') {
   const reader = new FileReader();
   reader.onload = async function(e) {
     const modo = document.getElementById('sel-profundidade').value;
-    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, processamento, nome: arquivo.name });
+    const niveis_cinza = Number(document.getElementById('sel-niveis-cinza').value);
+    const resp = await apiPost('upload_imagem', { imagem_b64: e.target.result, modo_profundidade: modo, niveis_cinza, processamento, nome: arquivo.name });
     if (!resp.ok) { alert(resp.erro || 'Falha ao carregar imagem.'); return; }
     await carregarEstadoInicial();
   };
@@ -6600,6 +6619,10 @@ async function carregarEstadoInicial() {
     lblJ.textContent = janelaInvalida ? '⚠ 0 pinos nessa janela! Confira os limites Z.' : '';
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
+  imagemCinzaAtiva = fonteJobAtiva === 'matriz' && d.imagem_cinza_ativa === true;
+  const seletorCinza = document.getElementById('sel-niveis-cinza');
+  if (imagemCinzaAtiva && [6,8].includes(d.niveis_cinza)) seletorCinza.value = String(d.niveis_cinza);
+  seletorCinza.title = imagemCinzaAtiva ? 'Reprocessar a imagem atual; Z0 permanece fundo.' : 'Escolher os tons da próxima imagem em cinza; o trabalho atual não muda.';
   const seletorProf = document.getElementById('sel-profundidade');
   imagemIAAtiva = fonteJobAtiva === 'matriz' && d.imagem_ia_ativa === true;
   seletorProf.disabled = false;
@@ -6626,7 +6649,7 @@ async function carregarEstadoInicial() {
   } else {
     info.textContent = '';
     info.style.display = 'none';
-    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — ' + (d.niveis_cinza === 6 ? '6 tons (Z3–Z8)' : '8 tons (Z1–Z8)') + ' sem IA' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
   }
   if (primeiroDeslocamento) {
     info.style.display = 'block';
@@ -6743,6 +6766,7 @@ _gcode_atual = []
 _trajetoria_atual = []
 estado_importacao_gcode = {"linhas": None, "programa": None, "nome": None}
 _imagem_origem = None
+_niveis_cinza_atual = 8
 _estado_projeto_lock = threading.RLock()
 # Fonte e numero de revisao pertencem somente ao RepositorioProjetoStudio.
 
@@ -7007,6 +7031,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 linhas_importadas = len(estado_importacao_gcode["linhas"] or [])
                 coord = obter_estado_coordenadas()
                 imagem_cinza_direta = _modo_operacao_atual == "Imagem em tons de cinza (sem IA)"
+                imagem_cinza_ativa = fonte["fonte_ativa"] == "matriz" and imagem_cinza_direta and _imagem_origem is not None
+                niveis_cinza = _niveis_cinza_atual
                 imagem_ia_ativa = fonte["fonte_ativa"] == "matriz" and _modo_operacao_atual == "Imagem IA (ONNX)" and _imagem_origem is not None
                 modo_profundidade_ia = MODO_PROFUNDIDADE
                 # Nao sobrescrever a matriz de IA: o G-code importado possui
@@ -7029,6 +7055,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "matriz": matriz, "gcode": gcode, "gcode_importado": fonte["gcode_importado"],
                 "gcode_preview": gcode_preview,
                 "imagem_cinza_direta": imagem_cinza_direta,
+                "imagem_cinza_ativa": imagem_cinza_ativa,
+                "niveis_cinza": niveis_cinza,
                 "imagem_ia_ativa": imagem_ia_ativa,
                 "modo_profundidade_ia": modo_profundidade_ia,
                 "linhas_importadas": linhas_importadas,
@@ -7147,7 +7175,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             }, 500)
 
     def _executar_acao_POST(self, acao, dados):
-        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem
+        global _job_pausado, MODO_PROFUNDIDADE, FEED_RATE, _imagem_origem, _niveis_cinza_atual
 
         if acao == "simulacao_diagnostico":
             porta = obter_porta_diagnostico_virtual(_grbl_global)
@@ -7375,7 +7403,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": False, "erro": "G-code ativo: profundidade nao altera este trabalho."}, 409)
                 return
             if _modo_operacao_atual == "Imagem em tons de cinza (sem IA)":
-                self._enviar_json({"ok": False, "erro": "Imagem sem IA usa niveis fixos de cinza. Carregue uma imagem IA para mudar a profundidade."}, 409)
+                self._enviar_json({"ok": False, "erro": "Use o seletor de tons de cinza para esta imagem sem IA."}, 409)
                 return
             modo = dados.get("modo", "distancia")
             if modo not in ("distancia", "luminancia", "binario"):
@@ -7397,6 +7425,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._enviar_json({"ok": True})
             return
 
+        if acao == "mudar_niveis_cinza":
+            niveis = dados.get("niveis_cinza")
+            if type(niveis) is not int or niveis not in (6, 8):
+                raise ValueError("Escolha 6 ou 8 tons de cinza.")
+            with _estado_projeto_lock:
+                if (_repositorio_projeto.fonte_ativa() != "matriz" or
+                        _modo_operacao_atual != "Imagem em tons de cinza (sem IA)" or _imagem_origem is None):
+                    self._enviar_json({"ok": False, "erro": "Importe uma imagem em tons de cinza primeiro."}, 409)
+                    return
+                nova, _ = processar_imagem_cinza_para_matriz(_imagem_origem, nivel_min=9 - niveis)
+                atualizar_matriz_global(nova)
+                _niveis_cinza_atual = niveis
+            self._enviar_json({"ok": True})
+            return
+
         if acao == "upload_imagem":
             processamento = dados.get("processamento", "ia")
             if processamento not in ("ia", "cinza"):
@@ -7410,9 +7453,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             with Image.open(io.BytesIO(raw)) as arquivo:
                 pil_img = arquivo.convert("RGBA" if processamento == "cinza" else "RGB")
             if processamento == "cinza":
-                nova, _ = processar_imagem_cinza_para_matriz(pil_img)
-                atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True, nome_imagem=dados.get("nome"))
-                _imagem_origem = None
+                niveis = dados.get("niveis_cinza", 8)
+                if type(niveis) is not int or niveis not in (6, 8):
+                    raise ValueError("Escolha 6 ou 8 tons de cinza.")
+                nova, _ = processar_imagem_cinza_para_matriz(pil_img, nivel_min=9 - niveis)
+                with _estado_projeto_lock:
+                    atualizar_matriz_global(nova, "Imagem em tons de cinza (sem IA)", descartar_importacao=True, nome_imagem=dados.get("nome"))
+                    _imagem_origem = pil_img
+                    _niveis_cinza_atual = niveis
             else:
                 modo = dados.get("modo_profundidade", MODO_PROFUNDIDADE)
                 if modo not in ("distancia", "luminancia", "binario"):
