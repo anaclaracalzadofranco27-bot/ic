@@ -70,7 +70,8 @@ LIMITE_BUFFER_RX_BYTES = 64 * 1024
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0
 HOME_AUTO_FEED = 300.0  # mesma velocidade de busca e recuo; sem alterar bancada
-HOME_AUTO_TRECHO_MM = 10.0  # reduz pausas entre Jogs; um unico trecho por vez
+HOME_AUTO_TRECHO_MM = 100.0  # um unico trecho por vez; supervisao de chaves mantida
+HOME_MAX_TRECHO_MM = 100.0
 HOME_AUTO_RECUO_X_MM = 9.0
 HOME_AUTO_RECUO_Y_MM = 5.5
 HOME_TIMEOUT_ACK_S = PRAZO_RESPOSTA_GRBL_S
@@ -174,6 +175,8 @@ TENTATIVAS_STATUS_PARADO = 5
 TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta em movimento XY
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
+# Janela de tentativa, nao prazo de cancelamento do Home.
+JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.
@@ -2411,6 +2414,35 @@ class ControladorGRBL:
                 self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
                 return ""
 
+    def renovar_consulta_status_home(self, epoch, prazo):
+        """Trata o report pendente sem repetir nenhum Jog ou ACK.
+        Preserva fragmentos e entrega contatos/estados inseguros ao Home.
+        """
+        with self.lock:
+            try:
+                def valido():
+                    return (self.ser and self._serial_sincronizada
+                            and epoch == self._serial_epoch and not operacao_cancelada()
+                            and not _job_pausado and not _paradas_em_curso
+                            and self._comando_pendente is None and time.monotonic() < prazo)
+                if not valido() or not self._status_pendente:
+                    return ""
+                limite = time.perf_counter()+min(JANELA_STATUS_ATRASADO_S,
+                                                max(0.0,prazo-time.monotonic()))
+                antigo = self._receber_status_nolock(limite, epoch, publicar=True)
+                if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                    return antigo
+                # Report atrasado sem contato nao basta para autorizar novo
+                # trecho. O proximo ciclo solicita uma amostra atual.
+                if self._status_pendente and not self._rx_buffer:
+                    with self._write_lock:
+                        if valido():
+                            self._status_pendente = False
+                return ""
+            except Exception as exc:
+                self._falha_protocolo_nolock("Falha recuperando status Home: " + str(exc), epoch)
+                return ""
+
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1
@@ -3085,8 +3117,10 @@ class ControladorGRBL:
                             if logar:
                                 registrar_log(f"Comando {cmd_limpo} aceito (ok).", "ok")
                             if jog_home and self._status_pendente:
-                                # ACK ja confirmado e registrado; resta apenas
-                                # supervisionar a consulta realtime em curso.
+                                # O fluxo Home supervisionado ja tem monitor
+                                # de contato apos ACK; nao aguarda 60 s aqui.
+                                if contato_home is not None and not jog_manual and _tipo_operacao == "home":
+                                    return True, "\n".join(linhas_resposta)
                                 ack_confirmado = True
                                 continue
                             return True, "\n".join(linhas_resposta)
@@ -3650,24 +3684,28 @@ class ControladorGRBL:
         if not self._serial_sincronizada:
             raise RuntimeError("Home XY: sessao serial nao sincronizada.")
         inicio = time.perf_counter()
-        tentativas = 2 if repouso and not self._home_movimento_pendente else 1
-        for tentativa in range(tentativas):
-            timeout = TIMEOUT_STATUS_HOME_MOV_S
-            if prazo is not None:
-                restante = prazo - time.monotonic()
-                if restante <= 0:
-                    raise RuntimeError("Prazo de confirmacao Home esgotado.")
-                timeout = min(timeout, restante)
-            kwargs = {"timeout": timeout, "prazo_apos_envio": True}
-            if prazo is not None:
-                kwargs["prazo_absoluto"] = prazo
-            status = self.ler_status_grbl(**kwargs)
+        prazo = min(prazo if prazo is not None else math.inf,
+                    time.monotonic()+TIMEOUT_STATUS_HOME_MOV_S)
+        status = ""
+        leitura = self.capturar_posicao()
+        timeout = 0.0
+        recuperando = self._status_pendente
+        idle_apos_renovacao = False
+        while time.monotonic() < prazo:
+            self._validar_sessao_home()
+            timeout = min(JANELA_TENTATIVA_STATUS_HOME_S, prazo-time.monotonic())
+            if timeout <= 0:
+                break
+            # Report pendente pode ter chegado apos um ACK ou consulta
+            # perdida. Nunca descarte um contato de chave durante Home.
+            status = self.renovar_consulta_status_home(epoch,prazo) if self._status_pendente else ""
+            if not status:
+                status = self.ler_status_grbl(timeout=timeout, prazo_apos_envio=True,
+                                              prazo_absoluto=prazo)
             leitura = self.capturar_posicao()
             if epoch != self._serial_epoch:
                 raise RuntimeError("Home XY: sessao serial mudou durante movimento; busca interrompida.")
             self._validar_sessao_home()
-            # Marcadores de alarme/contato atrasado nao sao reports publicaveis.
-            # Nao os confundir com falta de resposta nem tentar outra leitura.
             if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")):
                 self._home_movimento_pendente = True
                 raise RuntimeError("Home interrompido por alarme/estado inseguro: " + status)
@@ -3676,11 +3714,21 @@ class ControladorGRBL:
                     self._home_movimento_pendente = True
                     raise RuntimeError(f"Estado GRBL nao permite Home XY: {status}")
                 if self._leitura_atual_home(status, epoch, leitura) is not None:
-                    if prazo is not None and time.monotonic() > prazo:
-                        raise RuntimeError("Prazo de confirmacao Home esgotado.")
+                    # Na renovacao, confirme Idle por outra leitura antes de
+                    # permitir outro Jog. Contato valido nao espera a segunda.
+                    if (recuperando and leitura.estado == "IDLE"
+                            and not any(p in pinos_ativos(status) for p in "XY")
+                            and not idle_apos_renovacao):
+                        idle_apos_renovacao = True
+                        continue
                     return status
             if not self._serial_sincronizada:
                 break
+            recuperando = True
+            idle_apos_renovacao = False
+            # Leitura ausente/invalida nao e parada. Aguarda nova tentativa
+            # dentro do prazo total, sem reenvio do movimento.
+            abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
         ultimo = leitura.ultimo_status_raw or "nenhum"
         motivo = "sem report completo/aceito" if not status else "report sem MPos atual confirmada"
         detalhe = (f" Motivo: {motivo}; consulta={self._status_seq}; "
@@ -4195,8 +4243,8 @@ class ConfiguracaoHomeXY:
             raise ValueError("Parametros Home devem ser numeros finitos.")
         if not (1.0 <= cfg.curso_x <= HOME_AUTO_CURSO_MAX_MM and 1.0 <= cfg.curso_y <= HOME_AUTO_CURSO_MAX_MM):
             raise ValueError("Limite de busca X/Y deve estar entre 1 e 300 mm.")
-        if not (0.1 <= cfg.passo <= 10.0 and 20.0 <= cfg.feed <= 600.0):
-            raise ValueError("Home requer segmento 0,1..10 mm e feed 20..600 mm/min.")
+        if not (0.1 <= cfg.passo <= HOME_MAX_TRECHO_MM and 20.0 <= cfg.feed <= 600.0):
+            raise ValueError(f"Home requer segmento 0,1..{HOME_MAX_TRECHO_MM:g} mm e feed 20..600 mm/min.")
         if not (0.1 <= cfg.recuo <= 100.0 and 0.1 <= cfg.recuo_y <= 100.0):
             raise ValueError("Recuos X/Y devem estar entre 0,1 e 100 mm por eixo.")
         return cfg
