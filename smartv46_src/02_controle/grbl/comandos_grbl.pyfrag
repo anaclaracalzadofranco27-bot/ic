@@ -246,6 +246,9 @@
                     # O ACK e a telemetria possuem prazos e estados independentes.
                     if jog_home and self._status_pendente and limite_status is not None and agora >= limite_status:
                         self._status_sem_resposta_nolock(epoch)
+                        if jog_manual and ack_confirmado:
+                            registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
+                            return True, "\n".join(linhas_resposta)
                         cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
                         motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
                                   else "Status perdido durante Jog; ACK ainda nao confirmado.")

@@ -618,6 +618,28 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(grbl._parse_status(report))
                 self.assertEqual(grbl._repouso_xy_confirmado(grbl.capturar_posicao(), report), esperado)
 
+    def test_xy_status_perdido_recupera_sem_parar_nem_reenviar(self):
+        import threading
+        for nativo in (False, True):
+            with self.subTest(nativo=nativo), patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao',None), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'TIMEOUT_STATUS_XY_MOV_S',0.3), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+                grbl = self._grbl_xy_confirmado()
+                self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
+                original = grbl.enviar_comando
+                def enviar(*args, **kwargs):
+                    resultado = original(*args, **kwargs)
+                    if resultado[0] and (args[0].startswith('$J=') or ' G1 X' in args[0]):
+                        grbl.ser.perder_proximos_status = 1
+                    return resultado
+                with patch.object(grbl,'enviar_comando',side_effect=enviar), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever, patch.object(grbl,'parar_grbl') as parar:
+                    resultado = grbl.executar_jog_ugs(-3,3,feed=300) if nativo else grbl.mover_xy_e_aguardar(-3,3,feed=300)
+                    self.assertTrue(resultado[0],resultado)
+                    dados = [c.args[0] for c in escrever.call_args_list]
+                    self.assertEqual(sum(v.startswith(b'$J=') or b' G1 X' in v for v in dados),1)
+                    self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
+                    for proibido in (b'!',b'\x18',b'\x85'):
+                        self.assertNotIn(proibido,dados)
+                    parar.assert_not_called()
+
     def test_xy_report_incompleto_durante_pausa_exige_parada(self):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, '_tipo_operacao', 'manual_xy'), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01):

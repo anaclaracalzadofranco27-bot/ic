@@ -680,6 +680,48 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
         return ""
 
+    def recuperar_status_movimento_xy(self, epoch):
+        """Recupera uma consulta perdida apos ACK sem repetir movimento.
+        Reports nao tem ID: drena eventual resposta atrasada e confirma
+        com nova amostra. Nao usado na busca de chaves do Home.
+        """
+        def valido():
+            return (self.ser and self._serial_sincronizada
+                    and self._serial_epoch == epoch and not operacao_cancelada()
+                    and not _paradas_em_curso and not _job_pausado
+                    and self._comando_pendente is None)
+        def evento(st):
+            return st.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(st) for p in "XY")
+        with self.lock:
+            if not valido():
+                return ""
+            try:
+                if self._status_pendente:
+                    antigo = self._receber_status_nolock(
+                        time.perf_counter()+JANELA_STATUS_ATRASADO_S, epoch, publicar=False)
+                    if evento(antigo):
+                        return antigo
+                    if not valido():
+                        return ""
+                    if self._status_pendente:
+                        # Nao descarta bytes parciais nem sobrepoe um report incompleto.
+                        if self._rx_buffer:
+                            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                        with self._write_lock:
+                            if not valido():
+                                return ""
+                            self._status_pendente = False
+                registrar_log("XY: recuperando telemetria sem repetir movimento.", "aviso")
+                st = self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                if not st or evento(st) or not valido():
+                    return st
+                # Um report antigo pode chegar apos renovar '?'. Solicita
+                # outra amostra antes de liberar a confirmacao do monitor.
+                return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            except Exception as exc:
+                self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
+                return ""
+
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1

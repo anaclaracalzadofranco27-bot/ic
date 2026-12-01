@@ -105,24 +105,21 @@
             if not ok:
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
             prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
-            faltas = 0
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
                 status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
                                               prazo_absoluto=prazo)
-                leitura = self.capturar_posicao()
-                if (not status and not diagnostico and faltas == 0
+                if (not status and not diagnostico
                         and self._serial_sincronizada and epoch == self._serial_epoch
-                        and not operacao_cancelada() and self._status_pendente):
-                    faltas += 1
-                    continue
+                        and not operacao_cancelada() and not _job_pausado):
+                    status = self.recuperar_status_movimento_xy(epoch)
+                leitura = self.capturar_posicao()
                 if (not status or not self._serial_sincronizada or epoch != self._serial_epoch
                         or leitura.sessao != epoch or not leitura.recente()
                         or not (leitura.mpos_valido if diagnostico else (leitura.mpos_valido or leitura.wpos_valido))
                         or leitura.ultimo_status_raw != status or operacao_cancelada()):
                     raise RuntimeError("Status perdido durante diagnostico.")
-                faltas = 0
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
@@ -353,11 +350,9 @@
                 break
             if not self._sessao_xy_valida(epoch):
                 return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
-            if (not st and self._status_pendente and not pausado
+            if (not st and not pausado and not _job_pausado
                     and self._sessao_xy_valida(epoch) and not operacao_cancelada()):
-                # Aguarda report atrasado, sem reenviar G1 nem sobrepor '?'.
-                registrar_log("XY: telemetria atrasada; aguardando recuperacao sem repetir movimento.", "aviso")
-                st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                st = self.recuperar_status_movimento_xy(epoch)
                 if operacao_cancelada():
                     break
                 if not self._sessao_xy_valida(epoch):
