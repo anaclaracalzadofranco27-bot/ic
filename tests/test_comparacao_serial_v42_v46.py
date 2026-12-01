@@ -158,6 +158,8 @@ class ComparacaoSerial(unittest.TestCase):
                                 _job_pausado=False, _tipo_operacao=None,
                                 _paradas_em_curso=0, z_em_execucao=threading.Event(),
                                 STATUS_INTERVALO_MIN_S=0.20,
+                                HOME_TIMEOUT_ACK_JOG_S=1.0,
+                                TIMEOUT_STATUS_HOME_MOV_S=5.0,
                                 registrar_terminal=lambda *a: None,
                                 registrar_log=lambda *a: None):
                 resultado = grbl.enviar_comando(cmd, home_epoch=grbl._serial_epoch)

@@ -61,6 +61,11 @@ FEED_MAX_MM_MIN = 20000.0
 # Prazo de tolerancia a atraso de resposta, nao intervalo entre consultas.
 # Chaves, alarmes e Abortar continuam tratados assim que detectados.
 PRAZO_RESPOSTA_GRBL_S = 60.0
+# Tolerancias distintas: estabilidade na recuperacao nao define precisao da grade.
+TOL_RECUPERACAO_SERIAL_MM = 0.5
+TOL_COERENCIA_REPORT_MM = 0.01
+TOL_WCO_HOME_MM = 0.02
+LIMITE_BUFFER_RX_BYTES = 64 * 1024
 
 # Unica configuracao nominal de Home XY da bancada (nativo GRBL).
 HOME_AUTO_CURSO_MAX_MM = 300.0

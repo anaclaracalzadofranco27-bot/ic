@@ -181,9 +181,9 @@ class ControladorGRBL:
             dados = self.ser.readline()
             if dados:
                 self._rx_buffer.extend(dados)
-                if len(self._rx_buffer) > 16384:
+                if len(self._rx_buffer) > LIMITE_BUFFER_RX_BYTES:
                     self._rx_buffer.clear()
-                    raise ValueError("Buffer serial excedeu 16 KiB sem processamento.")
+                    raise ValueError("Buffer serial excedeu o limite configurado sem delimitador.")
         return ""
 
     def _nova_sessao_serial_nolock(self, *, sincronizada, aguarda_banner=False,
@@ -425,7 +425,7 @@ class ControladorGRBL:
                 anterior,a = consultar_status(TENTATIVAS_STATUS_PARADO)
                 ultimo,b = consultar_status(TENTATIVAS_STATUS_PARADO)
                 pares = [(x,y) for x,y in zip(a[1:],b[1:]) if x is not None and y is not None]
-                if a[0]!=b[0] or not pares or any(abs(x[k]-y[k])>0.02 for x,y in pares for k in (0,1)):
+                if a[0]!=b[0] or not pares or any(abs(x[k]-y[k])>TOL_RECUPERACAO_SERIAL_MM for x,y in pares for k in (0,1)):
                     raise ValueError("Estado/posicao mudou na recuperacao.")
                 amostra = b
             with self._write_lock:
@@ -617,12 +617,9 @@ class ControladorGRBL:
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1
-            # Perda de telemetria com ultimo Idle nao e, por si, perda de
-            # referencia nem ACK incerto. Nunca autoriza movimento/pulso com
-            # leitura invalida. O executor continua responsavel por parar.
-            ultimo_idle = (self.capturar_posicao().ultimo_status_raw.startswith("<Idle|")
-                           and self._comando_pendente is None
-                           and not self.home_xy_estado.get("ativo"))
+            # Contador exclusivamente diagnostico. Perder reports nao prova
+            # reset, ACK incerto ou perda da referencia geometrica.
+            # A leitura continua invalida ate receber report novo.
             self._invalidar_leitura_posicao()
             registrar_log(
                 f"Status ?#{self._status_seq} sem leitura atualizada "
@@ -633,13 +630,8 @@ class ControladorGRBL:
                 if self._ultimo_envio_status is not None else
                 f"Status sem resposta atualizada; nenhum '?' enviado nesta sessao. Ultimo: {self.capturar_posicao().ultimo_status_raw or 'nenhum'}",
                 "aviso")
-            # Um report perdido nao e um ACK perdido. Na ausencia de operacao,
-            # uma sessao com ultimo estado Idle/Alarm pode tentar recuperacao
-            # exclusivamente diagnostica. Nunca desbloqueia o alarme.
-            if self._faltas_status >= 3 and not ultimo_idle and not self._pode_recuperar_status_parado():
-                self._falha_protocolo_nolock("Status perdido sem repouso confirmado; sessao deve ser verificada.", epoch)
-            # Em repouso o diagnostico explicito recupera a sessao; nao
-            # disparar recuperacao adicional de dentro do contador.
+            # Sem limite artificial de contagem; o chamador usa o prazo
+            # da operacao e confirma o estado antes de emitir novo movimento.
         return resposta
 
     def _pode_recuperar_status_parado(self, pre_home=False):

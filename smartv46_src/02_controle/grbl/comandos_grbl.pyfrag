@@ -365,7 +365,7 @@
                         f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
     def consultar_configuracoes_grbl(self, *, home_epoch=None):
-        ok, resp = self.enviar_comando("$", timeout=TIMEOUT_OK_GRBL, logar=True, home_epoch=home_epoch)
+        ok, resp = self.enviar_comando("$$", timeout=TIMEOUT_OK_GRBL, logar=True, home_epoch=home_epoch)
         if not ok:
             return False, resp, {}
         if not self.config_eeprom:

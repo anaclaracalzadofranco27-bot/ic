@@ -4,6 +4,12 @@ import numpy as np
 import smartv46 as m
 
 class SmartV46Tests(unittest.TestCase):
+    def test_tolerancias_de_recuperacao_independentes_da_grade(self):
+        self.assertEqual(m.TOL_RECUPERACAO_SERIAL_MM,0.5)
+        self.assertEqual(m.LIMITE_BUFFER_RX_BYTES,65536)
+        self.assertEqual(m.TOL_CENTRO_PINO_MM,0.35)
+        self.assertEqual(m.TOL_WCO_HOME_MM,0.02)
+
     def test_prazos_de_producao_60_segundos(self):
         for nome in ("HOME_TIMEOUT_ACK_S", "HOME_TIMEOUT_ACK_JOG_S", "HOME_TIMEOUT_SEM_PROGRESSO_S", "HOME_MARGEM_BUSCA_S", "HOME_TIMEOUT_TRANSICAO_S", "HOME_TIMEOUT_LIBERACAO_S", "HOME_TIMEOUT_ORIGEM_S", "TIMEOUT_TRANSICAO_HOLD_XY_S", "TIMEOUT_OK_GRBL", "TIMEOUT_IDLE_GRBL", "MARGEM_TIMEOUT_MOV_S", "TIMEOUT_STATUS_PARADO_S", "TIMEOUT_STATUS_HOME_IDLE_S", "TIMEOUT_STATUS_XY_MOV_S", "TIMEOUT_STATUS_HOME_MOV_S", "TIMEOUT_BOOT_GRBL_S"):
             with self.subTest(nome=nome):
@@ -144,7 +150,7 @@ class SmartV46Tests(unittest.TestCase):
             m.StudioRequestHandler._executar_acao_POST(handler, "simulacao_diagnostico", {"acao_diag": "chave", "eixo": "Y", "valor": "acionada"})
         self.assertEqual(grbl.ser.diagnostico()["chaves"]["Y"], "acionada")
         self.assertEqual(len(grbl.ser.fila), 1)  # nenhuma consulta adicional
-        self.assertIn('id="tab-simulacao"', m.HTML_CONCEITUAL)
+        self.assertNotIn('id="tab-simulacao"', m.HTML_CONCEITUAL)
         self.assertIn('#tab-simulacao[hidden]', m.HTML_CONCEITUAL)
 
     def test_conectar_portas_sem_prensa(self):
@@ -1008,7 +1014,7 @@ class SmartV46Tests(unittest.TestCase):
                 self.assertTrue(status.startswith('<Idle|'))
                 self.assertTrue(grbl.posicao_trabalho_confirmada(leitura))
 
-    def test_status_sem_resposta_bloqueia_reenvios_e_home(self):
+    def test_status_sem_resposta_nao_dessincroniza_por_contagem(self):
         import time, threading
         from unittest.mock import Mock
         grbl = m.ControladorGRBL()
@@ -1021,12 +1027,13 @@ class SmartV46Tests(unittest.TestCase):
             return b''
         grbl.ser.readline.side_effect = ler
         with patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_paradas_em_curso',0):
-            for _ in range(3):
+            for _ in range(10):
                 self.assertEqual(grbl.ler_status_grbl(timeout=0.015),'')
             self.assertEqual(grbl.ser.write.call_count,1)
-            self.assertFalse(grbl._serial_sincronizada)
-            self.assertFalse(grbl.capturar_posicao().home_xy_referenciado)
+            self.assertTrue(grbl._serial_sincronizada)
+            self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
             self.assertFalse(grbl.capturar_posicao().recente())
+            self.assertFalse(grbl.posicao_trabalho_confirmada())
 
     def test_configuracao_consulta_nao_reutiliza_cache(self):
         import threading

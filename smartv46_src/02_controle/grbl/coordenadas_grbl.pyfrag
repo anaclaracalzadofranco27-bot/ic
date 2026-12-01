@@ -77,7 +77,7 @@
         wc = self._vetor_status(campos, "WCO")
         if mp is not None and wp is not None:
             derivado = tuple(a-b for a,b in zip(mp,wp))
-            if wc is not None and any(abs(a-b)>0.01 for a,b in zip(derivado,wc)):
+            if wc is not None and any(abs(a-b)>TOL_COERENCIA_REPORT_MM for a,b in zip(derivado,wc)):
                 raise ValueError("MPos/WPos/WCO incoerentes")
             wc = derivado
         return estado, mp, wp, wc
@@ -96,7 +96,7 @@
                 motivo = None
                 if estado in ("ALARM", "SLEEP"):
                     motivo = f"GRBL informou {linha[1:-1].split('|',1)[0]}"
-                elif home and (wco_home is None or (wc is not None and any(abs(wc[i]-wco_home[i])>0.02 for i in (0,1)))):
+                elif home and (wco_home is None or (wc is not None and any(abs(wc[i]-wco_home[i])>TOL_WCO_HOME_MM for i in (0,1)))):
                     motivo = "WCO XY mudou depois do Home; refaca Home."
                 if motivo:
                     home, wco_home = False, None

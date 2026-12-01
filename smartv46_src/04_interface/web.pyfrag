@@ -244,7 +244,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
 <div class="workspace">
   <aside class="sidebar" role="tablist" aria-label="Seções da máquina" aria-orientation="vertical">
     <button class="nav-btn active" id="tab-operacao" role="tab" aria-selected="true" aria-controls="aba-operacao" onclick="abrirAba('operacao')">▦ Operação</button>
-    <button class="nav-btn" id="tab-simulacao" role="tab" aria-selected="false" aria-controls="aba-simulacao" hidden onclick="abrirAba('simulacao')">◇ Simulação</button>
   </aside>
 
   <section class="left-panel">
@@ -508,7 +507,6 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           <option value="/dev/ttyACM1" selected>GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
-          <option value="SIMULADO">GRBL: SIMULADO</option>
         </select>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
       </div>
@@ -728,7 +726,7 @@ async function pararDiagnosticoFisico() {
 }
 
 function abrirAba(id) {
-  if (id === 'simulacao' && document.getElementById('tab-simulacao').hidden) return;
+  if (id === 'simulacao') return;
   document.querySelectorAll('.painel-aba').forEach(p => { p.hidden = p.id !== 'aba-' + id; });
   document.querySelectorAll('.sidebar [role="tab"]').forEach(b => {
     const ativo = b.id === 'tab-' + id;
