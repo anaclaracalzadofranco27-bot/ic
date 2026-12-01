@@ -4243,7 +4243,7 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
             "  [ORIGEM 0,0]  X logico negativo = X GRBL positivo; Y direto. Movimentos G1 X/Y usam coordenadas logicas.\n"
             "                ? e $# exibem dados NATIVOS GRBL; Home usa sentidos NATIVOS.\n"
             "  [PINOS Z]     PINOS (Mostra sequencia GPIO [5, 6, 16, 27, 23, 17, 24, 25] e pulsos)\n"
-            "                Z1 a Z8 (Dispara nivel Z) | TESTE_Z (Testa reles 1 a 8) | SEQ_Z (Sequencia 1..8)\n"
+            "                Acionar Z: somente pelos botoes da secao Cabecote Z\n"
             "                MS=10 ou MS=15,10,10 (Configura duracao do pulso ON, OFF e Pausa em ms)\n"
             "                PULSOS=7 (Define no de pulsos padrao para todos os niveis)\n"
             "                PULSOS_NIVEL=1,2,3,4,5,6,7,8 (Define quantos pulsos em cada nivel Z1..Z8)"
@@ -4271,29 +4271,13 @@ def executar_comando_terminal_integrado(texto_cmd, ctrl_grbl):
         registrar_terminal("SYS", msg, "ok")
         return {"ok": True, "resposta": msg, "config_z": cfg}
 
-    if up in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8"):
-        nv = int(up[1])
-        registrar_terminal("TX", f">>> {up} (GPIO {PINOS_GPIO_Z[nv-1]})", "cmd")
-        if (_tipo_operacao == "job"):
-            return {"ok": False, "resposta": "Z manual bloqueado durante job."}
-        ok, info = acionar_eixo_z(nv)
-        msg = (f"Nivel Z{nv} (GPIO {info['pino_gpio']}) acionado: {info['pulsos']} pulsos em {info['tempo_ms']} ms" if ok else info.get("erro","Z bloqueado"))
-        registrar_terminal("RX", msg, "ok" if ok else "erro")
-        return {"ok": ok, "resposta": msg}
-
-    if up in ("TESTE_Z", "T"):
+    if up in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8", "TESTE_Z", "T", "SEQ_Z"):
+        # Acionamento fisico Z somente pelos botoes do painel, que exigem
+        # Home ou confirmacao de seguranca. O terminal nunca aciona reles.
         registrar_terminal("TX", f">>> {up}", "cmd")
-        if (_tipo_operacao == "job"):
-            return {"ok": False, "resposta": "Teste Z bloqueado durante job."}
-        ok_teste = testar_reles_um_a_um()
-        return {"ok": bool(ok_teste), "resposta": "Teste dos 8 reles concluido." if ok_teste else "Teste Z bloqueado/interrompido."}
-
-    if up == "SEQ_Z":
-        registrar_terminal("TX", ">>> SEQ_Z", "cmd")
-        if (_tipo_operacao == "job"):
-            return {"ok": False, "resposta": "Sequencia Z bloqueada durante job."}
-        ok_seq = acionar_sequencia_cabecote(ate_nivel=NIVEIS_MAX)
-        return {"ok": bool(ok_seq), "resposta": f"Sequencia {PINOS_GPIO_Z} concluida." if ok_seq else "Sequencia Z interrompida."}
+        msg = "Acionamento Z pelo terminal desativado; use os botoes da secao Cabecote Z."
+        registrar_terminal("RX", msg, "erro")
+        return {"ok": False, "resposta": msg}
 
     if up.startswith(("MS=", "ON_MS=")):
         registrar_terminal("TX", f">>> {cmd}", "cmd")
@@ -7115,9 +7099,38 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
+    def _motivo_requisicao_externa(self):
+        """Aceita somente o painel servido por este processo (mesma origem).
+        Bloqueia CSRF e DNS rebinding: outra pagina aberta no navegador nao
+        consegue enviar comandos para a maquina.
+        """
+        if urllib.parse.urlparse(self.path).path != "/api/action":
+            return 404, "Rota nao encontrada"
+        tipo = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if tipo != "application/json":
+            return 415, "Content-Type deve ser application/json."
+        porta = self.server.server_address[1]
+        locais = {f"127.0.0.1:{porta}", f"localhost:{porta}"}
+        if self.headers.get("Host", "").strip().lower() not in locais:
+            return 403, "Host nao autorizado."
+        origem = self.headers.get("Origin")
+        if origem is not None and origem.strip().lower() not in {"http://" + h for h in locais}:
+            return 403, "Origem nao autorizada."
+        return None
+
     def do_POST(self):
         global _job_pausado, MODO_PROFUNDIDADE
-        tamanho = int(self.headers.get("Content-Length", 0))
+        recusa = self._motivo_requisicao_externa()
+        if recusa is not None:
+            status, motivo = recusa
+            registrar_log(f"Requisicao POST recusada: {motivo}", "aviso")
+            self._enviar_json({"ok": False, "erro": motivo}, status)
+            return
+        try:
+            tamanho = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._enviar_json({"ok": False, "erro": "Content-Length invalido."}, 400)
+            return
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
             return
