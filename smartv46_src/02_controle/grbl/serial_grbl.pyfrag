@@ -68,6 +68,8 @@ class ControladorGRBL:
             "eixo": "", "erro": "", "chaves_encontradas": [],
         }
         self.config_eeprom = {}
+        self._config_epoch = None
+        self._modais_xy_epoch = None
 
     def listar_portas_disponiveis(self):
         portas = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "SIMULADO"]
@@ -190,6 +192,11 @@ class ControladorGRBL:
                     raise ValueError("Buffer serial excedeu o limite configurado sem delimitador.")
         return ""
 
+    def _receber_linha_classificada_nolock(self, limite, interromper_se_abortado=False):
+        """Ponto comum de recepcao; cada transacao conserva sua politica de ACK."""
+        linha = self._ler_linha_nolock(limite, interromper_se_abortado=interromper_se_abortado)
+        return (self._tipo_linha_grbl(linha), linha) if linha else ("sem_linha", "")
+
     def _nova_sessao_serial_nolock(self, *, sincronizada, aguarda_banner=False,
                                     exige_banner=False, inicio_sem_banner=False):
         """Redefine os campos comuns de uma nova sessao, sob _write_lock.
@@ -197,6 +204,8 @@ class ControladorGRBL:
         Cada chamador conserva seu tratamento de banner, buffers e Home.
         """
         self._serial_epoch += 1
+        self._config_epoch = None
+        self._modais_xy_epoch = None
         self._pausa_xy = EstadoPausaXY()
         self._serial_sincronizada = sincronizada
         self._aguarda_banner = aguarda_banner
@@ -246,10 +255,10 @@ class ControladorGRBL:
             while sistema_ativo.is_set() and time.perf_counter() < limite:
                 if epoch != self._serial_epoch or (interromper_se_abortado and operacao_cancelada()):
                     return False
-                linha = self._ler_linha_nolock(limite, interromper_se_abortado=interromper_se_abortado)
+                tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=interromper_se_abortado)
                 if not linha:
                     break
-                if linha.startswith("Grbl "):
+                if tipo == "banner":
                     return self._registrar_banner_nolock(linha, epoch)
                 # Status nao e ACK; um report espontaneo nao prova nem
                 # invalida a sincronizacao de comandos de linha.
@@ -308,12 +317,12 @@ class ControladorGRBL:
             registrar_terminal("TX", repr(dados) + " (diagnostico)", "cmd")
         def receber(limite):
             verificar()
-            linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+            tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=True)
             verificar()
             if not linha:
                 raise TimeoutError("Sem resposta completa na fase " + fase)
             registrar_terminal("RX", "Diagnostico: " + linha, "info")
-            if linha.startswith("Grbl "):
+            if tipo == "banner":
                 if self._registrar_banner_nolock(linha,epoch):
                     raise InterruptedError("Banner recebido; consulte status novamente.")
                 raise RuntimeError("Reset inesperado durante diagnostico.")
@@ -355,7 +364,7 @@ class ControladorGRBL:
                     fim = time.perf_counter()+JANELA_STATUS_ATRASADO_S
                     while time.perf_counter()<fim:
                         verificar()
-                        linha = self._ler_linha_nolock(fim,interromper_se_abortado=True)
+                        tipo, linha = self._receber_linha_classificada_nolock(fim,interromper_se_abortado=True)
                         if not linha:
                             break
                         if linha.startswith("Grbl ") and self._registrar_banner_nolock(linha,epoch):
@@ -380,7 +389,7 @@ class ControladorGRBL:
                     verificar()
                     if time.perf_counter()>=fim:
                         raise TimeoutError("Sem silencio serial.")
-                    linha = self._ler_linha_nolock(min(fim,silencio), interromper_se_abortado=True)
+                    tipo, linha = self._receber_linha_classificada_nolock(min(fim,silencio), interromper_se_abortado=True)
                     if not linha:
                         continue
                     registrar_terminal("RX","Diagnostico: descartado " + linha,"aviso")
@@ -427,7 +436,7 @@ class ControladorGRBL:
                 # nova consulta. Drena sem publicar antes da primeira.
                 fim = time.perf_counter()+0.25
                 while time.perf_counter()<fim:
-                    linha = self._ler_linha_nolock(fim,interromper_se_abortado=True)
+                    tipo, linha = self._receber_linha_classificada_nolock(fim,interromper_se_abortado=True)
                     if not linha:
                         break
                     registrar_terminal("RX","Report anterior descartado: "+linha,"aviso")
@@ -576,10 +585,9 @@ class ControladorGRBL:
         while sistema_ativo.is_set() and time.perf_counter() < limite:
             if epoch != self._serial_epoch:
                 return ""
-            linha = self._ler_linha_nolock(limite)
+            tipo, linha = self._receber_linha_classificada_nolock(limite)
             if not linha:
                 break
-            tipo = self._tipo_linha_grbl(linha)
             if tipo == "banner":
                 self._registrar_banner_nolock(linha, epoch)
                 return "<Alarm:Reset>"
@@ -786,13 +794,13 @@ class ControladorGRBL:
                 limite = time.perf_counter()+PRAZO_RESPOSTA_GRBL_S
                 while (epoch == self._serial_epoch and sistema_ativo.is_set() and not _paradas_em_curso
                        and (abortado or not operacao_cancelada())):
-                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=not abortado)
+                    tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=not abortado)
                     if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
                         return False, "Diagnostico cancelado."
                     if not linha:
                         break
                     registrar_terminal("RX", "Diagnostico bruto: " + linha, "info")
-                    if linha.startswith("Grbl ") and self._aguarda_banner:
+                    if tipo == "banner" and self._aguarda_banner:
                         if not self._registrar_banner_nolock(linha,epoch):
                             return False, "Banner nao confirmado."
                         # A consulta enviada antes do banner ainda pode responder.
@@ -804,7 +812,7 @@ class ControladorGRBL:
                             self._status_pendente = True
                         banner_recebido = True
                         continue
-                    if linha.startswith("<") and linha.endswith(">"):
+                    if tipo == "status":
                         with self._write_lock:
                             if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
                                 return False, "Diagnostico cancelado."

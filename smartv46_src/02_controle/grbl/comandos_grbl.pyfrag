@@ -16,6 +16,8 @@
 
         if not validar_status("antes da preparacao"):
             return ""
+        if self._modais_xy_epoch == self._serial_epoch and self._serial_sincronizada:
+            return self.capturar_posicao().ultimo_status_raw
         ok, msg = self.enviar_comando(MODAIS_GRBL_XY, logar=False)
         if not ok:
             registrar_log(f"GRBL recusou {MODAIS_GRBL_XY}: {msg}", "erro")
@@ -196,6 +198,9 @@
             cfg_nova = {}
             if consulta_eeprom:
                 self.config_eeprom = {}
+                self._config_epoch = None
+            if not consulta_somente_leitura and not cmd_upper.startswith("$J="):
+                self._modais_xy_epoch = None
             try:
                 while True:
                     with self._write_lock:
@@ -271,14 +276,13 @@
                     if limite_status is not None and self._status_pendente:
                         limite = min(limite, limite_status)
                     fatia = min(limite, time.perf_counter()+TIMEOUT_LEITURA_SERIAL_S) if jog_home else limite
-                    linha = self._ler_linha_nolock(fatia, interromper_se_abortado=True)
+                    tipo_linha, linha = self._receber_linha_classificada_nolock(fatia, interromper_se_abortado=True)
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
                         if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
-                    tipo_linha = self._tipo_linha_grbl(linha)
                     if tipo_linha == "banner":
                         self._registrar_banner_nolock(linha, epoch)
                         return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
@@ -327,6 +331,9 @@
                             if ack_ok:
                                 if consulta_eeprom:
                                     self.config_eeprom = cfg_nova
+                                    self._config_epoch = epoch
+                                if cmd_upper == MODAIS_GRBL_XY or cmd_upper.startswith(MODAIS_GRBL_XY + " G1 "):
+                                    self._modais_xy_epoch = epoch
                                 if ajuste_grbl:
                                     self.config_eeprom["$" + codigo] = valor
                                     if codigo not in PARAMETROS_SEM_NOVO_HOME_GRBL:
@@ -368,7 +375,16 @@
                     self._falha_protocolo_nolock(
                         f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
-    def consultar_configuracoes_grbl(self, *, home_epoch=None):
+    def consultar_configuracoes_grbl(self, *, home_epoch=None, reutilizar=False, obrigatorios=()):
+        # Consultas explicitas continuam lendo EEPROM; operacoes internas
+        # podem reutilizar apenas o perfil completo da mesma sessao.
+        with self.lock:
+            if (reutilizar and self._serial_sincronizada
+                    and self._config_epoch == self._serial_epoch
+                    and (home_epoch is None or home_epoch == self._serial_epoch)
+                    and not self._status_pendente and self._comando_pendente is None
+                    and self.config_eeprom and all(k in self.config_eeprom for k in obrigatorios)):
+                return True, "Configuracoes confirmadas nesta sessao.", dict(self.config_eeprom)
         ok, resp = self.enviar_comando("$$", timeout=TIMEOUT_OK_GRBL, logar=True, home_epoch=home_epoch)
         if not ok:
             return False, resp, {}

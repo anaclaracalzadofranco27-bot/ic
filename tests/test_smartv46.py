@@ -18,7 +18,9 @@ class SmartV46Tests(unittest.TestCase):
         grbl._serial_sincronizada = True
         self.assertTrue(grbl._parse_status('<Idle|MPos:5,15,0|WCO:5,15,0>'))
         leitura = grbl.capturar_posicao()
-        self.assertTrue(grbl._confirmar_home_posicao(leitura, leitura.ultimo_status_raw, leitura.mpos))
+        import threading
+        with patch.object(m,'abortar_job_evento',threading.Event()):
+            self.assertTrue(grbl._confirmar_home_posicao(leitura, leitura.ultimo_status_raw, leitura.mpos))
         leitura = grbl.capturar_posicao()
         self.assertEqual(leitura.ultima_wpos_conhecida, (0,0,0))
         self.assertFalse(leitura.recente(agora=leitura.ultimo_status_ts+60))
@@ -33,6 +35,24 @@ class SmartV46Tests(unittest.TestCase):
         st = grbl.capturar_posicao().ultimo_status_raw
         with patch.object(m,'ler_status_com_retentativa',side_effect=AssertionError('consulta redundante')):
             self.assertTrue(m.validar_programa_antes_movimento(grbl,[{'tipo':'xy','x':-3,'y':3,'linha':1}],status_confirmado=st))
+
+    def test_configuracao_interna_reutiliza_cache_da_sessao(self):
+        import threading
+        with patch.object(m,'abortar_job_evento',threading.Event()):
+            grbl = m.ControladorGRBL()
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            self.assertTrue(grbl.consultar_configuracoes_grbl()[0])
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                self.assertTrue(grbl.consultar_configuracoes_grbl(reutilizar=True,obrigatorios=('$100',))[0])
+                escrever.assert_not_called()
+
+    def test_xy_job_reutiliza_idle_entre_blocos(self):
+        import threading
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_tipo_operacao','job'), patch.object(m,'_paradas_em_curso',0):
+            grbl = self._grbl_xy_confirmado()
+            with patch.object(m,'ler_status_com_retentativa',side_effect=AssertionError('consulta redundante')):
+                self.assertTrue(grbl.mover_xy_e_aguardar(-3,3)[0])
+                self.assertTrue(grbl.mover_xy_e_aguardar(-6,3)[0])
 
     def test_prazos_de_producao_60_segundos(self):
         for nome in ("HOME_TIMEOUT_ACK_S", "HOME_TIMEOUT_ACK_JOG_S", "HOME_TIMEOUT_SEM_PROGRESSO_S", "HOME_MARGEM_BUSCA_S", "HOME_TIMEOUT_TRANSICAO_S", "HOME_TIMEOUT_LIBERACAO_S", "HOME_TIMEOUT_ORIGEM_S", "TIMEOUT_TRANSICAO_HOLD_XY_S", "TIMEOUT_OK_GRBL", "TIMEOUT_IDLE_GRBL", "MARGEM_TIMEOUT_MOV_S", "TIMEOUT_STATUS_PARADO_S", "TIMEOUT_STATUS_HOME_IDLE_S", "TIMEOUT_STATUS_XY_MOV_S", "TIMEOUT_STATUS_HOME_MOV_S", "TIMEOUT_BOOT_GRBL_S"):
@@ -408,7 +428,7 @@ class SmartV46Tests(unittest.TestCase):
             finally:
                 m.liberar_operacao()
 
-    def test_jog_consulta_uma_vez_antes_do_g1(self):
+    def test_jog_nativo_com_home_preserva_referencia(self):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_job_pausado', False), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'STATUS_INTERVALO_MIN_S', 0.01), patch.object(m, 'bloquear_z_fisico'):
             grbl = self._grbl_xy_confirmado()
@@ -416,9 +436,10 @@ class SmartV46Tests(unittest.TestCase):
                 ok, detalhe = grbl.executar_jog_ugs(dx=-3, dy=3, feed=300)
                 self.assertTrue(ok, detalhe)
                 dados = [c.args[0] for c in escrever.call_args_list]
-                i = next(i for i,v in enumerate(dados) if b'G1 X' in v)
-                self.assertEqual(dados[:i], [b'?'])
-                self.assertEqual(dados[i], b'G21 G90 G54 G1 X3.000 Y3.000 F300.000\n')
+                i = next(i for i,v in enumerate(dados) if v.startswith(b'$J='))
+                self.assertEqual(sum(v.startswith(b'$J=') for v in dados),1)
+                self.assertEqual(dados[i], b'$J=G91 G21 X3.000 Y3.000 F300.0\n')
+                self.assertTrue(grbl.capturar_posicao().home_xy_referenciado)
                 self.assertEqual(grbl.capturar_posicao().wpos[:2], (-3, 3))
                 escrever.reset_mock()
                 self.assertTrue(grbl.voltar_origem()[0])
@@ -477,7 +498,7 @@ class SmartV46Tests(unittest.TestCase):
                     grbl._atualizar_posicao()
                 return original(*args, **kwargs)
             with patch.object(grbl, 'enviar_comando', side_effect=enviar), patch.object(grbl.ser, 'write', wraps=grbl.ser.write) as escrever, patch.object(grbl, 'parar_grbl') as parar:
-                ok, msg = grbl.executar_jog_ugs(-3, 3, feed=300)
+                ok, estado, msg = grbl.mover_xy_e_aguardar(-3, 3, feed=300)
                 self.assertTrue(ok, msg)
                 self.assertEqual(len(chamadas), 2)
                 dados = [c.args[0] for c in escrever.call_args_list]

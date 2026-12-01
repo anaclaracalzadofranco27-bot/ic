@@ -55,7 +55,7 @@
 
             status, leitura = consultar_repouso()
             epoch = self._serial_epoch
-            cfg = self.config_eeprom
+            cfg = self.config_eeprom if self._config_epoch == epoch else {}
             if diagnostico or not all(k in cfg for k in ("$13", "$100", "$101")):
                 ok, detalhe, cfg = self.consultar_configuracoes_grbl(home_epoch=epoch)
                 if not ok:
@@ -71,6 +71,16 @@
                     or leitura.sessao != epoch or self._status_pendente
                     or self._comando_pendente is not None or operacao_cancelada()):
                 raise RuntimeError("Sessao ou estado alterado; nenhum Jog enviado.")
+            # Com referencia disponivel conserva o envelope original.
+            # Sem Home, conserva os limites de passo/feed do jog de bancada.
+            if not diagnostico and leitura.home_xy_referenciado:
+                if not self.posicao_trabalho_confirmada(leitura) or not self._posicao_xy_no_envelope(leitura):
+                    raise RuntimeError("Jog: posicao inicial fora do envelope ou sem confirmacao.")
+                dx, dy = xy_logico_grbl(*delta)
+                if fora_dos_limites(leitura.wpos[0]+dx, leitura.wpos[1]+dy):
+                    raise RuntimeError("Jog: destino fora do envelope XY.")
+            elif not diagnostico and (max(abs(v) for v in delta) > 25 or feed > 120.0):
+                raise RuntimeError("Jog sem Home: passo maximo 25 mm/eixo e feed ate 120 mm/min.")
             _, mp_inicial, wp_inicial, _ = self._interpretar_report_grbl(status)
             usar_mpos = mp_inicial is not None
             inicio = mp_inicial if usar_mpos else wp_inicial
@@ -138,25 +148,24 @@
                 liberar_operacao()
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
-        if not self.capturar_posicao().home_xy_referenciado:
-            # Sem origem, apenas deslocamentos relativos limitados e supervisionados.
-            try:
-                dx, dy = float(dx), float(dy)
-                vel = float(FEED_RATE if feed is None else feed)
-            except (TypeError, ValueError, OverflowError):
-                return False, "Jog: passo ou velocidade invalida."
-            if (not all(math.isfinite(v) for v in (dx, dy, vel))
-                    or not 0 < max(abs(dx), abs(dy)) <= 25 or not 0 < vel <= FEED_MAX_MM_MIN):
-                return False, "Jog sem Home: passo maximo de 25 mm por eixo e feed valido."
-            delta = tuple(round(v, 3) for v in xy_logico_grbl(dx, dy))
-            if not any(delta) or round(vel, 1) <= 0:
-                return False, "Jog abaixo da resolucao de comando."
-            ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
-            return ok, detalhe
-        ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
-        if not ok and not self.capturar_posicao().home_xy_referenciado:
-            detalhe = (str(detalhe or estado) + " Jog relativo disponivel sem Home apos confirmar comunicacao e Idle.")
-        return ok, detalhe or estado
+        """Um unico Jog nativo relativo; Home muda apenas o envelope/limites."""
+        try:
+            dx, dy = float(dx), float(dy)
+            vel = float(FEED_RATE if feed is None else feed)
+        except (TypeError, ValueError, OverflowError):
+            return False, "Jog: passo ou velocidade invalida."
+        if not all(math.isfinite(v) for v in (dx,dy,vel)) or not 0 < vel <= FEED_MAX_MM_MIN:
+            return False, "Jog: passo ou velocidade invalida."
+        referenciado = self.capturar_posicao().home_xy_referenciado
+        if not referenciado:
+            if max(abs(dx),abs(dy)) > 25:
+                return False, "Jog sem Home: passo maximo de 25 mm por eixo."
+            vel = min(vel,120.0)
+        delta = tuple(round(v,3) for v in xy_logico_grbl(dx,dy))
+        if not any(delta) or round(vel,1) <= 0:
+            return False, "Jog abaixo da resolucao de comando."
+        ok, detalhe, _ = self._jog_nativo_limitado(delta, round(vel,1))
+        return ok, detalhe
 
     def validar_sentido_home_plotagem(self):
         # Busca nativa negativa nos dois eixos para area nativa X+/Y+.
@@ -224,7 +233,14 @@
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch):
                 return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
-            status = ler_status_com_retentativa(self)
+            leitura = self.capturar_posicao()
+            # Somente o executor exclusivo reutiliza o Idle confirmado do
+            # bloco anterior. A escrita revalida o snapshot sob lock.
+            reutilizar = (_tipo_operacao == "job" and not relativo
+                          and not _job_pausado and leitura.estado == "IDLE"
+                          and self.posicao_trabalho_confirmada(leitura)
+                          and not any(p in leitura.pinos_pn for p in "XY"))
+            status = leitura.ultimo_status_raw if reutilizar else ler_status_com_retentativa(self)
             leitura = self.capturar_posicao()
             pausado, pausa = self._capturar_pausa_xy()
             if operacao_cancelada():

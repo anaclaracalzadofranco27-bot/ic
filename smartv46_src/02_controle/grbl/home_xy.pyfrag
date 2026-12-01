@@ -359,7 +359,9 @@
             # rejeitar um Jog/Run transitorio; nao emite movimento anterior.
             self._aguardar_idle_home()
             self._home_epoch = self._serial_epoch
-            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(home_epoch=self._home_epoch)
+            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(
+                home_epoch=self._home_epoch, reutilizar=True,
+                obrigatorios=("$13","$20","$21","$22","$100","$101","$110","$111","$120","$121","$130","$131","$3","$5","$10"))
             self._validar_sessao_home()
             obrigatorios = ("$13", "$20", "$21", "$22")
             if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
