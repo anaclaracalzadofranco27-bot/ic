@@ -244,23 +244,10 @@ def teste_xy_em_reposo_confirmado(grbl):
 
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
     timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
-    if teste_xy_em_reposo_confirmado(grbl):
-        epoch = grbl._serial_epoch
-        while not operacao_cancelada():
-            with grbl.lock:
-                if epoch != grbl._serial_epoch or not teste_xy_em_reposo_confirmado(grbl):
-                    return ""
-                # Janela de leitura, nao prazo total. Report pendente e
-                # drenado antes de outro '?' e somente report fresco vale.
-                status = grbl._ler_status_nolock(
-                    TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
-            if status:
-                return status
-            if not teste_xy_em_reposo_confirmado(grbl):
-                return ""
-            registrar_log("Teste XY em repouso: aguardando status GRBL; nenhum novo movimento. Use Abortar para cancelar.", "aviso")
-            abortar_job_evento.wait(0.05)
-        return ""
+    if _tipo_operacao == "job":
+        # Mesmo prazo total para teste XY e plotagem; nunca espera 60 s
+        # antes de renovar a primeira consulta perdida.
+        return grbl.consultar_status_xy_job(timeout)
     status = ""
     for i in range(tentativas):
         status = grbl.ler_status_grbl(timeout=timeout)
@@ -277,6 +264,9 @@ def consultar_status_para_z(grbl):
     """
     if _tipo_operacao in (None, "manual"):
         return consultar_repouso_z_manual(grbl)
+    if _tipo_operacao == "job":
+        status = grbl.consultar_status_xy_job(TIMEOUT_STATUS_PARADO_S)
+        return status, grbl.capturar_posicao()
     with grbl.lock:
         if grbl.capturar_posicao().ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
             # Se a leitura anterior expirou, atualiza com XY parado,

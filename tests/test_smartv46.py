@@ -708,6 +708,37 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(sum(b' G1 X' in c.args[0] for c in escrever.call_args_list),1)
             self.assertTrue(grbl._serial_sincronizada)
 
+    def test_job_xy_recupera_duas_consultas_perdidas_entre_pontos(self):
+        import threading,time
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao','job'), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_XY_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            grbl=self._grbl_xy_confirmado()
+            original=grbl.enviar_comando
+            def enviar(*args,**kwargs):
+                resultado=original(*args,**kwargs)
+                if resultado[0] and ' G1 X' in args[0]:
+                    grbl.ser.perder_proximos_status=2
+                return resultado
+            inicio=time.monotonic()
+            with patch.object(grbl,'enviar_comando',side_effect=enviar), patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever, patch.object(grbl,'parar_grbl') as parar:
+                self.assertTrue(grbl.mover_xy_e_aguardar(-3,3,feed=900)[0])
+                self.assertTrue(grbl.mover_xy_e_aguardar(-6,3,feed=900)[0])
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertEqual(sum(b' G1 X' in d for d in dados),2)
+                self.assertTrue(grbl.posicao_trabalho_confirmada())
+                parar.assert_not_called()
+                self.assertLess(time.monotonic()-inicio,3)
+                self.assertEqual(m.TIMEOUT_STATUS_XY_MOV_S,60.0)
+
+    def test_job_status_sem_resposta_respeita_prazo_total(self):
+        import threading,time
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_tipo_operacao','job'), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01):
+            grbl=self._grbl_xy_confirmado()
+            inicio=time.monotonic()
+            with patch.object(grbl,'_ler_status_nolock',return_value='') as ler:
+                self.assertEqual(grbl.consultar_status_xy_job(0.15),'')
+                self.assertGreaterEqual(ler.call_count,2)
+            self.assertLess(time.monotonic()-inicio,1)
+
     def test_xy_status_perdido_recupera_sem_parar_nem_reenviar(self):
         import threading
         for nativo in (False, True):
@@ -926,15 +957,16 @@ class SmartV46Tests(unittest.TestCase):
             self.assertFalse(grbl.enviar_comando(comando)[0], comando)
         grbl.ser.write.assert_not_called()
 
-    def test_teste_xy_aguarda_status_parado_sem_prazo_total(self):
+    def test_teste_xy_recupera_status_parado_em_janelas_curtas(self):
         import threading
         with patch.object(m, 'SIMULADO', False), patch.object(m, '_tipo_operacao', 'job'), patch.object(m, '_job_progresso', {'origem': 'teste_xy'}), patch.object(m, 'abortar_job_evento', threading.Event()), patch.object(m, '_paradas_em_curso', 0), patch.object(m, 'z_em_execucao', threading.Event()):
             grbl = self._grbl_xy_confirmado()
             report = grbl.capturar_posicao().ultimo_status_raw
-            with patch.object(grbl, '_ler_status_nolock', side_effect=['', '', '', '', report]) as ler:
+            with patch.object(grbl, '_ler_status_nolock', side_effect=['', '', '', '', report, report]) as ler:
                 self.assertEqual(m.ler_status_com_retentativa(grbl), report)
-                self.assertEqual(ler.call_count, 5)
-                ler.assert_called_with(m.TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
+                self.assertEqual(ler.call_count, 6)
+                self.assertLessEqual(ler.call_args.args[0],m.JANELA_TENTATIVA_STATUS_XY_S)
+                self.assertTrue(ler.call_args.kwargs['prazo_apos_envio'])
             def cancelar(*args, **kwargs):
                 m.abortar_job_evento.set()
                 return ''

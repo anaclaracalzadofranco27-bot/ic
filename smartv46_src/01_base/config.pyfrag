@@ -178,6 +178,7 @@ JANELA_STATUS_ATRASADO_S = 0.25
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
+JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.

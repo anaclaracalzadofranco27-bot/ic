@@ -761,7 +761,7 @@ class ControladorGRBL:
         with self.lock:
             return self._renovar_consulta_status_nolock(epoch, prazo)
 
-    def _renovar_consulta_status_nolock(self, epoch, prazo):
+    def _renovar_consulta_status_nolock(self, epoch, prazo, *, permitir_pausa=False):
         """Chamador ja possui self.lock; nunca tenta adquiri-la novamente.
         Preserva fragmentos e entrega contatos/estados inseguros.
         """
@@ -769,7 +769,7 @@ class ControladorGRBL:
             def valido():
                 return (self.ser and self._serial_sincronizada
                         and epoch == self._serial_epoch and not operacao_cancelada()
-                        and not _job_pausado and not _paradas_em_curso
+                        and (permitir_pausa or not _job_pausado) and not _paradas_em_curso
                         and self._comando_pendente is None and time.monotonic() < prazo)
             if not valido() or not self._status_pendente:
                 return ""
@@ -788,6 +788,54 @@ class ControladorGRBL:
         except Exception as exc:
             self._falha_protocolo_nolock("Falha recuperando status Home/Z: " + str(exc), epoch)
             return ""
+
+    def consultar_status_xy_job(self, timeout=None, *, epoch=None):
+        """Uma espera total, varias janelas de telemetria; nunca repete G1.
+        O chamador ainda valida Home, envelope, destino e pausa.
+        """
+        timeout = TIMEOUT_STATUS_XY_MOV_S if timeout is None else timeout
+        prazo = time.monotonic()+timeout
+        with self.lock:
+            epoch = self._serial_epoch if epoch is None else epoch
+            recuperando = self._status_pendente
+            idle_confirmado = False
+            avisou = False
+            while time.monotonic() < prazo:
+                if (not self.ser or not self._serial_sincronizada
+                        or epoch != self._serial_epoch or operacao_cancelada()
+                        or _paradas_em_curso or self._comando_pendente is not None):
+                    return ""
+                if self._status_pendente:
+                    recuperando = True
+                    antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
+                    if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                        return antigo
+                janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
+                if janela <= 0:
+                    break
+                status = self._ler_status_nolock(janela, prazo_apos_envio=True,
+                                                prazo_absoluto=prazo)
+                if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
+                    return ""
+                if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
+                    return status
+                leitura = self.capturar_posicao()
+                if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
+                        and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
+                        and not self._status_pendente):
+                    # Uma resposta antiga pode chegar apos renovar '?'. Idle
+                    # recuperado requer segunda amostra antes de liberar XY/Z.
+                    if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
+                        return status
+                    idle_confirmado = True
+                    continue
+                recuperando = True
+                idle_confirmado = False
+                if not avisou:
+                    registrar_log("XY: recuperando telemetria do job sem repetir movimento.", "aviso")
+                    avisou = True
+                abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+        return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
