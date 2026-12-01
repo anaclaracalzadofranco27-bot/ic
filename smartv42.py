@@ -1837,6 +1837,12 @@ class ControladorGRBL:
                 return False
             registrar_log(f"GRBL sincronizado em {time.perf_counter() - t0:.2f}s.", "ok")
 
+        # Sondagem ja confirmou Alarm: nao ha motivo para outra consulta
+        # de preparacao modal antes do desbloqueio explicito do operador.
+        leitura = self.capturar_posicao()
+        if leitura.recente() and leitura.estado == "ALARM":
+            registrar_log("GRBL conectado em Alarm; use Desbloquear alarme apos verificar a causa.", "aviso")
+            return False
         status_grbl = self.preparar_grbl()
         registrar_log(f"Status do GRBL: {status_grbl or 'sem resposta'}{explicar_pinos(status_grbl)}", "info")
         if not status_grbl:
@@ -4205,7 +4211,9 @@ def iniciar_home_xy_em_background(grbl, **parametros):
     if not grbl.ser or grbl.conexao_real == grbl.modo_simulacao:
         return False, "Conecte GRBL fisico ou simulador antes de iniciar Home XY."
     if not reservar_operacao("home"):
-        return False, "Maquina ocupada com job, comando manual ou parada."
+        motivo = motivo_maquina_ocupada()
+        registrar_log("Home nao iniciado: " + motivo, "aviso")
+        return False, motivo
     def _worker():
         try:
             if not operacao_cancelada():
@@ -4561,19 +4569,21 @@ def compilar_matriz_para_estudio(matriz, modo_operacao="Matriz de pinos"):
 
 _job_lock = threading.Lock()
 _tipo_operacao = None  # None = livre; job = plotagem; demais = operacao manual/Home
+_detalhe_operacao = ""
 _geracao_operacao = 0
 _paradas_em_curso = 0
 _job_pausado = False
 
 
-def reservar_operacao(tipo, *, preservar_abortamento=False):
+def reservar_operacao(tipo, *, preservar_abortamento=False, detalhe=""):
     """Reserva unica; nao limpa abortamento durante outro worker/parada."""
-    global _tipo_operacao, _geracao_operacao, _job_pausado
+    global _tipo_operacao, _geracao_operacao, _job_pausado, _detalhe_operacao
     with _job_lock:
         if tipo is None or _tipo_operacao is not None or _paradas_em_curso:
             return False
         _geracao_operacao += 1
         _tipo_operacao = tipo
+        _detalhe_operacao = str(detalhe)
         _job_pausado = False
         if not preservar_abortamento:
             abortar_job_evento.clear()
@@ -4581,10 +4591,30 @@ def reservar_operacao(tipo, *, preservar_abortamento=False):
 
 
 def liberar_operacao():
-    global _tipo_operacao, _job_pausado
+    global _tipo_operacao, _job_pausado, _detalhe_operacao
     with _job_lock:
         _tipo_operacao = None
+        _detalhe_operacao = ""
         _job_pausado = False
+
+
+def obter_estado_reserva():
+    with _job_lock:
+        return {"operacao": _tipo_operacao, "detalhe": _detalhe_operacao if _tipo_operacao else "",
+                "paradas": _paradas_em_curso}
+
+
+def motivo_maquina_ocupada():
+    estado = obter_estado_reserva()
+    nomes = {"conexao_inicial": "conexao inicial GRBL", "job": "plotagem/teste XY",
+             "home": "Home XY", "manual": "comando manual", "manual_xy": "movimento manual XY"}
+    if estado["paradas"]:
+        return "Parada GRBL em andamento; aguarde a finalizacao."
+    tipo = estado["operacao"]
+    if tipo is None:
+        return "Operacao anterior terminou; solicite o comando novamente."
+    return "Maquina ocupada: " + nomes.get(tipo, str(tipo)) + (
+        " (" + estado["detalhe"] + ")" if estado["detalhe"] else "") + " em andamento."
 
 
 def iniciar_solicitacao_parada():
@@ -6774,6 +6804,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                               and not fora_dos_limites(*leitura.wpos[:2]))
             self._enviar_json({
                 "conexao_em_andamento": _tipo_operacao == "conexao_inicial",
+                "reserva": obter_estado_reserva(),
                 "serial_sincronizada": leitura.sincronizada,
                 "erro_serial": _grbl_global.erro_serial,
                 "status_recente": recente,
@@ -6832,8 +6863,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                      (acao == "ugs_cmd" and dados.get("cmd") == "ir_zero_trabalho") or
                      (acao == "terminal_cmd" and bool(re.search(r"\bG0?[01]\s+X", str(dados.get("cmd", "")).upper()))))
         consulta_status = acao == "terminal_cmd" and str(dados.get("cmd", "")).strip() == "?"
-        if not reservar_operacao("manual_xy" if manual_xy else "manual", preservar_abortamento=consulta_status):
-            self._enviar_json({"ok": False, "erro": "Maquina ocupada: finalize ou aborte o trabalho atual."}, 409)
+        detalhe = acao
+        if acao == "ugs_cmd":
+            detalhe = {"unlock": "desbloquear alarme", "ir_zero_trabalho": "retorno a origem"}.get(dados.get("cmd"), str(dados.get("cmd", "")))
+        elif acao == "terminal_cmd":
+            detalhe = "terminal GRBL"
+        if not reservar_operacao("manual_xy" if manual_xy else "manual", preservar_abortamento=consulta_status, detalhe=detalhe):
+            motivo = motivo_maquina_ocupada()
+            registrar_log(f"Acao {acao} recusada: {motivo}", "aviso")
+            self._enviar_json({"ok": False, "erro": motivo}, 409)
             return
         try:
             return self._executar_acao_com_erros(acao, dados)
@@ -7174,6 +7212,7 @@ def iniciar_conexao_grbl_background(grbl, porta, baud):
             registrar_log(f"Falha na conexao inicial GRBL: {exc}; interface permanece disponivel.", "erro")
         finally:
             liberar_operacao()
+            registrar_log("Conexao inicial finalizada; reserva da maquina liberada.", "info")
 
     worker = threading.Thread(target=conectar, name="conexao-inicial-grbl", daemon=True)
     try:
