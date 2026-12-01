@@ -291,7 +291,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             elif cmd in ("abort", "soft_reset"):
                 ok_parada = _grbl_global.parar_grbl()
-                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Home invalidado; confirme a parada fisica."
+                mensagem = ("Hold + Ctrl+X enviados ao GRBL. Confirme parada fisica; Home apenas para plotagem."
                             if ok_parada else
                             "Nao foi possivel enviar parada pela USB. ACIONE A PARADA ELETRICA.")
                 self._enviar_json({
@@ -313,6 +313,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self._enviar_json({"ok": False, "erro": "Teste Z interrompido ou bloqueado."}, 409)
                     return
             elif cmd == "seq_cabecote":
+                if (not _grbl_global.capturar_posicao().home_xy_referenciado
+                        and dados.get("seguranca_confirmada") is not True):
+                    raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
                 if not acionar_sequencia_cabecote():
                     self._enviar_json({"ok": False, "erro": "Sequencia Z interrompida ou bloqueada."}, 409)
                     return
@@ -325,6 +328,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if (_tipo_operacao == "job"):
                 self._enviar_json({"ok": False, "erro": "Z manual bloqueado durante job."})
                 return
+            if (acao == "testar_z" and not _grbl_global.capturar_posicao().home_xy_referenciado
+                    and dados.get("seguranca_confirmada") is not True):
+                raise ValueError("Confirme cabecote livre e parada eletrica antes do teste fisico Z sem Home.")
             nv = int(dados.get("nivel", 1))
             if acao == "testar_gpio_isolado":
                 registrar_log("Teste eletrico GPIO: alimentacao dos atuadores deve estar isolada fisicamente.", "aviso")

@@ -274,7 +274,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="btn btn-emerald" onclick="iniciarJob()">▶ Iniciar</button>
         <button class="btn btn-amber" onclick="acaoUGS('hold')">❚❚ Pausar</button>
         <button class="btn btn-sky" onclick="acaoUGS('resume')">▶‖ Retomar</button>
-        <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; requer novo Home após a parada.">■ Abortar</button>
+        <button class="btn btn-rose" onclick="acaoUGS('abort')" title="Interrompe plotagem ou jog; Home necessário apenas para nova plotagem.">■ Abortar</button>
       </div>
 
       <div class="home-acoes">
@@ -329,6 +329,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label><input type="radio" name="jog-step" value="10">10</label>
         <label><input type="radio" name="jog-step" value="25">25</label>
       </div>
+      <div style="font-size:10px;color:var(--muted);">Sem Home: jog relativo até 25 mm/eixo, velocidade até 120 mm/min. Confira o percurso livre.</div>
       <div class="jog-container">
         <div class="jog-pad">
           <button class="jog-btn" onclick="jog(-1, 1)">↖</button>
@@ -369,7 +370,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <button class="gpio-btn" title="GPIO 24 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(7)">Z7</button>
         <button class="gpio-btn" title="GPIO 25 — teste elétrico isolado. Desligue fisicamente a alimentação dos atuadores antes de testar." onclick="testarNivelZ(8)">Z8</button>
       </div>
-      <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico na área Z, usando os pulsos configurados">Testar sequência Z1–Z8</button>
+      <button class="btn" style="width:100%;background:#581c87;border-color:#a855f7;" onclick="acaoUGS('seq_cabecote')" title="Teste físico Z usando os pulsos configurados. Confira a folga do cabeçote.">Testar sequência Z1–Z8</button>
       <div style="font-size:11px;font-weight:600;margin:12px 0 6px;">Tempos de acionamento</div>
       <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;">
         <label style="font-size:10px;">Ligado (ms)<input style="width:100%;" type="number" id="inp-on-ms" value="10" step="1" min="1" max="2000"></label>
@@ -812,7 +813,9 @@ async function acaoUGS(tipo) {
     }
     return;
   }
-  const resp = await apiPost('ugs_cmd', { cmd: tipo });
+  const testeZ = tipo === 'seq_cabecote' || tipo === 'teste_t';
+  if (testeZ && !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+  const resp = await apiPost('ugs_cmd', { cmd: tipo, seguranca_confirmada: testeZ });
   if (!resp.ok) alert(resp.erro || 'Comando nao executado.');
   atualizarStatus();
 }

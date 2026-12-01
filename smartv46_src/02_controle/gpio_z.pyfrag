@@ -144,7 +144,7 @@ def obter_estado_modo_z():
         "mensagem": {
             "simulacao": "GRBL e Z virtuais: GPIOs nao podem ser acionados.",
             "teste_xy": "GPIOs Z em repouso; acionamento preparado por operacao.",
-            "completo": "Z fisico habilitado: operar somente apos Home XY.",
+            "completo": "Z fisico habilitado para a operacao atual.",
             "desconectado": "GRBL desconectado; Z fisico bloqueado.",
             "inconsistente": "Modo de simulacao e conexao fisica inconsistentes; Z bloqueado.",
         }[modo],
@@ -197,8 +197,8 @@ def inicializar_gpio_z():
         return True
 
 
-def habilitar_z_fisico():
-    """Arma Z apenas com CNC realmente conectada, Home XY valido e Idle confirmado."""
+def habilitar_z_fisico(*, manual=False):
+    """Arma Z em Idle; Home e obrigatorio para plotagem, nao para teste manual."""
     global MODO_Z_FISICO_HABILITADO
     with trava_gpio_z:
         grbl = globals().get("_grbl_global")
@@ -208,8 +208,8 @@ def habilitar_z_fisico():
                 or str(getattr(grbl, "porta_atual", "")).upper() == "SIMULADO"
                 or SIMULADO):
             return False, "Z fisico proibido sem conexao GRBL fisica nao simulada."
-        if not grbl.capturar_posicao().home_xy_referenciado:
-            return False, "Execute Home XY por chaves antes de habilitar Z fisico."
+        if not manual and not grbl.capturar_posicao().home_xy_referenciado:
+            return False, "Execute Home XY por chaves antes da plotagem com Z."
         if not GPIO_DISPONIVEL or OutputDevice is None:
             return False, "Biblioteca/controlador GPIO indisponivel na Raspberry Pi."
         if abortar_job_evento.is_set():
@@ -217,8 +217,8 @@ def habilitar_z_fisico():
         status, leitura = obter_status_xy_para_z(grbl)
         if not status:
             return False, "Z nao habilitado: GRBL sem resposta completa ao '?'; ausencia de Pn em status valido e normal."
-        if not status.startswith("<Idle") or leitura.ultimo_status_raw != status or not grbl.posicao_trabalho_confirmada(leitura):
-            return False, f"GRBL precisa confirmar Idle e posicao referenciada para habilitar Z ({status})."
+        if not leitura_idle_z(grbl, status, leitura) or (not manual and not grbl.posicao_trabalho_confirmada(leitura)):
+            return False, f"GRBL precisa confirmar Idle para habilitar Z ({status})."
         if any(p in pinos_ativos(status) for p in "XY"):
             return False, "Chaves X/Y acionadas: Z fisico nao habilitado."
         MODO_Z_FISICO_HABILITADO = True
@@ -226,7 +226,7 @@ def habilitar_z_fisico():
             MODO_Z_FISICO_HABILITADO = False
             _desligar_e_liberar_reles_z()
             return False, "Nao foi possivel inicializar fisicamente os reles Z."
-        return True, "Z armado em repouso; ciclo pode iniciar fora da area. Pulsos somente em pinos validados."
+        return True, "Z armado em repouso."
 
 def teste_xy_em_reposo_confirmado(grbl):
     """Somente o teste XY, sem movimento pendente ou estado inseguro."""
@@ -288,6 +288,14 @@ def consultar_status_para_z(grbl):
         return status, grbl.capturar_posicao()
 
 
+def leitura_idle_z(grbl, status, leitura):
+    return (status.startswith("<Idle") and leitura.estado == "IDLE"
+            and leitura.ultimo_status_raw == status and leitura.recente()
+            and leitura.sessao == grbl._serial_epoch and grbl._serial_sincronizada
+            and leitura.mpos_valido and not grbl._status_pendente
+            and grbl._comando_pendente is None)
+
+
 def obter_status_xy_para_z(grbl):
     """Reutiliza a publicacao Idle ja confirmada, se ainda valida.
     So consulta USB quando a leitura nao permite confirmar a posicao.
@@ -295,10 +303,7 @@ def obter_status_xy_para_z(grbl):
     """
     with grbl.lock:
         leitura = grbl.capturar_posicao()
-        if (leitura.estado == "IDLE"
-                and not grbl._status_pendente
-                and grbl._comando_pendente is None
-                and grbl.posicao_trabalho_confirmada(leitura)):
+        if leitura_idle_z(grbl, leitura.ultimo_status_raw, leitura):
             return leitura.ultimo_status_raw, leitura
     return consultar_status_para_z(grbl)
 
@@ -314,17 +319,21 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if modo == "teste_xy":
         return False, "GPIOs Z nao preparados para esta operacao."
     grbl = globals()["_grbl_global"]
-    if not grbl.capturar_posicao().home_xy_referenciado:
-        return False, "Home XY nao referenciado: Z bloqueado."
+    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
+    if plotagem and not grbl.capturar_posicao().home_xy_referenciado:
+        return False, "Home XY nao referenciado: Z bloqueado para plotagem."
     status, leitura = obter_status_xy_para_z(grbl)
     if not status:
         return False, "Z bloqueado: GRBL sem resposta completa ao '?'; nao e necessario existir campo Pn."
-    if not status.startswith("<Idle") or leitura.ultimo_status_raw != status:
+    if not leitura_idle_z(grbl, status, leitura):
         return False, f"Bloqueado: GRBL nao confirmou Idle ({status})."
     if any(p in pinos_ativos(status) for p in "XY"):
         return False, "Fim de curso X/Y acionado; Z bloqueado."
-    # O Home referenciado e as coordenadas validas substituem a confirmacao visual.
-    plotagem = (_tipo_operacao == "job") or alvo_xy is not None
+    # Sem Home, o teste manual depende de bancada livre; nunca autoriza plotagem.
+    if not plotagem and not leitura.home_xy_referenciado:
+        if abortar_job_evento.is_set():
+            return False, "Z bloqueado: operacao abortada."
+        return True, ""
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
@@ -351,7 +360,7 @@ def preparar_teste_manual_z(alvo_xy=None):
     try:
         if (alvo_xy is None and _tipo_operacao != "job"
                 and obter_modo_z_efetivo() == "teste_xy"):
-            ok, motivo = habilitar_z_fisico()
+            ok, motivo = habilitar_z_fisico(manual=True)
             if not ok:
                 yield False, motivo
                 return

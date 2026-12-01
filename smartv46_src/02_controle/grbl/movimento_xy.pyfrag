@@ -11,17 +11,24 @@
             return False, "Confirme a bancada e selecione deslocamento e velocidade permitidos.", None
         if distancia == 10.0 and (direcao.startswith("XY") or feed > 60):
             return False, "Teste de 10 mm: selecione apenas um eixo e velocidade de 30 ou 60 mm/min.", None
-        if not reservar_operacao("manual"):
+        delta = tuple(v * distancia for v in sentidos[direcao])
+        return self._jog_nativo_limitado(delta, feed, diagnostico=True)
+
+    def _jog_nativo_limitado(self, delta, feed, *, diagnostico=False):
+        """Jog relativo em MPos; nunca cria origem de trabalho."""
+        if diagnostico and not reservar_operacao("manual"):
             return False, "Maquina ocupada.", None
         tentou = False
         try:
-            if (SIMULADO or self.modo_simulacao or not self.conexao_real or not self.ser
-                    or not getattr(self.ser, "is_open", False)):
-                raise RuntimeError("Diagnostico fisico exige GRBL real conectado.")
+            if (not self.ser or not getattr(self.ser, "is_open", False)
+                    or (diagnostico and (SIMULADO or self.modo_simulacao or not self.conexao_real))
+                    or (not diagnostico and (self.conexao_real == self.modo_simulacao or (SIMULADO and self.conexao_real)))):
+                raise RuntimeError("Conexao GRBL indisponivel ou inconsistente.")
             bloquear_z_fisico("Diagnostico fisico XY")
             if z_em_execucao.is_set():
                 raise RuntimeError("Z em acionamento; teste bloqueado.")
-            self.invalidar_home_xy("Diagnostico fisico XY; novo Home necessario.")
+            if diagnostico:
+                self.invalidar_home_xy("Diagnostico fisico XY; Home necessario apenas para plotagem.")
             with self.lock:
                 status = self._status_parado_nolock()
             leitura = self.capturar_posicao()
@@ -34,9 +41,8 @@
             if not ok or float(cfg.get("$13", "nan")) != 0:
                 raise RuntimeError("Nao foi possivel confirmar unidades em mm: " + str(detalhe))
             passos = [float(cfg.get(k, "nan")) for k in ("$100", "$101")]
-            if any(not math.isfinite(v) or v <= 0 or v * distancia < 5 for v in passos):
+            if any(not math.isfinite(v) or v <= 0 or v * max(abs(d) for d in delta) < 5 for v in passos):
                 raise RuntimeError("Resolucao de passos/mm insuficiente ou invalida.")
-            delta = tuple(v * distancia for v in sentidos[direcao])
             tol = tuple(max(0.002, 1.5/v + 0.001) for v in passos)
             status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
             leitura = self.capturar_posicao()
@@ -65,7 +71,7 @@
                                              contato_home=supervisionar)
             if not ok:
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
-            prazo = time.monotonic() + math.hypot(*delta)*60/feed + 3.0
+            prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
@@ -81,9 +87,10 @@
                     if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
                         raise RuntimeError("Idle sem deslocamento MPos esperado.")
                     self._home_movimento_pendente = False
-                    self.invalidar_home_xy("Diagnostico concluido; novo Home necessario.")
-                    registrar_log("Diagnostico XY: deslocamento MPos " + str(atual), "info")
-                    return True, "Jog concluido. Confira o movimento fisico; Home continua invalido.", list(atual)
+                    if diagnostico:
+                        self.invalidar_home_xy("Diagnostico concluido; Home necessario apenas para plotagem.")
+                    registrar_log("Jog XY: deslocamento MPos " + str(atual), "info")
+                    return True, "Jog concluido. Home necessario apenas para plotagem.", list(atual)
             raise RuntimeError("Prazo de diagnostico esgotado.")
         except Exception as exc:
             detalhe = str(exc)
@@ -92,12 +99,27 @@
                     detalhe += " Falha de parada USB; ACIONE A PARADA ELETRICA."
                 else:
                     detalhe += " Parada serial solicitada; confirme a parada fisica."
-            self.invalidar_home_xy("Diagnostico XY interrompido; novo Home necessario.")
+            if diagnostico or tentou:
+                self.invalidar_home_xy("Jog XY interrompido; Home necessario apenas para plotagem.")
             return False, detalhe, None
         finally:
-            liberar_operacao()
+            if diagnostico:
+                liberar_operacao()
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
+        if not self.capturar_posicao().home_xy_referenciado:
+            # Sem origem, apenas deslocamentos relativos limitados e supervisionados.
+            try:
+                dx, dy = float(dx), float(dy)
+                vel = float(FEED_RATE if feed is None else feed)
+            except (TypeError, ValueError, OverflowError):
+                return False, "Jog: passo ou velocidade invalida."
+            if (not all(math.isfinite(v) for v in (dx, dy, vel))
+                    or not 0 < max(abs(dx), abs(dy)) <= 25 or not 0 < vel <= FEED_MAX_MM_MIN):
+                return False, "Jog sem Home: passo maximo de 25 mm por eixo e feed valido."
+            delta = xy_logico_grbl(dx, dy)
+            ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
+            return ok, detalhe
         ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
         return ok, detalhe or estado
 

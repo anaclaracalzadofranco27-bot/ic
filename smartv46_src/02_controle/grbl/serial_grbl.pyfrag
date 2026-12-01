@@ -217,7 +217,7 @@ class ControladorGRBL:
             self._status_pendente = False
             self.erro_serial = str(motivo)
             self.invalidar_home_xy(self.erro_serial, estado_grbl="SERIAL DESSINCRONIZADA")
-        registrar_log(self.erro_serial + " Use Reiniciar GRBL e refaca Home.", "erro")
+        registrar_log(self.erro_serial + " Verifique USB/alimentacao e restabeleca a comunicacao. Home apenas para plotagem.", "erro")
 
     def _registrar_banner_nolock(self, linha, epoch):
         with self._write_lock:
@@ -226,7 +226,7 @@ class ControladorGRBL:
             self._nova_sessao_serial_nolock(sincronizada=True)
             self.config_eeprom = {}
             self.erro_serial = ""
-            self.invalidar_home_xy("GRBL inicializado/reiniciado; execute Home.", estado_grbl="RESET")
+            self.invalidar_home_xy("GRBL inicializado/reiniciado; Home apenas para plotagem.", estado_grbl="RESET")
         registrar_terminal("RX", linha, "ok")
         return True
 
@@ -642,7 +642,7 @@ class ControladorGRBL:
     def _pode_recuperar_status_parado(self, pre_home=False):
         # pre_home so e usado antes do primeiro comando de movimento da busca.
         contexto = (_tipo_operacao == "home" or _tipo_operacao is None) if pre_home else (
-            _tipo_operacao in (None, "manual") and not self.home_xy_estado.get("ativo"))
+            _tipo_operacao in (None, "manual", "manual_xy") and not self.home_xy_estado.get("ativo"))
         return (_tipo_operacao != "job" and not _paradas_em_curso
                 and contexto and self.capturar_posicao().ultimo_status_raw.startswith(("<Idle", "<Alarm")))
 
@@ -757,11 +757,11 @@ class ControladorGRBL:
                                 return False, "Diagnostico cancelado."
                             self._status_pendente = False
                             self._invalidar_leitura_posicao()
-                        sufixo = ("abortamento mantido; nao autoriza movimento. Novo Home obrigatorio."
+                        sufixo = ("abortamento mantido; nao autoriza movimento. Home apenas para plotagem."
                                    if abortado else "serial nao sincronizada; nao autoriza movimento. Reinicie GRBL.")
                         return True, linha + " [diagnostico bruto; " + sufixo + "]"
                 if banner_recebido:
-                    return True, "Banner recebido; status ainda pendente. Novo Home obrigatorio."
+                    return True, "Banner recebido; status ainda pendente. Home apenas para plotagem."
                 return False, "Sem resposta ao '?' enviado diretamente; " + (self.erro_serial or "confira USB/alimentacao.") + " Movimento bloqueado."
             except Exception as exc:
                 return False, "Falha no diagnostico USB: " + str(exc) + ". Movimento bloqueado."

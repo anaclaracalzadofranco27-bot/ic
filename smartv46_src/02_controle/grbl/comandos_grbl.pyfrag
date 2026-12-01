@@ -170,7 +170,7 @@
                 return falha("Comando cancelado antes do envio.", ComandoXYNaoEnviado)
             if not self._serial_sincronizada:
                 if home_epoch is not None or not self._garantir_sessao_nolock(2.5):
-                    return falha(self.erro_serial or "Serial dessincronizada. Reinicie GRBL e refaca Home.")
+                    return falha(self.erro_serial or "Serial dessincronizada. Restabeleca comunicacao GRBL; Home apenas para plotagem.")
             if ajuste_grbl:
                 if _tipo_operacao not in (None, "manual") or _paradas_em_curso:
                     return falha("Ajuste GRBL indisponivel durante movimento, Home ou job.", ComandoXYNaoEnviado)
@@ -278,7 +278,7 @@
                         break
                     if linha.startswith("Grbl "):
                         self._registrar_banner_nolock(linha, epoch)
-                        return falha("GRBL reiniciou durante comando; refaca Home.")
+                        return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
                     if linha.startswith("<"):
                         if leitura_xy is not None and any(p in pinos_ativos(linha) for p in "XY"):
                             self._falha_protocolo_nolock("Fim de curso XY durante ACK de movimento: " + linha, epoch)
