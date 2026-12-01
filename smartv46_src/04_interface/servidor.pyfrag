@@ -134,9 +134,38 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self._enviar_json({"erro": "Rota nao encontrada"}, 404)
 
+    def _motivo_requisicao_externa(self):
+        """Aceita somente o painel servido por este processo (mesma origem).
+        Bloqueia CSRF e DNS rebinding: outra pagina aberta no navegador nao
+        consegue enviar comandos para a maquina.
+        """
+        if urllib.parse.urlparse(self.path).path != "/api/action":
+            return 404, "Rota nao encontrada"
+        tipo = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if tipo != "application/json":
+            return 415, "Content-Type deve ser application/json."
+        porta = self.server.server_address[1]
+        locais = {f"127.0.0.1:{porta}", f"localhost:{porta}"}
+        if self.headers.get("Host", "").strip().lower() not in locais:
+            return 403, "Host nao autorizado."
+        origem = self.headers.get("Origin")
+        if origem is not None and origem.strip().lower() not in {"http://" + h for h in locais}:
+            return 403, "Origem nao autorizada."
+        return None
+
     def do_POST(self):
         global _job_pausado, MODO_PROFUNDIDADE
-        tamanho = int(self.headers.get("Content-Length", 0))
+        recusa = self._motivo_requisicao_externa()
+        if recusa is not None:
+            status, motivo = recusa
+            registrar_log(f"Requisicao POST recusada: {motivo}", "aviso")
+            self._enviar_json({"ok": False, "erro": motivo}, status)
+            return
+        try:
+            tamanho = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._enviar_json({"ok": False, "erro": "Content-Length invalido."}, 400)
+            return
         if tamanho > 6_000_000:
             self._enviar_json({"ok": False, "erro": "Requisicao maior que 6 MB."}, 413)
             return

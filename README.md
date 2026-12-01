@@ -134,7 +134,9 @@ A interface nao possui comando para redefinir a origem da grade pela posicao atu
 
 ### Diagnostico eletrico isolado dos GPIOs
 
-Os botoes individuais GPIO 1 a 8 da secao Cabecote Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. Os comandos de teste fisico `testar_z`, TESTE_Z e SEQ_Z continuam sujeitos a geometria; nenhuma flag dispensa geometria em um job de plotagem.
+Os botoes individuais GPIO 1 a 8 da secao Cabecote Z solicitam `testar_gpio_isolado`, sem exigir a janela de plotagem nem o centro de um pino. Use exclusivamente com a alimentacao dos atuadores fisicamente isolada; o programa nao possui sensor que comprove essa condicao. O teste aciona a saida eletrica real, nao e simulacao. O controle XY parado, abortamento, modo real/simulado e limites dos pulsos permanecem. O teste fisico `testar_z` continua sujeito a geometria; nenhuma flag dispensa geometria em um job de plotagem. O terminal integrado nao aciona Z: Z1..Z8, TESTE_Z, T e SEQ_Z sao recusados e o acionamento fica somente nos botoes da secao Cabecote Z.
+
+O servidor aceita POST somente em `/api/action`, com `Content-Type: application/json`, `Host` igual a `127.0.0.1:<porta>` ou `localhost:<porta>` e, quando enviado, `Origin` da mesma origem. Outra pagina aberta no navegador nao consegue enviar comandos para a maquina.
 
 Recuos do Home atualizados para X=2 mm e Y=6 mm. A origem G54 continua sendo definida depois dos recuos e da liberacao das chaves. Na calibracao da bancada, ajuste os recuos para centralizar o primeiro pino.
 
