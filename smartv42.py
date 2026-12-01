@@ -177,6 +177,8 @@ TENTATIVAS_STATUS_PARADO = 5
 TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta em movimento XY
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
+JANELA_RESET_DUPLICADO_S = 1.0  # Abortar repetido antes do banner nao reenvia Ctrl+X
+JANELA_DRENAGEM_BANNER_S = 0.25  # descarta banner/ACK atrasado logo apos um banner
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
@@ -1795,6 +1797,7 @@ class ControladorGRBL:
         self._home_epoch = None
         self._home_movimento_pendente = False
         self._diagnostico_xy_cancelado = False  # Pausar no diagnostico XY envia 0x85
+        self._ultimo_reset_ts = None  # ultimo Ctrl+X escrito por parar_grbl
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
@@ -2021,8 +2024,26 @@ class ControladorGRBL:
             self.config_eeprom = {}
             self.erro_serial = ""
             self.invalidar_home_xy("GRBL inicializado/reiniciado; Home apenas para plotagem.", estado_grbl="RESET")
+            epoch_novo = self._serial_epoch
         registrar_terminal("RX", linha, "ok")
+        self._drenar_apos_banner_nolock(epoch_novo)
         return True
+
+    def _drenar_apos_banner_nolock(self, epoch):
+        """Descarta por ate 250 ms o que chegar logo apos um banner (banner
+        de reset repetido, ACK ou report atrasado). Nenhum comando foi enviado
+        na nova sessao, entao nada disso pertence a ela. Para imediatamente
+        se outra parada abrir nova sessao."""
+        limite = time.perf_counter() + JANELA_DRENAGEM_BANNER_S
+        while self.ser and epoch == self._serial_epoch and time.perf_counter() < limite:
+            try:
+                extra = self._ler_linha_nolock(limite)
+            except ValueError as exc:
+                registrar_terminal("RX", f"Apos banner (descartado): {exc}", "aviso")
+                continue
+            if not extra:
+                break
+            registrar_terminal("RX", "Apos banner (descartado): " + extra, "aviso")
 
     def _aguardar_grbl_pronto_nolock(self, timeout=TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=False):
         """Banner delimita nova sessao, sem comandos de teste."""
@@ -2412,7 +2433,7 @@ class ControladorGRBL:
         return ""
 
     def _ler_status_nolock(self, timeout=None, diagnostico_parado=False,
-                            prazo_apos_envio=False, prazo_absoluto=None):
+                            prazo_apos_envio=False, prazo_absoluto=None, prazo_pendente_s=None):
         timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
         # O ultimo report nao desaparece ao iniciar outra consulta.
         # Falha efetiva invalida a leitura para execucao; a ultima WPos
@@ -2436,8 +2457,10 @@ class ControladorGRBL:
         try:
             if self._status_pendente:
                 # Em diagnostico parado, um report pendente pode estar apenas
-                # atrasado. Aproveita o prazo completo antes de sondar $G.
-                prazo_anterior = limite
+                # atrasado. Aproveita o prazo completo antes de sondar $G,
+                # exceto quando o chamador limita essa espera (terminal '?').
+                prazo_anterior = (limite if prazo_pendente_s is None
+                                  else min(limite, time.perf_counter()+prazo_pendente_s))
                 anterior = self._receber_status_nolock(prazo_anterior, epoch, publicar=False, diagnostico_parado=diagnostico_parado)
                 if not anterior or (anterior.startswith(("ALARM", "<Alarm")) and
                         not (diagnostico_parado and anterior.startswith("<Alarm|"))):
@@ -2634,7 +2657,7 @@ class ControladorGRBL:
                 return False
             return self._recuperar_status_parado_nolock(self._serial_epoch, cancelar_jog=True)
 
-    def _status_parado_nolock(self, pre_home=False):
+    def _status_parado_nolock(self, pre_home=False, prazo_pendente_s=None):
         """Caminho unico de diagnostico/preparacao, sem tres esperas iguais.
 
         Se houver report pendente, recupera a fronteira serial antes de
@@ -2650,7 +2673,7 @@ class ControladorGRBL:
                    if pre_home and self.capturar_posicao().ultimo_status_raw.startswith("<Idle|")
                    and not self._status_pendente and self._comando_pendente is None
                    else TIMEOUT_STATUS_PARADO_S)
-        st = self._ler_status_nolock(timeout, diagnostico_parado=True)
+        st = self._ler_status_nolock(timeout, diagnostico_parado=True, prazo_pendente_s=prazo_pendente_s)
         if st and not self._status_pendente and not st.startswith("<Alarm:"):
             return st
         if (self._serial_sincronizada and self._status_pendente
@@ -2716,7 +2739,10 @@ class ControladorGRBL:
             # Depois do abortamento, apenas leitura realtime bruta. Nao limpa
             # o evento, nao inicia sondagem $G e nao publica posicao utilizavel.
             if not abortado and (self._serial_sincronizada or self._aguarda_banner):
-                st = self._status_parado_nolock()
+                # Report deixado pendente pelo painel: espera no maximo 250 ms
+                # por ele e segue para a recuperacao parada ($G + reports),
+                # sem segurar a porta por 60 s.
+                st = self._status_parado_nolock(prazo_pendente_s=JANELA_STATUS_ATRASADO_S)
                 if st:
                     return True, st
             if self._serial_sincronizada and not abortado:
@@ -3073,12 +3099,29 @@ class ControladorGRBL:
                 # Diferencia reset apos report perdido de reset com ACK
                 # de linha incerto. Neste ultimo caso banner continua obrigatorio.
                 incerto = self._exige_banner_reset or self._comando_pendente is not None
+                # Segundo Abortar (clique duplo) antes do banner do primeiro:
+                # o reset ja foi escrito; outro Ctrl+X geraria um banner extra
+                # e desalinharia os ACKs dos comandos seguintes.
+                reset_recente = (self._aguarda_banner and self._ultimo_reset_ts is not None
+                                 and time.perf_counter()-self._ultimo_reset_ts < JANELA_RESET_DUPLICADO_S)
+                sem_banner_anterior = self._reset_sem_banner_permitido
                 self._nova_sessao_serial_nolock(sincronizada=False, exige_banner=incerto)
                 self.erro_serial = "Parada solicitada; aguardando novo banner GRBL."
                 self.invalidar_home_xy("Abortar/Reset GRBL: nova sessao serial")
                 porta = self.ser
                 if porta is None:
                     falhas.append("GRBL desconectado")
+                elif reset_recente:
+                    try:
+                        enviados = porta.write(b"!")
+                        if enviados is not None and enviados != 1:
+                            falhas.append("escrita parcial")
+                    except Exception as exc:
+                        falhas.append(str(exc))
+                    # Continua aguardando o banner do reset ja enviado.
+                    self._aguarda_banner = True
+                    self._reset_sem_banner_permitido = sem_banner_anterior and not incerto
+                    registrar_terminal("RT", "Abortar repetido: reset anterior ainda sem banner; Ctrl+X nao reenviado.", "aviso")
                 else:
                     for dado in (b"!", b"\x18"):
                         try:
@@ -3088,6 +3131,7 @@ class ControladorGRBL:
                             elif dado == b"\x18":
                                 self._aguarda_banner = True
                                 self._reset_sem_banner_permitido = not incerto
+                                self._ultimo_reset_ts = time.perf_counter()
                         except Exception as exc:
                             falhas.append(str(exc))
             if falhas:
@@ -3281,6 +3325,17 @@ class ControladorGRBL:
                             continue
                         break
                     if tipo_linha == "banner":
+                        if enviado:
+                            # A linha ja foi escrita: o banner pode ser de um
+                            # reset anterior ainda no buffer, e o GRBL pode
+                            # executar e confirmar esta linha depois. Sessao
+                            # incerta; exige novo reset em vez de atribuir o
+                            # proximo ACK ao comando errado.
+                            enviado = False
+                            self._falha_protocolo_nolock(
+                                f"Banner GRBL recebido apos enviar '{cmd_limpo}'; resultado incerto. "
+                                "Clique em Reiniciar GRBL antes de continuar.", epoch)
+                            return falha("GRBL reiniciou durante comando; resultado incerto. Clique em Reiniciar GRBL. Home apenas para plotagem.")
                         self._registrar_banner_nolock(linha, epoch)
                         return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
                     if tipo_linha == "status":
