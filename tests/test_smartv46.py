@@ -2300,6 +2300,35 @@ class SmartV46Tests(unittest.TestCase):
             self.assertEqual(status,'')
             consulta.assert_called_once_with(grbl)
 
+    def test_z_manual_recupera_status_perdido_sem_movimento(self):
+        import threading,time
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'_grbl_global',grbl), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'STATUS_INTERVALO_MIN_S',0.01), patch.object(m,'JANELA_TENTATIVA_STATUS_Z_S',0.10), patch.object(m,'JANELA_STATUS_ATRASADO_S',0.02):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            grbl.ser.perder_proximos_status=1
+            inicio=time.monotonic()
+            with patch.object(grbl.ser,'write',wraps=grbl.ser.write) as escrever:
+                status,leitura=m.consultar_status_para_z(grbl)
+                self.assertTrue(m.leitura_idle_z(grbl,status,leitura))
+                dados=[c.args[0] for c in escrever.call_args_list]
+                self.assertGreaterEqual(dados.count(b'?'),2)
+                self.assertTrue(all(d==b'?' for d in dados),dados)
+            self.assertLess(time.monotonic()-inicio,2)
+
+    def test_z_manual_sem_idle_nao_aceita_pulso(self):
+        import threading
+        grbl=m.ControladorGRBL()
+        with patch.object(m,'SIMULADO',False), patch.object(m,'abortar_job_evento',threading.Event()), patch.object(m,'_job_pausado',False), patch.object(m,'_paradas_em_curso',0), patch.object(m,'_tipo_operacao','manual'), patch.object(m,'TIMEOUT_STATUS_PARADO_S',0.12):
+            self.assertTrue(grbl.conectar('SIMULADO'))
+            report='<Jog|MPos:0,0,0>'
+            def ler(*args,**kwargs):
+                grbl._parse_status(report)
+                return report
+            with patch.object(grbl,'_ler_status_nolock',side_effect=ler):
+                status,leitura=m.consultar_status_para_z(grbl)
+                self.assertFalse(m.leitura_idle_z(grbl,status,leitura))
+                self.assertEqual(status,'')
+
     def test_consulta_z_sem_campo_pn_com_status_valido(self):
         import threading
         grbl=m.ControladorGRBL()

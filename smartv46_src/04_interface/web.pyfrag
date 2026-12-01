@@ -812,7 +812,10 @@ async function acaoUGS(tipo) {
     return;
   }
   const testeZ = tipo === 'seq_cabecote' || tipo === 'teste_t';
-  if (testeZ && !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+  if (testeZ) {
+    if (testeZEmCurso || !confirm('Cabeçote livre, ninguém na área de acionamento e parada elétrica disponível?')) return;
+    return executarTesteZ('ugs_cmd',{cmd:tipo,seguranca_confirmada:true},'Teste sequência Z');
+  }
   const resp = await apiPost('ugs_cmd', { cmd: tipo, seguranca_confirmada: testeZ });
   if (!resp.ok) alert(resp.erro || 'Comando nao executado.');
   atualizarStatus();
@@ -845,9 +848,32 @@ async function testarXY44(){
   const r=await apiPost('testar_trajetoria_xy',{});if(!r.ok)alert(r.erro);atualizarStatus();
 }
 
+let testeZEmCurso = false;
+let textoTesteZ = '';
+function atualizarBotoesTesteZ(ocupado) {
+  document.querySelectorAll('#sec-z .gpio-btn, #sec-z button[onclick*="seq_cabecote"]').forEach(b => b.disabled = ocupado);
+}
+async function executarTesteZ(acao, dados, descricao) {
+  if (testeZEmCurso) return;
+  testeZEmCurso = true;
+  textoTesteZ = descricao + ' — aguardando repouso XY / execução';
+  atualizarBotoesTesteZ(true);
+  document.getElementById('estado-modo-z').textContent = textoTesteZ;
+  try {
+    const r = await apiPost(acao,dados);
+    if (!r.ok) alert('Falha no acionamento Z: ' + ((r.info && r.info.erro) || r.erro || 'consulte os logs'));
+  } catch (e) {
+    alert('Sem confirmação do teste Z. Verifique o estado antes de repetir.');
+  } finally {
+    testeZEmCurso = false;
+    textoTesteZ = '';
+    atualizarBotoesTesteZ(false);
+    atualizarStatus();
+  }
+}
 async function testarNivelZ(nv) {
-  const resultado = await apiPost('testar_gpio_isolado', { nivel: nv });
-  if (!resultado.ok) alert('Falha no acionamento Z: ' + ((resultado.info && resultado.info.erro) || resultado.erro || 'consulte os logs'));
+  if (testeZEmCurso) return;
+  await executarTesteZ('testar_gpio_isolado',{nivel:nv},'Teste Z'+nv);
 }
 
 async function salvarConfigCabecote() {
@@ -1246,7 +1272,10 @@ async function atualizarStatus() {
         inconsistente: 'Falha de modo — Z bloqueado'
       };
       const el = document.getElementById('estado-modo-z');
-      el.textContent = nomesModo[st.modo_z.modo] || st.modo_z.mensagem;
+      const testeServidor = st.reserva?.operacao === 'manual' &&
+        ['testar_z','testar_gpio_isolado','seq_cabecote','teste_t'].includes(st.reserva.detalhe);
+      el.textContent = testeZEmCurso ? textoTesteZ : testeServidor ? 'Teste Z em andamento' : (nomesModo[st.modo_z.modo] || st.modo_z.mensagem);
+      atualizarBotoesTesteZ(testeZEmCurso || testeServidor);
       el.style.color = st.modo_z.fisico_habilitado ? '#fbbf24' : '#38bdf8';
     }
 

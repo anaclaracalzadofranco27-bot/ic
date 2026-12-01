@@ -758,7 +758,8 @@ class ControladorGRBL:
 
     def renovar_consulta_status_home(self, epoch, prazo):
         """Trata o report pendente sem repetir nenhum Jog ou ACK.
-        Preserva fragmentos e entrega contatos/estados inseguros ao Home.
+        Compartilhado por Home e teste manual Z; preserva fragmentos e
+        entrega contatos/estados inseguros ao chamador.
         """
         with self.lock:
             try:
@@ -782,7 +783,7 @@ class ControladorGRBL:
                             self._status_pendente = False
                 return ""
             except Exception as exc:
-                self._falha_protocolo_nolock("Falha recuperando status Home: " + str(exc), epoch)
+                self._falha_protocolo_nolock("Falha recuperando status Home/Z: " + str(exc), epoch)
                 return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
