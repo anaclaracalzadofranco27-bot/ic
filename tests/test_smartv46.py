@@ -346,7 +346,7 @@ class SmartV46Tests(unittest.TestCase):
         self.assertNotIn("alterarPreferenciaGcode", html)
         self.assertIn("seletorProf.disabled = false", html)
         self.assertIn("if (!imagemIAAtiva) return", html)
-        self.assertIn("modo_profundidade: modo, processamento", html)
+        self.assertIn("modo_profundidade: modo, niveis_cinza, processamento", html)
         for opcao in ("distancia", "luminancia", "binario"):
             self.assertIn(f'<option value="{opcao}">', html)
         handler = Mock()
