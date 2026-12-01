@@ -175,6 +175,9 @@ TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta 
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
+# Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
+# Nao e timeout de movimento nem limite para receber respostas GRBL.
+JANELA_BANNER_INICIAL_S = 0.20
 
 
 class ComandoXYNaoEnviado(str):
@@ -1805,10 +1808,27 @@ class ControladorGRBL:
                     return False
 
             t0 = time.perf_counter()
-            sincronizou = self._aguardar_grbl_pronto_nolock(TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=True)
+            # Uma placa ja ligada pode nao emitir banner ao abrir USB.
+            # Escuta breve, depois sonda sem movimento; o prazo longo de
+            # banner permanece se ha transacao anterior incerta.
+            janela = (min(JANELA_BANNER_INICIAL_S, TIMEOUT_BOOT_GRBL_S)
+                      if self._inicio_sem_banner_permitido else TIMEOUT_BOOT_GRBL_S)
+            sincronizou = self._aguardar_grbl_pronto_nolock(janela, interromper_se_abortado=True)
             if not sincronizou and self._inicio_sem_banner_permitido and not operacao_cancelada():
-                registrar_log("Sem banner de partida; consultando GRBL ja inicializado (? e $G).", "info")
-                sincronizou = self._sincronizar_inicio_sem_banner_nolock()
+                # Nao interrompe uma linha de inicializacao ja em recepcao.
+                if self._rx_buffer:
+                    sincronizou = self._aguardar_grbl_pronto_nolock(
+                        TIMEOUT_BOOT_GRBL_S, interromper_se_abortado=True)
+                if not sincronizou and self._inicio_sem_banner_permitido and not operacao_cancelada():
+                    registrar_log("Sem banner imediato; consultando GRBL ja inicializado (? e $G).", "info")
+                    sincronizou = self._sincronizar_inicio_sem_banner_nolock()
+                    # Banner pode chegar durante a sondagem. Ele delimita
+                    # nova sessao; preparar_grbl ainda exige status fresco.
+                    sincronizou = sincronizou or (self._serial_sincronizada and not operacao_cancelada())
+            elif (not sincronizou and self._aguarda_banner and self._exige_banner_reset
+                  and janela < TIMEOUT_BOOT_GRBL_S and not operacao_cancelada()):
+                sincronizou = self._aguardar_grbl_pronto_nolock(
+                    TIMEOUT_BOOT_GRBL_S-janela, interromper_se_abortado=True)
             self._inicio_sem_banner_permitido = False
             if not sincronizou:
                 if self._aguarda_banner:
