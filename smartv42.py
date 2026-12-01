@@ -62,7 +62,7 @@ FEED_MAX_MM_MIN = 20000.0
 # Chaves, alarmes e Abortar continuam tratados assim que detectados.
 PRAZO_RESPOSTA_GRBL_S = 60.0
 # Tolerancias distintas: estabilidade na recuperacao nao define precisao da grade.
-TOL_RECUPERACAO_SERIAL_MM = 0.5
+TOL_RECUPERACAO_SERIAL_MM = 1.0
 TOL_COERENCIA_REPORT_MM = 0.01
 TOL_WCO_HOME_MM = 0.02
 LIMITE_BUFFER_RX_BYTES = 64 * 1024
@@ -134,13 +134,16 @@ XY_Y_MIN, XY_Y_MAX = 0.0, 177.7
 # A janela ativa determina onde Z pode atuar; o envelope limita sua edicao.
 AREA_Z_MAXIMA = (XY_X_MIN, XY_X_MAX, XY_Y_MIN, XY_Y_MAX)
 # Margem apenas no planejamento automatico, nunca expande a area real Z.
-TOL_POSICAO_XY_MM = 0.20
+TOL_POSICAO_XY_MM = 1.0
+# Alinhamento do atuador e janela sao independentes da chegada XY.
+TOL_ALVO_Z_MM = 0.20
+IDADE_MAX_STATUS_EXECUCAO_S = 3.0
 TOL_ENVELOPE_ATUAL_XY_MM = 0.20  # tolerancia da posicao inicial, nao amplia o alvo
 MAX_DIVERGENCIAS_IDLE_XY = 3
 TIMEOUT_TRANSICAO_HOLD_XY_S = PRAZO_RESPOSTA_GRBL_S  # transicao de pausa/retomada, com reports atuais
 MAX_REVALIDACOES_XY = 1
 TOL_CENTRO_PINO_MM = 0.35
-MARGEM_PLOTAGEM_MM = TOL_POSICAO_XY_MM + 0.05
+MARGEM_PLOTAGEM_MM = TOL_ALVO_Z_MM + 0.05
 
 TIMEOUT_OK_GRBL = PRAZO_RESPOSTA_GRBL_S
 TIMEOUT_IDLE_GRBL = PRAZO_RESPOSTA_GRBL_S
@@ -856,7 +859,7 @@ def validar_conexao_fisica_z(alvo_xy=None, teste_eletrico=False):
     if not grbl.posicao_trabalho_confirmada(leitura):
         return False, "Z bloqueado: posicao de trabalho nao confirmada."
     x,y = leitura.wpos[:2]
-    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_POSICAO_XY_MM:
+    if alvo_xy is not None and math.hypot(x-alvo_xy[0], y-alvo_xy[1]) > TOL_ALVO_Z_MM:
         return False, f"Alvo X{alvo_xy[0]:.3f} Y{alvo_xy[1]:.3f}; GRBL X{x:.3f} Y{y:.3f}. Posicao divergente."
     # Teste eletrico isolado nao movimenta o cabeçote: a alimentacao
     # dos atuadores deve estar fisicamente isolada pelo operador.
@@ -1666,8 +1669,12 @@ class EstadoPosicaoGRBL:
     pinos_pn: str = ""
     home_xy_referenciado: bool = False
     wco_home_xy: object = None
+    ultima_wpos_conhecida: object = None
+    ultima_wpos_ts: object = None
+    ultima_wpos_sessao: object = None
 
-    def recente(self, max_idade=3.0, agora=None):
+    def recente(self, max_idade=None, agora=None):
+        max_idade = IDADE_MAX_STATUS_EXECUCAO_S if max_idade is None else max_idade
         agora = time.monotonic() if agora is None else agora
         return (self.sincronizada and self.status_valido
                 and self.ultimo_status_ts is not None
@@ -1713,6 +1720,8 @@ class ControladorGRBL:
             "eixo": "", "erro": "", "chaves_encontradas": [],
         }
         self.config_eeprom = {}
+        self._config_epoch = None
+        self._modais_xy_epoch = None
 
     def listar_portas_disponiveis(self):
         portas = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "SIMULADO"]
@@ -1835,6 +1844,11 @@ class ControladorGRBL:
                     raise ValueError("Buffer serial excedeu o limite configurado sem delimitador.")
         return ""
 
+    def _receber_linha_classificada_nolock(self, limite, interromper_se_abortado=False):
+        """Ponto comum de recepcao; cada transacao conserva sua politica de ACK."""
+        linha = self._ler_linha_nolock(limite, interromper_se_abortado=interromper_se_abortado)
+        return (self._tipo_linha_grbl(linha), linha) if linha else ("sem_linha", "")
+
     def _nova_sessao_serial_nolock(self, *, sincronizada, aguarda_banner=False,
                                     exige_banner=False, inicio_sem_banner=False):
         """Redefine os campos comuns de uma nova sessao, sob _write_lock.
@@ -1842,6 +1856,8 @@ class ControladorGRBL:
         Cada chamador conserva seu tratamento de banner, buffers e Home.
         """
         self._serial_epoch += 1
+        self._config_epoch = None
+        self._modais_xy_epoch = None
         self._pausa_xy = EstadoPausaXY()
         self._serial_sincronizada = sincronizada
         self._aguarda_banner = aguarda_banner
@@ -1891,10 +1907,10 @@ class ControladorGRBL:
             while sistema_ativo.is_set() and time.perf_counter() < limite:
                 if epoch != self._serial_epoch or (interromper_se_abortado and operacao_cancelada()):
                     return False
-                linha = self._ler_linha_nolock(limite, interromper_se_abortado=interromper_se_abortado)
+                tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=interromper_se_abortado)
                 if not linha:
                     break
-                if linha.startswith("Grbl "):
+                if tipo == "banner":
                     return self._registrar_banner_nolock(linha, epoch)
                 # Status nao e ACK; um report espontaneo nao prova nem
                 # invalida a sincronizacao de comandos de linha.
@@ -1953,12 +1969,12 @@ class ControladorGRBL:
             registrar_terminal("TX", repr(dados) + " (diagnostico)", "cmd")
         def receber(limite):
             verificar()
-            linha = self._ler_linha_nolock(limite, interromper_se_abortado=True)
+            tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=True)
             verificar()
             if not linha:
                 raise TimeoutError("Sem resposta completa na fase " + fase)
             registrar_terminal("RX", "Diagnostico: " + linha, "info")
-            if linha.startswith("Grbl "):
+            if tipo == "banner":
                 if self._registrar_banner_nolock(linha,epoch):
                     raise InterruptedError("Banner recebido; consulte status novamente.")
                 raise RuntimeError("Reset inesperado durante diagnostico.")
@@ -2000,7 +2016,7 @@ class ControladorGRBL:
                     fim = time.perf_counter()+JANELA_STATUS_ATRASADO_S
                     while time.perf_counter()<fim:
                         verificar()
-                        linha = self._ler_linha_nolock(fim,interromper_se_abortado=True)
+                        tipo, linha = self._receber_linha_classificada_nolock(fim,interromper_se_abortado=True)
                         if not linha:
                             break
                         if linha.startswith("Grbl ") and self._registrar_banner_nolock(linha,epoch):
@@ -2025,7 +2041,7 @@ class ControladorGRBL:
                     verificar()
                     if time.perf_counter()>=fim:
                         raise TimeoutError("Sem silencio serial.")
-                    linha = self._ler_linha_nolock(min(fim,silencio), interromper_se_abortado=True)
+                    tipo, linha = self._receber_linha_classificada_nolock(min(fim,silencio), interromper_se_abortado=True)
                     if not linha:
                         continue
                     registrar_terminal("RX","Diagnostico: descartado " + linha,"aviso")
@@ -2072,7 +2088,7 @@ class ControladorGRBL:
                 # nova consulta. Drena sem publicar antes da primeira.
                 fim = time.perf_counter()+0.25
                 while time.perf_counter()<fim:
-                    linha = self._ler_linha_nolock(fim,interromper_se_abortado=True)
+                    tipo, linha = self._receber_linha_classificada_nolock(fim,interromper_se_abortado=True)
                     if not linha:
                         break
                     registrar_terminal("RX","Report anterior descartado: "+linha,"aviso")
@@ -2221,10 +2237,9 @@ class ControladorGRBL:
         while sistema_ativo.is_set() and time.perf_counter() < limite:
             if epoch != self._serial_epoch:
                 return ""
-            linha = self._ler_linha_nolock(limite)
+            tipo, linha = self._receber_linha_classificada_nolock(limite)
             if not linha:
                 break
-            tipo = self._tipo_linha_grbl(linha)
             if tipo == "banner":
                 self._registrar_banner_nolock(linha, epoch)
                 return "<Alarm:Reset>"
@@ -2267,7 +2282,9 @@ class ControladorGRBL:
     def _ler_status_nolock(self, timeout=None, diagnostico_parado=False,
                             prazo_apos_envio=False, prazo_absoluto=None):
         timeout = PRAZO_RESPOSTA_GRBL_S if timeout is None else timeout
-        self._invalidar_leitura_posicao()
+        # O ultimo report nao desaparece ao iniciar outra consulta.
+        # Falha efetiva invalida a leitura para execucao; a ultima WPos
+        # conhecida permanece armazenada separadamente.
         # Converte o prazo monotonic uma vez; nao soma cadencia ao limite global.
         teto = (math.inf if prazo_absoluto is None else
                 time.perf_counter()+max(0.0,prazo_absoluto-time.monotonic()))
@@ -2429,13 +2446,13 @@ class ControladorGRBL:
                 limite = time.perf_counter()+PRAZO_RESPOSTA_GRBL_S
                 while (epoch == self._serial_epoch and sistema_ativo.is_set() and not _paradas_em_curso
                        and (abortado or not operacao_cancelada())):
-                    linha = self._ler_linha_nolock(limite, interromper_se_abortado=not abortado)
+                    tipo, linha = self._receber_linha_classificada_nolock(limite, interromper_se_abortado=not abortado)
                     if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
                         return False, "Diagnostico cancelado."
                     if not linha:
                         break
                     registrar_terminal("RX", "Diagnostico bruto: " + linha, "info")
-                    if linha.startswith("Grbl ") and self._aguarda_banner:
+                    if tipo == "banner" and self._aguarda_banner:
                         if not self._registrar_banner_nolock(linha,epoch):
                             return False, "Banner nao confirmado."
                         # A consulta enviada antes do banner ainda pode responder.
@@ -2447,7 +2464,7 @@ class ControladorGRBL:
                             self._status_pendente = True
                         banner_recebido = True
                         continue
-                    if linha.startswith("<") and linha.endswith(">"):
+                    if tipo == "status":
                         with self._write_lock:
                             if epoch != self._serial_epoch or geracao != _geracao_operacao or _paradas_em_curso:
                                 return False, "Diagnostico cancelado."
@@ -2508,6 +2525,7 @@ class ControladorGRBL:
         atual = self.capturar_posicao()
         leitura = atual if leitura is None else leitura
         return (leitura is atual and self._serial_sincronizada
+                and not self._status_pendente and self._comando_pendente is None
                 and leitura.sessao == self._serial_epoch and leitura.trabalho_confirmado())
 
     def _leitura_home_valida(self, leitura, status, mpos_home):
@@ -2527,7 +2545,10 @@ class ControladorGRBL:
             if (leitura is not self._posicao or operacao_cancelada()
                     or not self._leitura_home_valida(leitura, status, mpos_home)):
                 return False
-            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2])
+            self._atualizar_posicao(home_xy_referenciado=True, wco_home_xy=leitura.wco[:2],
+                                    ultima_wpos_conhecida=leitura.wpos,
+                                    ultima_wpos_ts=leitura.ultimo_status_ts,
+                                    ultima_wpos_sessao=leitura.sessao)
             return True
 
     @staticmethod
@@ -2600,14 +2621,19 @@ class ControladorGRBL:
                 # Nao aceitar um Idle sem qualquer coordenada como leitura valida.
                 if mp is None and wp is None and estado not in ("ALARM","SLEEP","DOOR"):
                     raise ValueError("Report sem coordenadas")
+                ts = time.monotonic()
+                historico = {}
+                if home and wp is not None and wco is not None:
+                    historico = dict(ultima_wpos_conhecida=logico,
+                                     ultima_wpos_ts=ts, ultima_wpos_sessao=self._serial_epoch)
                 self._atualizar_posicao(
                     estado=estado, ultimo_status_raw=linha, pinos_pn=pinos_ativos(linha),
                     mpos=mp if mp is not None else (0.0,0.0,0.0),
                     wpos=logico, wco=wco if wco is not None else (0.0,0.0,0.0),
                     mpos_valido=mp is not None, wpos_valido=wp is not None,
                     wco_valido=wco is not None, status_valido=True,
-                    ultimo_status_ts=time.monotonic(), home_xy_referenciado=home,
-                    wco_home_xy=wco_home)
+                    ultimo_status_ts=ts, home_xy_referenciado=home,
+                    wco_home_xy=wco_home, **historico)
             except (ValueError, OverflowError):
                 self._invalidar_leitura_posicao()
                 return False
@@ -2631,6 +2657,8 @@ class ControladorGRBL:
 
         if not validar_status("antes da preparacao"):
             return ""
+        if self._modais_xy_epoch == self._serial_epoch and self._serial_sincronizada:
+            return self.capturar_posicao().ultimo_status_raw
         ok, msg = self.enviar_comando(MODAIS_GRBL_XY, logar=False)
         if not ok:
             registrar_log(f"GRBL recusou {MODAIS_GRBL_XY}: {msg}", "erro")
@@ -2811,6 +2839,9 @@ class ControladorGRBL:
             cfg_nova = {}
             if consulta_eeprom:
                 self.config_eeprom = {}
+                self._config_epoch = None
+            if not consulta_somente_leitura and not cmd_upper.startswith("$J="):
+                self._modais_xy_epoch = None
             try:
                 while True:
                     with self._write_lock:
@@ -2886,14 +2917,13 @@ class ControladorGRBL:
                     if limite_status is not None and self._status_pendente:
                         limite = min(limite, limite_status)
                     fatia = min(limite, time.perf_counter()+TIMEOUT_LEITURA_SERIAL_S) if jog_home else limite
-                    linha = self._ler_linha_nolock(fatia, interromper_se_abortado=True)
+                    tipo_linha, linha = self._receber_linha_classificada_nolock(fatia, interromper_se_abortado=True)
                     if operacao_cancelada() or epoch != self._serial_epoch:
                         return falha("Comando interrompido; confirmacao descartada.")
                     if not linha:
                         if jog_home or aguardar_ack_parado and self.ser and getattr(self.ser, "is_open", True):
                             continue
                         break
-                    tipo_linha = self._tipo_linha_grbl(linha)
                     if tipo_linha == "banner":
                         self._registrar_banner_nolock(linha, epoch)
                         return falha("GRBL reiniciou durante comando; restabeleca a comunicacao. Home apenas para plotagem.")
@@ -2942,6 +2972,9 @@ class ControladorGRBL:
                             if ack_ok:
                                 if consulta_eeprom:
                                     self.config_eeprom = cfg_nova
+                                    self._config_epoch = epoch
+                                if cmd_upper == MODAIS_GRBL_XY or cmd_upper.startswith(MODAIS_GRBL_XY + " G1 "):
+                                    self._modais_xy_epoch = epoch
                                 if ajuste_grbl:
                                     self.config_eeprom["$" + codigo] = valor
                                     if codigo not in PARAMETROS_SEM_NOVO_HOME_GRBL:
@@ -2983,7 +3016,16 @@ class ControladorGRBL:
                     self._falha_protocolo_nolock(
                         f"Confirmacao de '{cmd_limpo}' ausente/incerta; comando nao sera repetido.", epoch)
 
-    def consultar_configuracoes_grbl(self, *, home_epoch=None):
+    def consultar_configuracoes_grbl(self, *, home_epoch=None, reutilizar=False, obrigatorios=()):
+        # Consultas explicitas continuam lendo EEPROM; operacoes internas
+        # podem reutilizar apenas o perfil completo da mesma sessao.
+        with self.lock:
+            if (reutilizar and self._serial_sincronizada
+                    and self._config_epoch == self._serial_epoch
+                    and (home_epoch is None or home_epoch == self._serial_epoch)
+                    and not self._status_pendente and self._comando_pendente is None
+                    and self.config_eeprom and all(k in self.config_eeprom for k in obrigatorios)):
+                return True, "Configuracoes confirmadas nesta sessao.", dict(self.config_eeprom)
         ok, resp = self.enviar_comando("$$", timeout=TIMEOUT_OK_GRBL, logar=True, home_epoch=home_epoch)
         if not ok:
             return False, resp, {}
@@ -3049,7 +3091,7 @@ class ControladorGRBL:
 
             status, leitura = consultar_repouso()
             epoch = self._serial_epoch
-            cfg = self.config_eeprom
+            cfg = self.config_eeprom if self._config_epoch == epoch else {}
             if diagnostico or not all(k in cfg for k in ("$13", "$100", "$101")):
                 ok, detalhe, cfg = self.consultar_configuracoes_grbl(home_epoch=epoch)
                 if not ok:
@@ -3065,6 +3107,16 @@ class ControladorGRBL:
                     or leitura.sessao != epoch or self._status_pendente
                     or self._comando_pendente is not None or operacao_cancelada()):
                 raise RuntimeError("Sessao ou estado alterado; nenhum Jog enviado.")
+            # Com referencia disponivel conserva o envelope original.
+            # Sem Home, conserva os limites de passo/feed do jog de bancada.
+            if not diagnostico and leitura.home_xy_referenciado:
+                if not self.posicao_trabalho_confirmada(leitura) or not self._posicao_xy_no_envelope(leitura):
+                    raise RuntimeError("Jog: posicao inicial fora do envelope ou sem confirmacao.")
+                dx, dy = xy_logico_grbl(*delta)
+                if fora_dos_limites(leitura.wpos[0]+dx, leitura.wpos[1]+dy):
+                    raise RuntimeError("Jog: destino fora do envelope XY.")
+            elif not diagnostico and (max(abs(v) for v in delta) > 25 or feed > 120.0):
+                raise RuntimeError("Jog sem Home: passo maximo 25 mm/eixo e feed ate 120 mm/min.")
             _, mp_inicial, wp_inicial, _ = self._interpretar_report_grbl(status)
             usar_mpos = mp_inicial is not None
             inicio = mp_inicial if usar_mpos else wp_inicial
@@ -3132,25 +3184,24 @@ class ControladorGRBL:
                 liberar_operacao()
 
     def executar_jog_ugs(self, dx=0.0, dy=0.0, feed=None):
-        if not self.capturar_posicao().home_xy_referenciado:
-            # Sem origem, apenas deslocamentos relativos limitados e supervisionados.
-            try:
-                dx, dy = float(dx), float(dy)
-                vel = float(FEED_RATE if feed is None else feed)
-            except (TypeError, ValueError, OverflowError):
-                return False, "Jog: passo ou velocidade invalida."
-            if (not all(math.isfinite(v) for v in (dx, dy, vel))
-                    or not 0 < max(abs(dx), abs(dy)) <= 25 or not 0 < vel <= FEED_MAX_MM_MIN):
-                return False, "Jog sem Home: passo maximo de 25 mm por eixo e feed valido."
-            delta = tuple(round(v, 3) for v in xy_logico_grbl(dx, dy))
-            if not any(delta) or round(vel, 1) <= 0:
-                return False, "Jog abaixo da resolucao de comando."
-            ok, detalhe, _ = self._jog_nativo_limitado(delta, min(vel, 120.0))
-            return ok, detalhe
-        ok, estado, detalhe = self.mover_xy_e_aguardar(dx, dy, feed=feed, relativo=True)
-        if not ok and not self.capturar_posicao().home_xy_referenciado:
-            detalhe = (str(detalhe or estado) + " Jog relativo disponivel sem Home apos confirmar comunicacao e Idle.")
-        return ok, detalhe or estado
+        """Um unico Jog nativo relativo; Home muda apenas o envelope/limites."""
+        try:
+            dx, dy = float(dx), float(dy)
+            vel = float(FEED_RATE if feed is None else feed)
+        except (TypeError, ValueError, OverflowError):
+            return False, "Jog: passo ou velocidade invalida."
+        if not all(math.isfinite(v) for v in (dx,dy,vel)) or not 0 < vel <= FEED_MAX_MM_MIN:
+            return False, "Jog: passo ou velocidade invalida."
+        referenciado = self.capturar_posicao().home_xy_referenciado
+        if not referenciado:
+            if max(abs(dx),abs(dy)) > 25:
+                return False, "Jog sem Home: passo maximo de 25 mm por eixo."
+            vel = min(vel,120.0)
+        delta = tuple(round(v,3) for v in xy_logico_grbl(dx,dy))
+        if not any(delta) or round(vel,1) <= 0:
+            return False, "Jog abaixo da resolucao de comando."
+        ok, detalhe, _ = self._jog_nativo_limitado(delta, round(vel,1))
+        return ok, detalhe
 
     def validar_sentido_home_plotagem(self):
         # Busca nativa negativa nos dois eixos para area nativa X+/Y+.
@@ -3218,7 +3269,14 @@ class ControladorGRBL:
                 return None, (False, "interrompido", "Movimento cancelado.")
             if not self._sessao_xy_valida(epoch):
                 return None, (False, "sessao alterada", "Sessao serial alterada antes do envio; restabeleca a comunicacao e tente novamente.")
-            status = ler_status_com_retentativa(self)
+            leitura = self.capturar_posicao()
+            # Somente o executor exclusivo reutiliza o Idle confirmado do
+            # bloco anterior. A escrita revalida o snapshot sob lock.
+            reutilizar = (_tipo_operacao == "job" and not relativo
+                          and not _job_pausado and leitura.estado == "IDLE"
+                          and self.posicao_trabalho_confirmada(leitura)
+                          and not any(p in leitura.pinos_pn for p in "XY"))
+            status = leitura.ultimo_status_raw if reutilizar else ler_status_com_retentativa(self)
             leitura = self.capturar_posicao()
             pausado, pausa = self._capturar_pausa_xy()
             if operacao_cancelada():
@@ -3304,7 +3362,12 @@ class ControladorGRBL:
                 continue
             if isinstance(resp, ComandoXYNaoEnviado):
                 return False, "movimento nao enviado", str(resp)
-            # Recusa explicita e falha incerta preservam a politica de parada.
+            if isinstance(resp, ComandoXYRecusado):
+                # error: e uma recusa explicita, nao um ACK perdido. O G1
+                # partiu de Idle e nao foi aceito; nao repetir nem resetar.
+                registrar_log("XY recusado pelo GRBL: " + str(resp), "aviso")
+                return False, "movimento nao aceito", str(resp)
+            # Transmissao/estado incerto ainda exige parada.
             return self._falha_movimento_xy("movimento nao aceito", resp)
 
     def _monitorar_movimento_xy(self, comando, alvo_x, alvo_y, prazo, epoch, inicio):
@@ -3384,7 +3447,10 @@ class ControladorGRBL:
                     detalhe = (f"Alvo ({alvo_x:.3f},{alvo_y:.3f}); GRBL convertido para coordenadas logicas "
                                f"({leitura.wpos[0]:.3f},{leitura.wpos[1]:.3f}); erro={erro_xy:.3f} mm; "
                                f"limite={TOL_POSICAO_XY_MM:.2f} mm.")
-                    return self._falha_movimento_xy("posicao divergente", detalhe)
+                    # O report atual confirmou Idle, sessao e chaves livres.
+                    # Encerra o trabalho, sem resetar uma maquina ja parada.
+                    registrar_log("XY em Idle com posicao divergente: " + detalhe, "aviso")
+                    return False, "posicao divergente", detalhe
             else:
                 divergencias_idle = 0
         return False, "interrompido", "Movimento cancelado."
@@ -3762,7 +3828,9 @@ class ControladorGRBL:
             # rejeitar um Jog/Run transitorio; nao emite movimento anterior.
             self._aguardar_idle_home()
             self._home_epoch = self._serial_epoch
-            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(home_epoch=self._home_epoch)
+            ok_cfg, msg_cfg, parametros_grbl = self.consultar_configuracoes_grbl(
+                home_epoch=self._home_epoch, reutilizar=True,
+                obrigatorios=("$13","$20","$21","$22","$100","$101","$110","$111","$120","$121","$130","$131","$3","$5","$10"))
             self._validar_sessao_home()
             obrigatorios = ("$13", "$20", "$21", "$22")
             if not ok_cfg or any(k not in parametros_grbl for k in obrigatorios):
@@ -4653,11 +4721,15 @@ def gerar_preview_gcode_malha(programa, max_trechos=5000, posicao_inicial=None):
     }
 
 
-def validar_programa_antes_movimento(grbl, programa):
-    """Valida as coordenadas de todos os blocos antes do primeiro movimento."""
+def validar_programa_antes_movimento(grbl, programa, status_confirmado=None):
+    """Valida os blocos; reutiliza o Idle final da preparacao se ainda valido."""
     posicao = None
-    st = ler_status_com_retentativa(grbl)
     leitura = grbl.capturar_posicao()
+    st = status_confirmado
+    if (not st or leitura.ultimo_status_raw != st
+            or not grbl.posicao_trabalho_confirmada(leitura)):
+        st = ler_status_com_retentativa(grbl)
+        leitura = grbl.capturar_posicao()
     if not avaliar_status_para_mover(st)[0] or leitura.ultimo_status_raw != st or not grbl.posicao_trabalho_confirmada(leitura):
         raise ValueError("GRBL sem posicao de trabalho confirmada antes do programa.")
     wx, wy = leitura.wpos[:2]
@@ -4927,9 +4999,10 @@ class MotorExecucaoGCode:
                 raise RuntimeError("Conexao Z indisponivel antes do job.")
             if self.origem == "teste_xy":
                 bloquear_z_fisico("Teste de trajetoria somente XY")
-            if not grbl.preparar_grbl():
+            status_preparado = grbl.preparar_grbl()
+            if not status_preparado:
                 raise RuntimeError("GRBL nao ficou pronto; nenhum comando executado.")
-            validar_programa_antes_movimento(grbl, programa)
+            validar_programa_antes_movimento(grbl, programa, status_confirmado=status_preparado)
             validar_snapshot_geometria_job(config_job)
             # O Iniciar da plotagem ja solicita a execucao do programa.
             # Inicializa GPIOs em repouso somente se o programa contem Z.
@@ -6209,7 +6282,9 @@ async function atualizarStatus() {
     renderDiagnostico(st);
     const posicaoValida = st.posicao_valida === true && Array.isArray(st.wpos)
       && st.wpos.slice(0,2).length === 2 && st.wpos.slice(0,2).every(Number.isFinite);
-    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' : (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida');
+    const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' :
+      (Number.isFinite(st.ultima_wpos_conhecida?.[i]) ? 'Última: '+st.ultima_wpos_conhecida[i].toFixed(3)+' mm' :
+        (!st.status_recente ? 'Sem leitura' : !st.home_xy?.referenciado ? 'Não referenciado' : 'Posição inválida'));
     document.getElementById('dro-wx').textContent = textoXY(0);
     document.getElementById('dro-wy').textContent = textoXY(1);
     document.getElementById('dro-wz').textContent = `Nivel ${st.job.nivel_z || 0}`;
@@ -6610,6 +6685,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "modo_z": obter_estado_modo_z(),
                 "estado_grbl": leitura.estado,
                 "wpos": leitura.wpos if posicao_valida else None,
+                "ultima_wpos_conhecida": leitura.ultima_wpos_conhecida,
+                "ultima_wpos_idade_s": (max(0.0, agora-leitura.ultima_wpos_ts)
+                                        if leitura.ultima_wpos_ts is not None else None),
+                "ultima_wpos_sessao": leitura.ultima_wpos_sessao,
                 "pinos_ativos": leitura.pinos_pn if recente else None,
                 "coord": obter_estado_coordenadas(),
                 "idx": indice_continuo_na_grade(*leitura.wpos[:2]) if posicao_valida else None,
