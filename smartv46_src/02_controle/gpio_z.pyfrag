@@ -151,26 +151,59 @@ def obter_estado_modo_z():
     }
 
 
+MSG_FALHA_DESLIGAR_Z = "FALHA AO DESLIGAR RELE Z: CORTE A ALIMENTACAO DOS ATUADORES."
+
+
 def _desligar_e_liberar_reles_z():
-    """Chamado apenas com trava_gpio_z adquirida."""
+    """Chamado apenas com trava_gpio_z adquirida. Retorna False se algum
+    rele nao confirmou o desligamento (off() falhou duas vezes)."""
+    todos_desligados = True
     for rele in tuple(reles_z):
-        try:
-            rele.off()
-        except Exception as exc:
-            registrar_log(f"Nao foi possivel desligar rele Z: {exc}", "erro")
+        desligado = False
+        for tentativa in (1, 2):
+            try:
+                rele.off()
+                desligado = True
+                break
+            except Exception as exc:
+                registrar_log(f"Nao foi possivel desligar rele Z (tentativa {tentativa}/2): {exc}", "erro")
+        if not desligado:
+            todos_desligados = False
         try:
             rele.close()
         except Exception as exc:
             registrar_log(f"Nao foi possivel liberar GPIO Z: {exc}", "erro")
     reles_z.clear()
+    return todos_desligados
+
+
+def desligar_z_no_encerramento(timeout_s=5.0):
+    """Encerramento: sistema_ativo ja foi limpo, o que interrompe pulsos em
+    curso. Aguarda no maximo timeout_s pela trava para nao travar a saida."""
+    global MODO_Z_FISICO_HABILITADO
+    if not trava_gpio_z.acquire(timeout=timeout_s):
+        registrar_log("Encerramento: trava GPIO Z ocupada; " + MSG_FALHA_DESLIGAR_Z, "erro")
+        return False
+    try:
+        MODO_Z_FISICO_HABILITADO = False
+        ok = _desligar_e_liberar_reles_z()
+    finally:
+        trava_gpio_z.release()
+    if not ok:
+        registrar_log("Encerramento: " + MSG_FALHA_DESLIGAR_Z, "erro")
+    return ok
 
 
 def bloquear_z_fisico(motivo="Modo Teste fisico XY: Z bloqueado"):
-    """Desarma e libera objetos fisicos; seguro mesmo se GRBL mudar para simulacao."""
+    """Desarma e libera objetos fisicos; seguro mesmo se GRBL mudar para simulacao.
+    Retorna False se algum rele nao confirmou o desligamento."""
     global MODO_Z_FISICO_HABILITADO
     with trava_gpio_z:
         MODO_Z_FISICO_HABILITADO = False
-        _desligar_e_liberar_reles_z()
+        ok = _desligar_e_liberar_reles_z()
+    if not ok:
+        registrar_log(f"{MSG_FALHA_DESLIGAR_Z} ({motivo})", "erro")
+        return False
     registrar_log(f"Z fisico desabilitado: {motivo}", "aviso")
     return True
 
@@ -483,15 +516,21 @@ def _acionar_pulsos_z_protegidos(sensor, num_batidas, t_on, t_off, info, t_inici
                 if abortar_job_evento.is_set() or not sistema_ativo.is_set():
                     break
                 if _job_pausado:
-                    # Nao perder pulsos: aguardar retomada e revalidar.
-                    while _job_pausado:
+                    # Nao perder pulsos: aguardar retomada e revalidar. Uma
+                    # nova pausa durante a revalidacao volta a aguardar.
+                    interrompido = False
+                    while True:
                         if not aguardar_liberacao_z():
+                            interrompido = True
                             break
-                    if not aguardar_liberacao_z():
-                        break
-                    pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
-                    if not pronto or _job_pausado or abortar_job_evento.is_set():
-                        info["erro"] = motivo or "Z interrompido antes do pulso."
+                        pronto, motivo = validar_conexao_fisica_z(alvo_xy, teste_eletrico=teste_eletrico)
+                        if not pronto or abortar_job_evento.is_set():
+                            info["erro"] = motivo or "Z interrompido antes do pulso."
+                            interrompido = True
+                            break
+                        if not _job_pausado:
+                            break
+                    if interrompido:
                         break
                 rele.on()
                 try:

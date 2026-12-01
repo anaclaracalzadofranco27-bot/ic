@@ -17,8 +17,10 @@
     def _jog_nativo_limitado(self, delta, feed, *, diagnostico=False):
         """Jog relativo em MPos; nunca cria origem de trabalho."""
         reserva_propria = diagnostico or _tipo_operacao is None
-        if reserva_propria and not reservar_operacao("manual" if diagnostico else "manual_xy"):
+        if reserva_propria and not (reservar_operacao("manual", detalhe=DETALHE_DIAGNOSTICO_XY) if diagnostico
+                                    else reservar_operacao("manual_xy")):
             return False, "Maquina ocupada.", None
+        self._diagnostico_xy_cancelado = False
         if not reserva_propria and _tipo_operacao != "manual_xy":
             return False, "Maquina ocupada.", None
         tentou = False
@@ -106,6 +108,8 @@
                 return estado, atual
 
             comando = "$J=G91 G21 " + " ".join(f"{e}{v:.3f}" for e,v in zip("XY",delta) if v) + f" F{feed:.1f}"
+            if diagnostico and self._diagnostico_xy_cancelado:
+                return False, "Diagnostico XY cancelado por Pausar antes do envio; nenhum Jog enviado.", None
             tentou = True
             ok, detalhe = self.enviar_comando(comando, timeout=HOME_TIMEOUT_ACK_JOG_S,
                                              home_epoch=epoch, leitura_home=leitura,
@@ -137,6 +141,12 @@
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     erro = math.hypot(*(atual[i]-delta[i] for i in (0,1)))
+                    if diagnostico and self._diagnostico_xy_cancelado:
+                        # Jog cancelado pelo operador (0x85): parada controlada
+                        # em Idle, sem reset; nao e falha de calibracao.
+                        self.invalidar_home_xy("Diagnostico XY cancelado; Home necessario apenas para plotagem.")
+                        registrar_log("Diagnostico XY cancelado por Pausar: deslocamento reportado " + str(atual), "aviso")
+                        return False, "Diagnostico XY cancelado por Pausar; Jog parado em Idle, sem reset.", list(atual)
                     if diagnostico:
                         if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
                             raise RuntimeError("Idle sem deslocamento MPos esperado.")

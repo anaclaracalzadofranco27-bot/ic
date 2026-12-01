@@ -278,8 +278,9 @@ class MotorExecucaoGCode:
         finally:
             # Libera os GPIOs tanto no sucesso quanto na falha, sem exigir
             # que o operador altere um modo manual entre trabalhos.
-            if MODO_Z_FISICO_HABILITADO or reles_z:
-                bloquear_z_fisico("Operacao encerrada")
+            if (MODO_Z_FISICO_HABILITADO or reles_z) and not bloquear_z_fisico("Operacao encerrada"):
+                _job_progresso["concluido"] = False
+                _job_progresso["erro"] = MSG_FALHA_DESLIGAR_Z
             _job_progresso.update({"ativo": False, "pausado": False, "nivel_z": 0})
             liberar_operacao()
 

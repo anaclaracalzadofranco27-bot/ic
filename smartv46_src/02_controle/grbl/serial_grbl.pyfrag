@@ -58,6 +58,7 @@ class ControladorGRBL:
         self._assinatura_home_xy = None
         self._home_epoch = None
         self._home_movimento_pendente = False
+        self._diagnostico_xy_cancelado = False  # Pausar no diagnostico XY envia 0x85
         self._pausa_xy = EstadoPausaXY()
         self.porta_atual = PORTA_GRBL
         self.conexao_real = False
@@ -203,7 +204,20 @@ class ControladorGRBL:
             if separador >= 0:
                 dados = bytes(self._rx_buffer[:separador])
                 del self._rx_buffer[:separador+1]
-                linha = dados.decode("utf-8", errors="strict").strip()
+                linha = dados.decode("utf-8", errors="replace").strip()
+                if "\ufffd" in linha or "\x00" in linha:
+                    if self._aguarda_banner and not self._serial_sincronizada:
+                        # Ruido de abertura/reset da USB (CH340, DTR) antes do
+                        # banner: descarta bytes invalidos e conserva a espera.
+                        limpa = linha.replace("\ufffd", "").replace("\x00", "").strip()
+                        registrar_terminal("RX", f"Ruido serial antes do banner descartado ({len(dados)} bytes).", "aviso")
+                        if not limpa:
+                            continue
+                        linha = limpa
+                    else:
+                        # Em sessao sincronizada, linha corrompida continua
+                        # sendo falha de protocolo, como antes.
+                        raise ValueError(f"Linha serial com bytes invalidos: {dados[:40]!r}")
                 if linha:
                     return linha
                 continue

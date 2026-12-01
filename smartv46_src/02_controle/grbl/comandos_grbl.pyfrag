@@ -46,10 +46,37 @@
         global _job_pausado
         with _job_lock:
             tipo = _tipo_operacao
+            detalhe = _detalhe_operacao
             geracao = _geracao_operacao
         if pausar and tipo == "home":
             ok = self.parar_grbl()
             return ok, "Home interrompido; refaca Home." if ok else "Falha na parada; use E-stop fisico."
+        if tipo == "manual" and detalhe == DETALHE_DIAGNOSTICO_XY:
+            if not pausar:
+                return False, "Diagnostico XY nao tem retomada; inicie um novo teste."
+            # $J nao entra em Hold: 0x85 desacelera e cancela o Jog sem reset,
+            # preservando a contagem de passos. O diagnostico encerra em Idle.
+            try:
+                with self._write_lock:
+                    with _job_lock:
+                        if operacao_cancelada() or _paradas_em_curso or _geracao_operacao != geracao:
+                            return False, "Diagnostico ja encerrado."
+                    if not self.ser:
+                        raise RuntimeError("GRBL desconectado")
+                    self._diagnostico_xy_cancelado = True
+                    enviados = self.ser.write(b"\x85")
+                    if enviados is not None and enviados != 1:
+                        raise RuntimeError("Escrita parcial")
+                registrar_terminal("RT", "Jog Cancel (0x85) enviado ao diagnostico XY.", "info")
+                return True, "Diagnostico XY: Jog cancelado (0x85), sem reset."
+            except Exception as exc:
+                self.parar_grbl()
+                return False, f"Falha ao cancelar Jog: {exc}; confira parada fisica."
+        if not pausar and tipo in ("job", "manual_xy"):
+            leitura = self.capturar_posicao()
+            if leitura.recente(max_idade=1.0) and leitura.ultimo_status_raw.startswith("<Hold:1"):
+                # GRBL descarta '~' enquanto ainda desacelera (Hold:1).
+                return False, "A maquina ainda esta desacelerando (Hold:1); aguarde parar e clique Retomar novamente."
         if tipo not in ("job", "manual_xy"):
             return False, "Nenhum movimento XY ou job ativo para pausar/retomar."
         def operacao_interrompida():
