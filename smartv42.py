@@ -2332,6 +2332,48 @@ class ControladorGRBL:
             self._falha_protocolo_nolock("Falha de consulta serial: " + str(exc), epoch)
         return ""
 
+    def recuperar_status_movimento_xy(self, epoch):
+        """Recupera uma consulta perdida apos ACK sem repetir movimento.
+        Reports nao tem ID: drena eventual resposta atrasada e confirma
+        com nova amostra. Nao usado na busca de chaves do Home.
+        """
+        def valido():
+            return (self.ser and self._serial_sincronizada
+                    and self._serial_epoch == epoch and not operacao_cancelada()
+                    and not _paradas_em_curso and not _job_pausado
+                    and self._comando_pendente is None)
+        def evento(st):
+            return st.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(st) for p in "XY")
+        with self.lock:
+            if not valido():
+                return ""
+            try:
+                if self._status_pendente:
+                    antigo = self._receber_status_nolock(
+                        time.perf_counter()+JANELA_STATUS_ATRASADO_S, epoch, publicar=False)
+                    if evento(antigo):
+                        return antigo
+                    if not valido():
+                        return ""
+                    if self._status_pendente:
+                        # Nao descarta bytes parciais nem sobrepoe um report incompleto.
+                        if self._rx_buffer:
+                            return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                        with self._write_lock:
+                            if not valido():
+                                return ""
+                            self._status_pendente = False
+                registrar_log("XY: recuperando telemetria sem repetir movimento.", "aviso")
+                st = self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                if not st or evento(st) or not valido():
+                    return st
+                # Um report antigo pode chegar apos renovar '?'. Solicita
+                # outra amostra antes de liberar a confirmacao do monitor.
+                return self._ler_status_nolock(TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            except Exception as exc:
+                self._falha_protocolo_nolock("Falha recuperando telemetria XY: " + str(exc), epoch)
+                return ""
+
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
             self._faltas_status += 1
@@ -2887,6 +2929,9 @@ class ControladorGRBL:
                     # O ACK e a telemetria possuem prazos e estados independentes.
                     if jog_home and self._status_pendente and limite_status is not None and agora >= limite_status:
                         self._status_sem_resposta_nolock(epoch)
+                        if jog_manual and ack_confirmado:
+                            registrar_log("Jog aceito; telemetria pendente sera recuperada pelo monitor.", "aviso")
+                            return True, "\n".join(linhas_resposta)
                         cancelado = self._cancelar_jog_home("Home: status perdido durante confirmacao; cancelar Jog.")
                         motivo = ("ACK recebido; status perdido durante Jog." if ack_confirmado
                                   else "Status perdido durante Jog; ACK ainda nao confirmado.")
@@ -3141,24 +3186,21 @@ class ControladorGRBL:
             if not ok:
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
             prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
-            faltas = 0
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
                 status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
                                               prazo_absoluto=prazo)
-                leitura = self.capturar_posicao()
-                if (not status and not diagnostico and faltas == 0
+                if (not status and not diagnostico
                         and self._serial_sincronizada and epoch == self._serial_epoch
-                        and not operacao_cancelada() and self._status_pendente):
-                    faltas += 1
-                    continue
+                        and not operacao_cancelada() and not _job_pausado):
+                    status = self.recuperar_status_movimento_xy(epoch)
+                leitura = self.capturar_posicao()
                 if (not status or not self._serial_sincronizada or epoch != self._serial_epoch
                         or leitura.sessao != epoch or not leitura.recente()
                         or not (leitura.mpos_valido if diagnostico else (leitura.mpos_valido or leitura.wpos_valido))
                         or leitura.ultimo_status_raw != status or operacao_cancelada()):
                     raise RuntimeError("Status perdido durante diagnostico.")
-                faltas = 0
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
@@ -3389,11 +3431,9 @@ class ControladorGRBL:
                 break
             if not self._sessao_xy_valida(epoch):
                 return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
-            if (not st and self._status_pendente and not pausado
+            if (not st and not pausado and not _job_pausado
                     and self._sessao_xy_valida(epoch) and not operacao_cancelada()):
-                # Aguarda report atrasado, sem reenviar G1 nem sobrepor '?'.
-                registrar_log("XY: telemetria atrasada; aguardando recuperacao sem repetir movimento.", "aviso")
-                st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+                st = self.recuperar_status_movimento_xy(epoch)
                 if operacao_cancelada():
                     break
                 if not self._sessao_xy_valida(epoch):
