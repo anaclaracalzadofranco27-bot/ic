@@ -634,10 +634,12 @@ class SmartV46Tests(unittest.TestCase):
 
     def test_abas_laterais(self):
         html = m.HTML_CONCEITUAL
-        for aba in ('operacao', 'simulacao'):
-            self.assertIn(f'id="tab-{aba}"', html)
-            self.assertIn(f'id="aba-{aba}"', html)
-        self.assertEqual(html.count('role="tab" aria-selected='), 2)
+        self.assertIn('id="tab-operacao"', html)
+        self.assertIn('id="aba-operacao"', html)
+        self.assertNotIn('id="tab-simulacao"', html)
+        self.assertNotIn('<option value="SIMULADO">', html)
+        self.assertEqual(html.count('role="tab" aria-selected='), 1)
+        self.assertIn('id="aba-simulacao" class="painel-aba" role="tabpanel" aria-labelledby="tab-simulacao" hidden', html)
         self.assertEqual(html.count('role="tabpanel"'), 2)
         principal = html.split('<div id="aba-operacao"',1)[1].split('<div id="aba-simulacao"',1)[0]
         for secao in ('posicionamento', 'area', 'z'):
