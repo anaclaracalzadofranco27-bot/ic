@@ -480,7 +480,7 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
           ⬆ Carregar Imagem IA (ONNX)
           <input type="file" id="inp-file-img" accept="image/*" style="display:none;" onchange="enviarImagemIA(this)">
         </label>
-        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; tons intermediarios = Z1 a Z7.">
+        <label class="btn" style="cursor:pointer;" title="Sem IA: preto = Z0 (ignorado), branco = Z8; tons intermediarios conforme o seletor de alturas das imagens.">
           ⬆ Carregar imagem em tons de cinza
           <input type="file" id="inp-file-cinza" accept="image/*" style="display:none;" onchange="enviarImagemIA(this, 'cinza')">
         </label>
@@ -494,6 +494,13 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
             <option value="distancia">Distância EDT</option>
             <option value="luminancia">Luminância</option>
             <option value="binario">Binário (Z8)</option>
+          </select>
+        </label>
+        <label style="display:flex;gap:5px;align-items:center;font-size:10px;">
+          Alturas das imagens:
+          <select id="sel-niveis-imagem" onchange="mudarNiveisImagem()" aria-label="Alturas das imagens" title="Somente imagens. G-code importado e testes individuais Z mantêm os níveis originais.">
+            <option value="8">8 tons (Z1–Z8)</option>
+            <option value="6">6 tons (Z3–Z8) — temporário</option>
           </select>
         </label>
       </div>
@@ -914,6 +921,18 @@ async function iniciarJob() {
   atualizarStatus();
 }
 
+async function mudarNiveisImagem() {
+  const seletor = document.getElementById('sel-niveis-imagem');
+  seletor.disabled = true;
+  try {
+    const resp = await apiPost('mudar_niveis_imagem', { niveis: Number(seletor.value) });
+    if (!resp.ok) alert(resp.erro || 'Não foi possível alterar as alturas.');
+    await carregarEstadoInicial();
+  } finally {
+    seletor.disabled = false;
+  }
+}
+
 async function reprocessarProfundidade() {
   const modo = document.getElementById('sel-profundidade').value;
   if (!imagemIAAtiva) return; // prepara a proxima imagem IA, sem alterar o trabalho atual
@@ -1219,6 +1238,7 @@ async function carregarEstadoInicial() {
     lblJ.textContent = janelaInvalida ? '⚠ 0 pinos nessa janela! Confira os limites Z.' : '';
   }
   const cinzaDireto = d.imagem_cinza_direta === true;
+  document.getElementById('sel-niveis-imagem').value = d.niveis_imagem === 6 ? '6' : '8';
   const seletorProf = document.getElementById('sel-profundidade');
   imagemIAAtiva = fonteJobAtiva === 'matriz' && d.imagem_ia_ativa === true;
   seletorProf.disabled = false;
@@ -1245,7 +1265,7 @@ async function carregarEstadoInicial() {
   } else {
     info.textContent = '';
     info.style.display = 'none';
-    titulo.textContent = cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100';
+    titulo.textContent = (cinzaDireto ? 'Mapa Tátil 2D/3D — Tons de cinza (sem IA)' : 'Mapa Tátil 2D/3D — Matriz 100 × 100') + ((cinzaDireto || imagemIAAtiva) && d.niveis_imagem === 6 ? ' — 6 tons (Z3–Z8)' : '');
   }
   if (primeiroDeslocamento) {
     info.style.display = 'block';

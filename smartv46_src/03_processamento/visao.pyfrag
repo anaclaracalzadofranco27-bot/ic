@@ -210,6 +210,30 @@ def processar_imagem_cinza_para_matriz(caminho_ou_pil, niveis_max=NIVEIS_MAX):
     return matriz, tempo_ms
 
 
+def mapear_alturas_imagem(matriz, niveis_imagem):
+    """Converte tons logicos para Z fisico; Z0 continua sem acionamento."""
+    if type(niveis_imagem) is not int or niveis_imagem not in (6, 8):
+        raise ValueError("Selecione 6 ou 8 tons.")
+    arr = np.asarray(matriz, dtype=np.uint8)
+    if np.any(arr > niveis_imagem):
+        raise ValueError("Tom fora da faixa da imagem.")
+    return np.where(arr > 0, arr + (8 - niveis_imagem), 0).astype(np.uint8)
+
+
+def processar_imagem_com_alturas(imagem, processamento, niveis_imagem=8, modo_profundidade=None):
+    """Quantiza antes de remapear; nao altera configuracao fisica dos GPIOs."""
+    if type(niveis_imagem) is not int or niveis_imagem not in (6, 8):
+        raise ValueError("Selecione 6 ou 8 tons.")
+    if processamento == "cinza":
+        matriz, tempo = processar_imagem_cinza_para_matriz(imagem, niveis_max=niveis_imagem)
+    elif processamento == "ia":
+        matriz, tempo = processar_imagem_para_matriz(imagem, modo_profundidade=modo_profundidade,
+                                                    niveis_max=niveis_imagem)
+    else:
+        raise ValueError("Processamento de imagem invalido.")
+    return mapear_alturas_imagem(matriz, niveis_imagem), tempo
+
+
 def gerar_padrao_teste(nome, niveis_max=NIVEIS_MAX):
     h, w = TAMANHO_MATRIZ
     yy, xx = np.mgrid[0:h, 0:w]

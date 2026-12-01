@@ -62,6 +62,10 @@ Ao solicitar uma alteracao no projeto com o GitHub conectado, o assistente pode 
 
 Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot. Caso uma verificacao falhe, o bot nao publica os arquivos gerados. Consulte a aba [Actions](https://github.com/anaclaracalzadofranco27-bot/ic/actions) para acompanhar o resultado; a execucao manual do workflow na main tambem permite resincronizar. Uma atualizacao no GitHub nao instala automaticamente o codigo na Raspberry Pi.
 
+## Modo temporario de alturas das imagens
+
+O seletor "Alturas das imagens" permite 8 tons (Z1–Z8, padrao) ou 6 tons (Z3–Z8). O fundo Z0 permanece inativo. Imagens IA e tons de cinza sao quantizados na quantidade escolhida e os tons positivos sao convertidos nas alturas fisicas; a imagem ativa e reprocessada da fonte original ao trocar a opcao. A previa e o G-code gerado usam os Z fisicos. Ao reiniciar o programa, o seletor volta a 8 tons. O mapa GPIO, os pulsos por altura, os testes individuais Z e o G-code importado nao mudam: um G-code importado ainda pode conter Z1/Z2, mesmo no modo temporario. Confira o trabalho ativo antes de plotar.
+
 ## Importar imagem em tons de cinza (sem IA)
 
 Use o botao "Carregar imagem em tons de cinza" para converter diretamente a luminancia em niveis discretos: preto = Z0 (nao plotar), branco = Z8, valores intermediarios arredondados para Z1 a Z7. Pixels transparentes sao tratados como fundo preto. A imagem mantem a proporcao e passa pelo encaixe na janela fisica existente, sem segmentacao, ONNX ou normalizacao de contraste. O compilador ignora todos os pontos de nivel zero. O seletor de profundidade permanece disponivel para escolher o modo da proxima imagem IA; nao modifica a imagem em tons de cinza nem o G-code ativo. Ao carregar uma imagem IA, o seletor reprocessa a imagem atual. O G-code importado pela interface usa os tempos e pulsos Z configurados no painel, preservando os niveis Z do arquivo.
