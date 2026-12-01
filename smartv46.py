@@ -55,6 +55,13 @@ except ImportError:
 # CONFIGURAÇÕES E CONSTANTES GLOBAIS (SINCRONIZADAS COM A FOTO / SMARTV13)
 # =============================================================================
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM1")
+# Prensa de reset dos pinos: Arduino Mega separado, firmware proprio a 9600.
+PORTA_PRENSA = os.environ.get("SMART_MATRIX_PORTA_PRENSA", "/dev/ttyACM0")
+BAUD_PRENSA = 9600
+PRENSA_ESPERA_INICIO_S = 4.0    # abrir a USB reinicia o Mega; espera "Sistema pronto"
+PRENSA_PRAZO_CICLO_S = 300.0    # ciclo completo; acima disso o abortar e enviado
+PRENSA_PRAZO_ABORTO_S = 60.0    # apos abortar: subir a chapa e voltar ao Home da prensa
+PRENSA_ESPERA_ENCERRAMENTO_S = 20.0  # ao fechar o programa em ciclo: espera o recolhimento
 BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
@@ -814,7 +821,7 @@ def teste_xy_em_reposo_confirmado(grbl):
 
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
     timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
-    if _tipo_operacao == "job" or (_tipo_operacao == "manual_xy" and grbl._serial_sincronizada):
+    if _tipo_operacao == "job" or (_tipo_operacao in ("manual_xy", "prensa") and grbl._serial_sincronizada):
         # Mesmo prazo total para teste XY, plotagem e movimento manual;
         # nunca espera 60 s antes de renovar a primeira consulta perdida.
         return grbl.consultar_status_xy_job(timeout)
@@ -1220,6 +1227,361 @@ def perguntar_config_pulsos_interativo():
         print("\nMantendo configuração padrão de pulsos.")
     except Exception as e:
         registrar_log(f"Aviso ao ler configuração interativa: {e}. Mantendo valores atuais.", "aviso")
+# ==============================================================================
+# PRENSA DE RESET DOS PINOS (ARDUINO MEGA SEPARADO, SERIAL 9600)
+# ==============================================================================
+# O firmware da prensa ja esta gravado no Arduino e nao e alterado aqui:
+#   "I\n" inicia o ciclo; qualquer caractere visivel durante o ciclo aborta
+#   (sobe a chapa e leva o carro ao Home). '\r' e '\n' sao ignorados.
+#   Mensagens usadas: "Sistema pronto...", "--- A iniciar o ciclo ---",
+#   "Ciclo k de N", "Descendo...", "Subindo...", "A regressar ate a chave...",
+#   "Regresso finalizado!", "[ABORTADO] ...", "[FALHA NO HOME] ...",
+#   "[ERRO] ...", "--- Fim. Escreva I para repetir ---" (sempre no fim).
+# Durante o ciclo o programa so escuta: qualquer byte visivel abortaria.
+
+_FASES_PRENSA_EM_CICLO = ("iniciando", "ciclo", "abortando")
+
+
+class PortaSimuladaPrensa:
+    """Arduino da prensa virtual, com a mesma sequencia de mensagens do
+    firmware real em tempo acelerado. Nunca aciona hardware."""
+
+    def __init__(self, ciclos=3, etapa_s=0.05):
+        self.is_open = True
+        self.ciclos = ciclos
+        self.etapa_s = etapa_s
+        self.escritas = []
+        self._linhas = deque(["Sistema pronto. Escreva I e prima Enter para iniciar.",
+                              "Durante o ciclo, qualquer tecla = ABORTAR E IR PARA HOME."])
+        self._cond = threading.Condition()
+        self._em_ciclo = False
+        self._abortar = threading.Event()
+
+    def _emitir(self, texto):
+        with self._cond:
+            self._linhas.append(texto)
+            self._cond.notify_all()
+
+    def _ciclo(self):
+        self._emitir("--- A iniciar o ciclo ---")
+        abortado = False
+        for i in range(1, self.ciclos+1):
+            self._emitir(f"Ciclo {i} de {self.ciclos}")
+            for etapa in ("  Descendo...", "  Subindo..."):
+                if self._abortar.wait(self.etapa_s):
+                    abortado = True
+                    break
+                self._emitir(etapa)
+            if abortado:
+                break
+        if abortado:
+            self._emitir("[ABORTADO] Interrompendo ciclo e recolhendo para Home...")
+            self._emitir("A regressar ate a chave (Home)...")
+            time.sleep(self.etapa_s)
+            self._emitir("[ABORTADO] Prensa recolhida e carro em Home!")
+        else:
+            self._emitir("A regressar ate a chave (Home)...")
+            time.sleep(self.etapa_s)
+            self._emitir("Regresso finalizado!")
+        self._em_ciclo = False
+        self._emitir("--- Fim. Escreva I para repetir ---")
+
+    def write(self, dados):
+        self.escritas.append(bytes(dados))
+        texto = bytes(dados).decode("ascii", errors="ignore")
+        if self._em_ciclo:
+            if any(c not in "\r\n" for c in texto):
+                self._abortar.set()
+        elif texto.strip().upper() == "I":
+            self._em_ciclo = True
+            self._abortar.clear()
+            threading.Thread(target=self._ciclo, daemon=True, name="prensa-simulada").start()
+        return len(dados)
+
+    def readline(self):
+        with self._cond:
+            if not self._linhas and self.is_open:
+                self._cond.wait(0.2)
+            if self._linhas:
+                return (self._linhas.popleft() + "\r\n").encode()
+        return b""
+
+    def close(self):
+        with self._cond:
+            self.is_open = False
+            self._cond.notify_all()
+
+
+class ControladorPrensa:
+    """Conexao serial com o Arduino da prensa. Uma leitura continua em
+    thread propria atualiza o estado a partir das mensagens do firmware."""
+
+    def __init__(self):
+        self.ser = None
+        self._lock = threading.Lock()
+        self._fim_ciclo = threading.Event()
+        self._pronta_evento = threading.Event()
+        self._estado = {"porta": "", "simulada": False, "conectada": False, "pronta": False,
+                        "fase": "desconectada", "etapa": "", "ciclo": 0, "total": 0,
+                        "resultado": "", "erro": "", "ultima_linha": "", "inicio_ts": None}
+
+    def estado(self):
+        with self._lock:
+            estado = dict(self._estado)
+        estado["em_ciclo"] = estado["fase"] in _FASES_PRENSA_EM_CICLO
+        estado["tempo_s"] = (round(time.monotonic()-estado["inicio_ts"], 1)
+                             if estado["inicio_ts"] is not None and estado["em_ciclo"] else None)
+        estado.pop("inicio_ts", None)
+        return estado
+
+    def _atualizar(self, **campos):
+        with self._lock:
+            self._estado.update(campos)
+
+    def conectar(self, porta, porta_grbl=None):
+        """Abre a porta da prensa. Abrir a USB reinicia o Mega (DTR): espera
+        a mensagem de inicio por ate PRENSA_ESPERA_INICIO_S."""
+        self.fechar()
+        porta = (porta or "").strip()
+        simulada = porta.upper() == "SIMULADO"
+        if not simulada and porta_grbl and porta == porta_grbl:
+            self._atualizar(porta=porta, fase="desconectada",
+                            erro="A porta da prensa e a mesma do GRBL; confira as portas USB.")
+            return False
+        try:
+            if simulada:
+                ser = PortaSimuladaPrensa()
+            elif serial is None:
+                raise RuntimeError("pyserial ausente")
+            else:
+                try:
+                    ser = serial.Serial(porta, BAUD_PRENSA, timeout=0.2, write_timeout=1.0, exclusive=True)
+                except TypeError:
+                    ser = serial.Serial(porta, BAUD_PRENSA, timeout=0.2, write_timeout=1.0)
+        except Exception as exc:
+            self._atualizar(porta=porta, simulada=simulada, conectada=False, pronta=False,
+                            fase="desconectada", erro=f"Nao foi possivel abrir {porta}: {exc}")
+            registrar_log(f"Prensa: porta {porta} indisponivel ({exc}).", "aviso")
+            return False
+        self._pronta_evento.clear()
+        with self._lock:
+            self.ser = ser
+            self._estado.update(porta=porta, simulada=simulada, conectada=True, pronta=False,
+                                fase="aguardando inicio", etapa="", ciclo=0, total=0,
+                                resultado="", erro="", ultima_linha="", inicio_ts=None)
+        threading.Thread(target=self._ler, args=(ser,), daemon=True, name="prensa-serial").start()
+        if not self._pronta_evento.wait(PRENSA_ESPERA_INICIO_S):
+            with self._lock:
+                if self.ser is ser and self._estado["fase"] == "aguardando inicio":
+                    # Placa que nao reinicia ao abrir a USB nao reimprime a
+                    # mensagem de inicio; '\n' e ignorado pelo firmware.
+                    self._estado.update(pronta=True, fase="pronta",
+                                        erro="Sem mensagem de inicio do Arduino; confira a porta se o ciclo nao iniciar.")
+        with self._lock:
+            ok = self.ser is ser and self._estado["pronta"]
+        registrar_log(f"Prensa conectada em {porta}." if ok else f"Prensa em {porta}: {self.estado()['erro']}",
+                      "ok" if ok else "aviso")
+        return ok
+
+    def encerrar(self):
+        """Fim do programa. Fechar a USB reinicia o Mega (DTR) e cortaria o
+        recolhimento: em ciclo, aborta e espera o firmware terminar antes."""
+        if self.abortar():
+            self._fim_ciclo.wait(PRENSA_ESPERA_ENCERRAMENTO_S)
+        self.fechar()
+
+    def fechar(self):
+        with self._lock:
+            ser, self.ser = self.ser, None
+            self._estado.update(conectada=False, pronta=False, fase="desconectada")
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+
+    def _ler(self, ser):
+        # readline com timeout pode devolver linha parcial: junta ate '\n'.
+        buffer = bytearray()
+        while True:
+            with self._lock:
+                if self.ser is not ser:
+                    return
+            try:
+                dados = ser.readline()
+            except Exception as exc:
+                with self._lock:
+                    if self.ser is ser:
+                        self.ser = None
+                        self._estado.update(conectada=False, pronta=False, fase="desconectada",
+                                            erro=f"USB da prensa desconectada: {exc}")
+                        self._fim_ciclo.set()
+                registrar_log(f"Prensa: leitura serial falhou ({exc}).", "erro")
+                return
+            if not dados:
+                if not getattr(ser, "is_open", True):
+                    return
+                continue
+            buffer.extend(dados)
+            if len(buffer) > 4096:
+                buffer.clear()  # ruido sem quebra de linha
+            while b"\n" in buffer:
+                bruto, _, resto = bytes(buffer).partition(b"\n")
+                buffer[:] = resto
+                linha = bruto.decode("utf-8", errors="replace").strip()
+                if linha:
+                    self._interpretar(linha)
+
+    def _interpretar(self, linha):
+        campos = {"ultima_linha": linha}
+        log = None
+        if linha.startswith("Grbl "):
+            campos.update(pronta=False, fase="desconectada",
+                          erro="A porta da prensa respondeu como GRBL; as portas USB estao trocadas.")
+            log = ("Prensa: a porta configurada e do GRBL. Confira as portas USB.", "erro")
+            self._pronta_evento.set()
+        elif linha.startswith("Sistema pronto"):
+            campos.update(pronta=True, fase="pronta", erro="")
+            self._pronta_evento.set()
+        elif linha.startswith("--- A iniciar"):
+            campos.update(fase="ciclo", etapa="iniciando", resultado="")
+        elif m_ciclo := re.match(r"Ciclo (\d+) de (\d+)", linha):
+            campos.update(ciclo=int(m_ciclo[1]), total=int(m_ciclo[2]), etapa="andando para o lado")
+        elif linha.startswith("Descendo"):
+            campos.update(etapa="descendo")
+        elif linha.startswith("Subindo"):
+            campos.update(etapa="subindo")
+        elif linha.startswith("A regressar"):
+            campos.update(etapa="voltando ao Home da prensa")
+        elif linha.startswith("Regresso finalizado"):
+            campos.update(resultado="concluido")
+            log = ("Prensa: ciclo concluido, carro no Home.", "ok")
+        elif linha.startswith("[ABORTADO] Interrompendo"):
+            campos.update(fase="abortando", etapa="subindo a chapa e voltando ao Home")
+        elif linha.startswith("[ABORTADO] Prensa recolhida"):
+            campos.update(resultado="abortado")
+            log = ("Prensa: ciclo abortado; chapa recolhida e carro no Home.", "aviso")
+        elif linha.startswith(("[FALHA NO HOME]", "[ERRO]")):
+            campos.update(resultado="falha", erro=linha)
+            log = ("Prensa: " + linha, "erro")
+        elif linha.startswith("--- Fim"):
+            with self._lock:
+                resultado = self._estado["resultado"] or "falha"
+            campos.update(fase="pronta", pronta=True, etapa="", resultado=resultado, inicio_ts=None)
+            self._fim_ciclo.set()
+        self._atualizar(**campos)
+        if log:
+            registrar_log(*log)
+
+    def _escrever(self, dados):
+        with self._lock:
+            ser = self.ser
+        if ser is None:
+            raise RuntimeError("Prensa desconectada.")
+        n = ser.write(dados)
+        if n is not None and n != len(dados):
+            raise RuntimeError("Escrita parcial na serial da prensa.")
+
+    def abortar(self):
+        """Envia um caractere visivel: o firmware sobe a chapa e vai ao Home.
+        Fora do ciclo o firmware ignora a linha (so 'I' inicia)."""
+        if not self.estado()["em_ciclo"]:
+            return False
+        try:
+            self._escrever(b"A\n")
+        except Exception as exc:
+            registrar_log(f"Prensa: nao foi possivel enviar o abortar ({exc}). Use a parada fisica.", "erro")
+            return False
+        self._atualizar(fase="abortando")
+        registrar_log("Prensa: abortar enviado ao Arduino.", "aviso")
+        return True
+
+    def executar_ciclo(self, cancelado, prazo_s=None):
+        """Bloqueia ate o fim do ciclo ('--- Fim'). cancelado() verdadeiro
+        envia o abortar uma vez e continua aguardando o recolhimento."""
+        prazo_s = PRENSA_PRAZO_CICLO_S if prazo_s is None else prazo_s
+        estado = self.estado()
+        if not estado["pronta"] or estado["em_ciclo"]:
+            return False, "Prensa nao esta pronta: " + (estado["erro"] or estado["fase"])
+        self._fim_ciclo.clear()
+        self._atualizar(fase="iniciando", etapa="", ciclo=0, total=0, resultado="", erro="",
+                        inicio_ts=time.monotonic())
+        try:
+            self._escrever(b"I\n")
+        except Exception as exc:
+            self._atualizar(fase="pronta", inicio_ts=None, erro=str(exc))
+            return False, f"Nao foi possivel iniciar a prensa: {exc}"
+        registrar_log("Prensa: ciclo iniciado.", "info")
+        limite = time.monotonic() + prazo_s
+        abortado_aqui = False
+        while not self._fim_ciclo.wait(0.2):
+            if not abortado_aqui and (cancelado() or time.monotonic() > limite):
+                expirou = time.monotonic() > limite
+                abortado_aqui = True
+                self.abortar()
+                if expirou:
+                    self._atualizar(erro=f"Ciclo da prensa passou de {prazo_s:g} s; abortar enviado.")
+                    registrar_log(f"Prensa: ciclo passou de {prazo_s:g} s; abortar enviado.", "erro")
+                limite = time.monotonic() + PRENSA_PRAZO_ABORTO_S
+            elif abortado_aqui and time.monotonic() > limite:
+                self._atualizar(fase="pronta", pronta=False, inicio_ts=None, resultado="falha",
+                                erro="Prensa sem resposta apos abortar. Confira a chapa e use a parada fisica.")
+                registrar_log("Prensa sem resposta apos abortar. Confira a chapa e use a parada fisica.", "erro")
+                return False, "Prensa sem resposta apos abortar."
+        estado = self.estado()
+        if estado["resultado"] == "concluido":
+            return True, "Prensa concluida: pinos nivelados e carro no Home."
+        if estado["resultado"] == "abortado":
+            return False, "Prensa abortada: chapa recolhida e carro no Home."
+        return False, "Prensa terminou com falha: " + (estado["erro"] or estado["ultima_linha"])
+
+
+def iniciar_prensa_em_background(grbl, prensa):
+    """Leva o cabecote XY ao Home (origem) e entao executa o ciclo da prensa,
+    com a maquina reservada do inicio ao fim. Exige Home valido: depois de
+    um Abortar, o operador refaz o Home XY, que termina na origem."""
+    if prensa is None:
+        return False, "Prensa nao configurada."
+    estado = prensa.estado()
+    if not estado["conectada"] or not estado["pronta"]:
+        return False, "Prensa nao conectada/pronta: " + (estado["erro"] or estado["fase"])
+    if estado["em_ciclo"]:
+        return False, "Prensa ja esta em ciclo."
+    if not grbl.ser or grbl.conexao_real == grbl.modo_simulacao:
+        return False, "Conecte o GRBL antes de acionar a prensa (o cabecote precisa ir ao Home)."
+    if not grbl.capturar_posicao().home_xy_referenciado:
+        return False, ("Cabecote sem referencia (por exemplo, depois de Abortar). Clique em Home XY: "
+                       "o Home termina com o cabecote na origem. Depois acione a prensa.")
+    if not reservar_operacao("prensa", detalhe="reset dos pinos"):
+        return False, motivo_maquina_ocupada()
+
+    def _worker():
+        try:
+            bloquear_z_fisico("Prensa: Z desligado durante o reset dos pinos")
+            prensa._atualizar(etapa="levando o cabecote ao Home", erro="")
+            ok, detalhe = grbl.voltar_origem()
+            if not ok:
+                prensa._atualizar(erro="Cabecote nao chegou ao Home: " + str(detalhe))
+                registrar_log("Prensa nao iniciada: cabecote nao chegou ao Home (" + str(detalhe) + ").", "erro")
+                return
+            if operacao_cancelada():
+                registrar_log("Prensa nao iniciada: operacao abortada.", "aviso")
+                return
+            ok, mensagem = prensa.executar_ciclo(operacao_cancelada)
+            registrar_log(mensagem, "ok" if ok else "aviso")
+        except Exception as exc:
+            prensa._atualizar(erro=str(exc))
+            registrar_log(f"Prensa interrompida: {exc}", "erro")
+            prensa.abortar()
+        finally:
+            liberar_operacao()
+
+    try:
+        threading.Thread(target=_worker, daemon=True, name="prensa-reset").start()
+    except Exception as exc:
+        liberar_operacao()
+        return False, f"Nao foi possivel iniciar a prensa: {exc}"
+    return True, "Levando o cabecote ao Home e iniciando a prensa."
 # =============================================================================
 # 2. DIAGNÓSTICO DE ALARMES, LIMITES E CONTROLADOR GRBL 1.1 + FUNÇÕES UGS
 # =============================================================================
@@ -1822,6 +2184,8 @@ class ControladorGRBL:
         self._jog_cancelado = False
         # G1 de mover_xy_e_aguardar em andamento (preparacao a confirmacao).
         self._movimento_xy_ativo = False
+        # Portas de outros dispositivos (Arduino da prensa): o GRBL nunca as abre.
+        self.portas_reservadas = set()
         # Abortar: frenagem com '!' antes do Ctrl+X (parar_grbl).
         self._frenagem_em_curso = False
         self._frenagem_concluida = threading.Event()
@@ -1893,10 +2257,15 @@ class ControladorGRBL:
                 registrar_log("pyserial ausente: conexao fisica indisponivel. Sem fallback para simulacao.", "erro")
                 return False
             else:
+                if porta in self.portas_reservadas:
+                    self.ser = None
+                    self.porta_atual = "DESCONECTADO"
+                    registrar_log(f"{porta} e a porta da prensa; escolha a porta do GRBL.", "erro")
+                    return False
                 candidatas = [porta]
                 if procurar_alternativas:
                     for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
-                        if p_alt not in candidatas and os.path.exists(p_alt):
+                        if p_alt not in candidatas and p_alt not in self.portas_reservadas and os.path.exists(p_alt):
                             candidatas.append(p_alt)
                 conectou_real = False
                 ultimo_erro = ""
@@ -5183,7 +5552,8 @@ def obter_estado_reserva():
 def motivo_maquina_ocupada():
     estado = obter_estado_reserva()
     nomes = {"conexao_inicial": "conexao inicial GRBL", "job": "plotagem/teste XY",
-             "home": "Home XY", "manual": "comando manual", "manual_xy": "movimento manual XY"}
+             "home": "Home XY", "manual": "comando manual", "manual_xy": "movimento manual XY",
+             "prensa": "prensa (reset dos pinos)"}
     if estado["paradas"]:
         return "Parada GRBL em andamento; aguarde a finalizacao."
     tipo = estado["operacao"]
@@ -5871,6 +6241,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
   .row:last-child { margin-bottom: 0; }
   .home-acoes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; align-items:stretch; }
   .home-acoes .btn { white-space:normal; min-height:30px; }
+  .prensa-acoes { display:grid; grid-template-columns: 2fr 1fr; gap:6px; margin-top:6px; }
+  .prensa-acoes .btn { white-space:normal; min-height:30px; }
   .teste-feed-xy { display:grid; grid-template-columns:minmax(0,1.2fr) auto minmax(48px,1fr) auto; gap:5px; align-items:center; min-width:0; }
   .teste-feed-xy input { min-width:0; width:100%; }
   .teste-feed-xy label { font-size:10px; line-height:1.2; color:var(--muted); }
@@ -6028,6 +6400,11 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label style="font-size:11px;color:var(--muted)">Recuo X (mm)<input id="home-recuo-x" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_X__" style="width:100%" /></label>
         <label style="font-size:11px;color:var(--muted)">Recuo Y (mm)<input id="home-recuo-y" type="number" min="0.1" max="100" step="0.1" value="__HOME_RECUO_Y__" style="width:100%" /></label>
       </div>
+      <div class="prensa-acoes">
+        <button id="btn-prensa" class="btn btn-sky" onclick="acionarPrensa()" disabled title="Leva o cabeçote ao Home e nivela todos os pinos com a prensa. Abortar interrompe: a chapa sobe e o carro volta ao Home.">⤓ Resetar pinos (prensa)</button>
+        <button class="btn" onclick="reconectarPrensa()" title="Reabre a USB do Arduino da prensa (reinicia o Arduino).">Reconectar prensa</button>
+      </div>
+      <div id="prensa-status" style="font-size:11px;color:var(--muted);margin-top:4px">Prensa: aguardando conexão…</div>
 
     </div>
     </div>
@@ -6570,6 +6947,46 @@ async function acaoUGS(tipo) {
   atualizarStatus();
 }
 
+let prensaPedidoEmCurso = false;
+let prensaPorta = '';
+async function acionarPrensa() {
+  if (prensaPedidoEmCurso) return;
+  if (!confirm('Nivelar todos os pinos com a prensa? O cabeçote vai para o Home e a imagem atual será desfeita.')) return;
+  prensaPedidoEmCurso = true;
+  try {
+    const resp = await apiPost('prensa_iniciar');
+    if (!resp.ok) alert(resp.erro || 'Prensa não iniciada.');
+  } catch(e) { alert('Falha de comunicação ao acionar a prensa.'); }
+  finally { prensaPedidoEmCurso = false; atualizarStatus(); }
+}
+async function reconectarPrensa() {
+  const resp = await apiPost('prensa_conectar', { porta: prensaPorta });
+  if (!resp.ok) alert(resp.erro || 'Prensa não conectada.');
+  atualizarStatus();
+}
+function renderPrensa(st) {
+  const p = st.prensa, caixa = document.getElementById('prensa-status'), botao = document.getElementById('btn-prensa');
+  if (!caixa || !botao) return;
+  if (!p) { caixa.textContent = 'Prensa: não configurada.'; botao.disabled = true; return; }
+  prensaPorta = p.porta || prensaPorta;
+  const porta = p.simulada ? 'simulada' : (p.porta || '—');
+  let texto;
+  if (p.em_ciclo) {
+    const ciclo = p.total ? ` · ciclo ${p.ciclo} de ${p.total}` : '';
+    texto = `Prensa (${porta}): ${p.fase === 'abortando' ? 'abortando' : 'em ciclo'}${ciclo}${p.etapa ? ' · ' + p.etapa : ''}${p.tempo_s != null ? ' · ' + Math.round(p.tempo_s) + ' s' : ''}`;
+  } else if (st.reserva && st.reserva.operacao === 'prensa') {
+    texto = `Prensa (${porta}): ${p.etapa || 'preparando'}…`;
+  } else if (!p.conectada) {
+    texto = `Prensa (${porta}): desconectada${p.erro ? ' — ' + p.erro : ''}`;
+  } else {
+    const nomes = {concluido: 'último ciclo concluído', abortado: 'último ciclo abortado', falha: 'último ciclo com falha'};
+    texto = `Prensa (${porta}): pronta${p.resultado ? ' · ' + nomes[p.resultado] : ''}${p.erro ? ' — ' + p.erro : ''}`;
+  }
+  caixa.textContent = texto;
+  caixa.style.color = p.erro ? '#fbbf24' : 'var(--muted)';
+  botao.disabled = !p.conectada || !p.pronta || p.em_ciclo || !!(st.reserva && st.reserva.operacao);
+}
+
 let homePedidoEmCurso = false;
 async function homeAutomatico() {
   if (homePedidoEmCurso) return;
@@ -7029,6 +7446,7 @@ async function atualizarStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     renderDiagnostico(st);
+    renderPrensa(st);
     const posicaoValida = st.posicao_valida === true && Array.isArray(st.wpos)
       && st.wpos.slice(0,2).length === 2 && st.wpos.slice(0,2).every(Number.isFinite);
     const textoXY = i => posicaoValida ? st.wpos[i].toFixed(3)+' mm' :
@@ -7115,6 +7533,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 # ==============================================================================
 
 _grbl_global = None
+_prensa_global = None  # ControladorPrensa (Arduino da prensa de reset)
 # Adaptadores legados para a API, telemetria e testes: centralizar MUTACOES
 # em RepositorioProjetoStudio, sem mudar o formato HTTP nem o HTML atual.
 _matriz_atual = None
@@ -7457,6 +7876,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "diagnostico_fisico_disponivel": bool(_grbl_global.conexao_real
                     and not _grbl_global.modo_simulacao and not SIMULADO
                     and _grbl_global.ser and getattr(_grbl_global.ser, "is_open", False)),
+                "prensa": _prensa_global.estado() if _prensa_global is not None else None,
                 "logs": list(ESTADO_ESTUDIO["logs"])[:35],  # mais recentes primeiro
             })
             return
@@ -7511,7 +7931,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._executar_acao_com_erros(acao, dados)
         # Serializa acoes manuais/mutacoes e reserva a maquina ate a sua conclusao.
         # Hold, resume, abort e iniciar_job nao podem depender dessa reserva.
-        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy") or (
+        simultanea = acao in ("testar_trajetoria_xy", "iniciar_job", "iniciar_home_xy", "home_automatico", "diagnostico_fisico_xy",
+                              "prensa_iniciar", "prensa_conectar") or (
             acao == "ugs_cmd" and dados.get("cmd") in ("hold", "resume", "abort", "soft_reset")
         ) or (
             acao == "terminal_cmd" and str(dados.get("cmd", "")).strip().upper() in ("!", "~", "RESET", "CTRL+X", "CTRL-X", "0X18")
@@ -7622,6 +8043,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                                "modo_z": obter_estado_modo_z()})
             return
 
+        if acao == "prensa_iniciar":
+            ok, mensagem = iniciar_prensa_em_background(_grbl_global, _prensa_global)
+            self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
+            return
+
+        if acao == "prensa_conectar":
+            if _prensa_global is None or _prensa_global.estado()["em_ciclo"] or _tipo_operacao == "prensa":
+                self._enviar_json({"ok": False, "erro": "Prensa em ciclo; aguarde ou aborte antes de reconectar."}, 409)
+                return
+            porta = str(dados.get("porta") or PORTA_PRENSA).strip()
+            ok = _prensa_global.conectar(porta, porta_grbl=_grbl_global.porta_atual)
+            if porta.upper() != "SIMULADO":
+                _grbl_global.portas_reservadas = {porta}
+            estado = _prensa_global.estado()
+            self._enviar_json({"ok": ok, "prensa": estado, "erro": None if ok else estado["erro"]}, 200 if ok else 409)
+            return
+
         if acao == "jog":
             dx = float(dados.get("dx", 0.0))
             dy = float(dados.get("dy", 0.0))
@@ -7665,6 +8103,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._enviar_json({"ok": ok, "mensagem": mensagem, "erro": None if ok else mensagem}, 200 if ok else 409)
                 return
             elif cmd in ("abort", "soft_reset"):
+                if _prensa_global is not None:
+                    _prensa_global.abortar()  # sobe a chapa e leva o carro da prensa ao Home
                 ok_parada = _grbl_global.parar_grbl()
                 mensagem = ("Hold + Ctrl+X enviados ao GRBL. Confirme parada fisica; Home apenas para plotagem."
                             if ok_parada else
@@ -7903,11 +8343,12 @@ def iniciar_conexao_grbl_background(grbl, porta, baud, procurar_alternativas=Fal
 
 
 def main():
-    global _grbl_global, SIMULADO
+    global _grbl_global, _prensa_global, SIMULADO
 
     parser = argparse.ArgumentParser(description="Smart Matrix Studio V46 (G-code XY + Z GPIO)")
     parser.add_argument("--simulado", action="store_true", help="Forca operacao em modo simulado")
     parser.add_argument("--porta", type=str, default=None, help="Porta serial do GRBL")
+    parser.add_argument("--porta-prensa", type=str, default=PORTA_PRENSA, help="Porta serial do Arduino da prensa")
     parser.add_argument("--http-port", type=int, default=0, help="Porta HTTP fixa (0 = automatica)")
     args, _ = parser.parse_known_args()
     # Outras portas so sao tentadas se nenhuma foi definida (--porta ou
@@ -7918,6 +8359,9 @@ def main():
     if args.simulado:
         SIMULADO = True
     _grbl_global = ControladorGRBL()
+    _prensa_global = ControladorPrensa()
+    if not SIMULADO:
+        _grbl_global.portas_reservadas = {args.porta_prensa}
     # Padrao seguro: Z permanece desarmado inclusive com GRBL fisico conectado.
     # GPIOs Z sao preparados sob demanda.
     bloquear_z_fisico("Inicializacao: Z fisico desativado por padrao")
@@ -7944,6 +8388,11 @@ def main():
         # Socket HTTP ja esta aberto; a reserva impede comandos de movimento
         # enquanto a conexao inicial aguarda banner/status.
         iniciar_conexao_grbl_background(_grbl_global, "SIMULADO" if SIMULADO else args.porta, BAUD, procurar_portas)
+        porta_prensa = "SIMULADO" if SIMULADO else args.porta_prensa
+        # Conexao independente do GRBL; nao reserva a maquina.
+        threading.Thread(target=_prensa_global.conectar, args=(porta_prensa,),
+                         kwargs={"porta_grbl": None if SIMULADO else args.porta},
+                         name="conexao-prensa", daemon=True).start()
     except Exception as exc:
         registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
     threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()
@@ -7965,6 +8414,9 @@ def main():
         sistema_ativo.clear()
         try:
             desligar_z_no_encerramento()
+            if _prensa_global is not None:
+                # Encerrar durante o ciclo: o firmware sobe a chapa e volta ao Home.
+                _prensa_global.encerrar()
         finally:
             _grbl_global.parar_grbl()
             servidor.server_close()
