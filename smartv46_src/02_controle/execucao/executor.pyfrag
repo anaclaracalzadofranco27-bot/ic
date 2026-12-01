@@ -278,6 +278,10 @@ class MotorExecucaoGCode:
         finally:
             # Libera os GPIOs tanto no sucesso quanto na falha, sem exigir
             # que o operador altere um modo manual entre trabalhos.
+            if _job_progresso.get("concluido"):
+                # Pausar depois do ultimo bloco nao tem o que pausar: libera o
+                # Hold do GRBL (fila vazia) antes de liberar a reserva.
+                grbl.liberar_hold_apos_operacao("job")
             if (MODO_Z_FISICO_HABILITADO or reles_z) and not bloquear_z_fisico("Operacao encerrada"):
                 _job_progresso["concluido"] = False
                 _job_progresso["erro"] = MSG_FALHA_DESLIGAR_Z

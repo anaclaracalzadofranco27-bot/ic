@@ -357,7 +357,54 @@
 
         epoch = self._serial_epoch
         inicio = time.monotonic()
-        for tentativa in range(MAX_REVALIDACOES_XY + 1):
+        with self._write_lock:
+            self._movimento_xy_ativo = True
+        retorno_normal = False
+        try:
+            resultado = self._enviar_e_monitorar_xy(x_mm, y_mm, vel, timeout, relativo, epoch, inicio)
+            retorno_normal = True
+            return resultado
+        finally:
+            self._encerrar_movimento_xy(retorno_normal)
+
+    def _encerrar_movimento_xy(self, retorno_normal):
+        """Fim de G1 manual: um Pausar que chegou sem movimento a pausar
+        (G1 ja concluido, ou antes do envio) deixaria o GRBL em Hold sem
+        operacao para retomar. Em todo retorno normal a fila do GRBL esta
+        vazia (chegada em Idle, recusa antes/no envio ou parada com reset),
+        entao '~' apenas devolve o GRBL a Idle, sem movimento."""
+        with self._write_lock:
+            # Depois disto, Pausar em manual_xy e recusado (controlar_pausa).
+            self._movimento_xy_ativo = False
+        if retorno_normal:
+            self.liberar_hold_apos_operacao("manual_xy")
+
+    def liberar_hold_apos_operacao(self, tipo):
+        """Chamado so quando a operacao terminou com a fila do GRBL vazia.
+        Se um Pausar chegou sem movimento a pausar, envia '~' para o GRBL
+        sair de Hold (sem movimento) antes de a reserva ser liberada."""
+        global _job_pausado
+        retomar = False
+        with self._write_lock:
+            with _job_lock:
+                if (_tipo_operacao == tipo and _job_pausado
+                        and not operacao_cancelada() and not _paradas_em_curso):
+                    _job_pausado = False
+                    self._pausa_xy = self._pausa_xy.retomar(time.monotonic())
+                    retomar = True
+            if retomar and self.ser:
+                try:
+                    self.ser.write(b"~")
+                except Exception as exc:
+                    registrar_log(f"Nao foi possivel liberar Hold apos a operacao: {exc}", "erro")
+                    return False
+        if retomar:
+            registrar_terminal("RT", "Operacao ja concluida: Hold liberado com '~', sem movimento.", "aviso")
+        return retomar
+
+    def _enviar_e_monitorar_xy(self, x_mm, y_mm, vel, timeout, relativo, epoch, inicio):
+        tentativa = 0
+        while True:
             plano, erro = self._preparar_movimento_xy(x_mm, y_mm, vel, timeout, relativo, epoch, inicio)
             if erro is not None:
                 return erro
@@ -366,7 +413,11 @@
                                            leitura_xy=leitura)
             if ok:
                 return self._monitorar_movimento_xy(comando, alvo_x, alvo_y, prazo, epoch, inicio)
-            if isinstance(resp, ComandoXYRevalidar) and tentativa < MAX_REVALIDACOES_XY:
+            if isinstance(resp, ComandoXYRevalidar) and (_job_pausado or tentativa < MAX_REVALIDACOES_XY):
+                # Pausa antes do envio: a preparacao aguarda a retomada e
+                # relê a posicao; pausas repetidas nao esgotam as tentativas.
+                if not _job_pausado:
+                    tentativa += 1
                 continue
             if isinstance(resp, ComandoXYNaoEnviado):
                 return False, "movimento nao enviado", str(resp)

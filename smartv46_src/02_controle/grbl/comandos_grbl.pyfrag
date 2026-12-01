@@ -93,6 +93,12 @@
                         return False, "Operacao interrompida; retomada bloqueada."
                     if not pausar and not _job_pausado:
                         return False, "Operacao nao esta pausada."
+                    if pausar and tipo == "job" and _job_progresso.get("concluido"):
+                        return False, "Plotagem ja concluida; nada a pausar."
+                    if pausar and tipo == "manual_xy" and not self._movimento_xy_ativo:
+                        # Sem G1 em andamento, '!' deixaria o GRBL em Hold sem
+                        # operacao para retomar (mesma trava de _encerrar_movimento_xy).
+                        return False, "Nenhum movimento XY em andamento para pausar."
                     if pausar and _job_pausado:
                         return True, "Pausa ja solicitada."
                     if self._pausa_xy.geracao != geracao:
@@ -119,6 +125,64 @@
             self.parar_grbl()
             return False, f"Falha de pausa/retomada: {exc}; confira parada fisica."
 
+    def _tempo_frenagem_s(self, leitura):
+        """Tempo para desacelerar ate parar: v/a com margem, limitado a
+        ESPERA_FRENAGEM_MAX_S. Usa o F do ultimo report e min($120,$121);
+        sem aceleracao conhecida, espera o maximo."""
+        raw = leitura.ultimo_status_raw or ""
+        parado = leitura.estado in ("IDLE", "ALARM", "SLEEP", "DOOR", "CHECK") or raw.startswith("<Hold:0")
+        if leitura.recente() and parado and self._comando_pendente is None:
+            return 0.0
+        m_feed = re.search(r"\|FS?:([0-9.]+)", raw)
+        feed = float(m_feed.group(1)) if m_feed and leitura.recente() else 0.0
+        if not math.isfinite(feed) or feed <= 0:
+            feed = max(FEED_RATE, HOME_AUTO_FEED)
+        try:
+            acel = min(float(self.config_eeprom[k]) for k in ("$120", "$121"))
+        except (KeyError, TypeError, ValueError):
+            return ESPERA_FRENAGEM_MAX_S
+        if not math.isfinite(acel) or acel <= 0:
+            return ESPERA_FRENAGEM_MAX_S
+        return min(ESPERA_FRENAGEM_MAX_S, (feed/60.0)/acel*1.25 + 0.1)
+
+    def _frear_antes_do_reset(self):
+        """Envia '!' e aguarda a desaceleracao estimada, sem o lock de
+        leitura. Um segundo Abortar durante a frenagem espera esta terminar
+        (o reset do primeiro cobre os dois); nao ha frenagem se um reset ja
+        foi escrito e aguarda banner.
+        Retorna None (nenhum '!' enviado aqui), "enviado" ou o texto da falha
+        de escrita do '!'; parar_grbl so repete o '!' quando retorna None."""
+        leitura = self.capturar_posicao()
+        with self._write_lock:
+            if self._frenagem_em_curso:
+                aguardar_outra = True
+            else:
+                aguardar_outra = False
+                reset_pendente = (self._aguarda_banner and self._ultimo_reset_ts is not None
+                                  and time.perf_counter()-self._ultimo_reset_ts < JANELA_RESET_DUPLICADO_S)
+                espera = 0.0 if (reset_pendente or not self.ser) else self._tempo_frenagem_s(leitura)
+                if espera <= 0:
+                    return None
+                try:
+                    enviados = self.ser.write(b"!")
+                    if enviados is not None and enviados != 1:
+                        return "escrita parcial"
+                except Exception as exc:
+                    return str(exc) or "falha ao enviar Feed Hold"
+                self._frenagem_em_curso = True
+                self._frenagem_concluida.clear()
+        if aguardar_outra:
+            self._frenagem_concluida.wait(ESPERA_FRENAGEM_MAX_S + 0.5)
+            return None
+        registrar_terminal("RT", f"Abortar: Feed Hold (!) e espera de {espera:.2f} s para desacelerar antes do Ctrl+X.", "aviso")
+        try:
+            time.sleep(espera)
+        finally:
+            with self._write_lock:
+                self._frenagem_em_curso = False
+                self._frenagem_concluida.set()
+        return "enviado"
+
     def parar_grbl(self):
         """Sinaliza cancelamento antes da escrita, sem esperar lock de leitura.
 
@@ -127,8 +191,13 @@
         """
         iniciar_solicitacao_parada()
         try:
+            # Frenagem antes do reset: '!' desacelera e so depois Ctrl+X.
+            # Evita parada seca, perda de passos e ALARM:3.
+            hold = self._frear_antes_do_reset()
             self.invalidar_home_xy("Abortar/Reset GRBL por comando em tempo real")
-            falhas = []
+            falhas = [] if hold in (None, "enviado") else [hold]
+            # '!' ja tentado na frenagem (com ou sem sucesso): so falta o reset.
+            dados_parada = (b"!", b"\x18") if hold is None else (b"\x18",)
             with self._write_lock:
                 # Diferencia reset apos report perdido de reset com ACK
                 # de linha incerto. Neste ultimo caso banner continua obrigatorio.
@@ -157,7 +226,7 @@
                     self._reset_sem_banner_permitido = sem_banner_anterior and not incerto
                     registrar_terminal("RT", "Abortar repetido: reset anterior ainda sem banner; Ctrl+X nao reenviado.", "aviso")
                 else:
-                    for dado in (b"!", b"\x18"):
+                    for dado in dados_parada:
                         try:
                             enviados = porta.write(dado)
                             if enviados is not None and enviados != len(dado):

@@ -179,6 +179,7 @@ TIMEOUT_STATUS_XY_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo apos envio de consulta 
 TIMEOUT_STATUS_HOME_MOV_S = PRAZO_RESPOSTA_GRBL_S  # prazo de resposta no Home; sem novo Jog enquanto aguarda
 JANELA_STATUS_ATRASADO_S = 0.25
 JANELA_RESET_DUPLICADO_S = 1.0  # Abortar repetido antes do banner nao reenvia Ctrl+X
+ESPERA_FRENAGEM_MAX_S = 2.0  # Abortar: espera maxima de desaceleracao entre '!' e Ctrl+X
 JANELA_DRENAGEM_BANNER_S = 0.25  # descarta banner/ACK atrasado logo apos um banner
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
