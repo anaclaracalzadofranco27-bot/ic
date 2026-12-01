@@ -586,14 +586,26 @@ def main():
         registrar_log(f"Nao foi possivel iniciar conexao GRBL: {exc}", "erro")
     threading.Thread(target=abrir_navegador, name="abrir-interface", daemon=True).start()
 
+    def encerrar_por_sinal(signum, _frame):
+        # kill/systemd (SIGTERM) e fechamento do terminal (SIGHUP) passam pelo
+        # mesmo encerramento do Ctrl+C, que desliga Z e para o GRBL.
+        raise KeyboardInterrupt(f"sinal {signum}")
+
+    for nome_sinal in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, nome_sinal):
+            signal.signal(getattr(signal, nome_sinal), encerrar_por_sinal)
+
     try:
         servidor.serve_forever()
     except KeyboardInterrupt:
         registrar_log("Encerrando Smart Matrix Studio...")
     finally:
         sistema_ativo.clear()
-        _grbl_global.parar_grbl()
-        servidor.server_close()
+        try:
+            desligar_z_no_encerramento()
+        finally:
+            _grbl_global.parar_grbl()
+            servidor.server_close()
 
 
 if __name__ == "__main__":

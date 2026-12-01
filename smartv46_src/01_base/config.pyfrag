@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import socketserver
 import subprocess
@@ -57,6 +58,7 @@ PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM1")
 BAUD = 115200
 FEED_RATE = 900.0
 FEED_MAX_MM_MIN = 20000.0
+FEED_MIN_GCODE_MM_MIN = 1.0  # menor F aceito em G-code importado
 
 # Prazo de tolerancia a atraso de resposta, nao intervalo entre consultas.
 # Chaves, alarmes e Abortar continuam tratados assim que detectados.
@@ -179,6 +181,7 @@ JANELA_STATUS_ATRASADO_S = 0.25
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
 JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
+DETALHE_DIAGNOSTICO_XY = "diagnostico fisico XY"  # reserva que aceita Pausar como Jog Cancel
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.

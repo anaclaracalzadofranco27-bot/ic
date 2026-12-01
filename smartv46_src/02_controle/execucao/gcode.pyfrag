@@ -66,8 +66,10 @@ def analisar_gcode_hibrido(texto):
                 if not math.isfinite(numero_float):
                     raise ValueError(f"Linha {indice}: valor nao finito.")
                 parametros[eixo] = numero_float
-            if "F" in parametros and not (0 < parametros["F"] <= FEED_MAX_MM_MIN):
-                raise ValueError(f"Linha {indice}: Feed deve estar em (0,{FEED_MAX_MM_MIN:g}] mm/min.")
+            # Minimo de 1 mm/min: feeds menores eram aceitos aqui e recusados
+            # apos o arredondamento do G1, interrompendo o job no meio.
+            if "F" in parametros and not (FEED_MIN_GCODE_MM_MIN <= parametros["F"] <= FEED_MAX_MM_MIN):
+                raise ValueError(f"Linha {indice}: Feed deve estar entre {FEED_MIN_GCODE_MM_MIN:g} e {FEED_MAX_MM_MIN:g} mm/min.")
             if "X" not in parametros and "Y" not in parametros:
                 raise ValueError(f"Linha {indice}: movimento sem X/Y.")
             bloco.update(tipo="xy", x=parametros.get("X"),
