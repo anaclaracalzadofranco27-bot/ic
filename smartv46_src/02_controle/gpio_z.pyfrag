@@ -244,9 +244,9 @@ def teste_xy_em_reposo_confirmado(grbl):
 
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
     timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
-    if _tipo_operacao == "job":
-        # Mesmo prazo total para teste XY e plotagem; nunca espera 60 s
-        # antes de renovar a primeira consulta perdida.
+    if _tipo_operacao == "job" or (_tipo_operacao == "manual_xy" and grbl._serial_sincronizada):
+        # Mesmo prazo total para teste XY, plotagem e movimento manual;
+        # nunca espera 60 s antes de renovar a primeira consulta perdida.
         return grbl.consultar_status_xy_job(timeout)
     status = ""
     for i in range(tentativas):
