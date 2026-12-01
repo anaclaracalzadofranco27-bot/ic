@@ -178,6 +178,7 @@ JANELA_STATUS_ATRASADO_S = 0.25
 # Janela de tentativa, nao prazo de cancelamento do Home.
 JANELA_TENTATIVA_STATUS_HOME_S = 0.50
 JANELA_TENTATIVA_STATUS_Z_S = 0.50
+JANELA_TENTATIVA_STATUS_XY_S = 0.50  # janela por consulta; prazo total permanece separado
 TIMEOUT_BOOT_GRBL_S = PRAZO_RESPOSTA_GRBL_S
 # Apenas janela passiva inicial, antes de sondar uma placa ja ligada.
 # Nao e timeout de movimento nem limite para receber respostas GRBL.
@@ -772,23 +773,10 @@ def teste_xy_em_reposo_confirmado(grbl):
 
 def ler_status_com_retentativa(grbl, tentativas=3, timeout=None):
     timeout = TIMEOUT_STATUS_PARADO_S if timeout is None else timeout
-    if teste_xy_em_reposo_confirmado(grbl):
-        epoch = grbl._serial_epoch
-        while not operacao_cancelada():
-            with grbl.lock:
-                if epoch != grbl._serial_epoch or not teste_xy_em_reposo_confirmado(grbl):
-                    return ""
-                # Janela de leitura, nao prazo total. Report pendente e
-                # drenado antes de outro '?' e somente report fresco vale.
-                status = grbl._ler_status_nolock(
-                    TIMEOUT_STATUS_PARADO_S, diagnostico_parado=True)
-            if status:
-                return status
-            if not teste_xy_em_reposo_confirmado(grbl):
-                return ""
-            registrar_log("Teste XY em repouso: aguardando status GRBL; nenhum novo movimento. Use Abortar para cancelar.", "aviso")
-            abortar_job_evento.wait(0.05)
-        return ""
+    if _tipo_operacao == "job":
+        # Mesmo prazo total para teste XY e plotagem; nunca espera 60 s
+        # antes de renovar a primeira consulta perdida.
+        return grbl.consultar_status_xy_job(timeout)
     status = ""
     for i in range(tentativas):
         status = grbl.ler_status_grbl(timeout=timeout)
@@ -805,6 +793,9 @@ def consultar_status_para_z(grbl):
     """
     if _tipo_operacao in (None, "manual"):
         return consultar_repouso_z_manual(grbl)
+    if _tipo_operacao == "job":
+        status = grbl.consultar_status_xy_job(TIMEOUT_STATUS_PARADO_S)
+        return status, grbl.capturar_posicao()
     with grbl.lock:
         if grbl.capturar_posicao().ultimo_status_raw.startswith("<Idle|") and grbl._comando_pendente is None:
             # Se a leitura anterior expirou, atualiza com XY parado,
@@ -2464,7 +2455,7 @@ class ControladorGRBL:
         with self.lock:
             return self._renovar_consulta_status_nolock(epoch, prazo)
 
-    def _renovar_consulta_status_nolock(self, epoch, prazo):
+    def _renovar_consulta_status_nolock(self, epoch, prazo, *, permitir_pausa=False):
         """Chamador ja possui self.lock; nunca tenta adquiri-la novamente.
         Preserva fragmentos e entrega contatos/estados inseguros.
         """
@@ -2472,7 +2463,7 @@ class ControladorGRBL:
             def valido():
                 return (self.ser and self._serial_sincronizada
                         and epoch == self._serial_epoch and not operacao_cancelada()
-                        and not _job_pausado and not _paradas_em_curso
+                        and (permitir_pausa or not _job_pausado) and not _paradas_em_curso
                         and self._comando_pendente is None and time.monotonic() < prazo)
             if not valido() or not self._status_pendente:
                 return ""
@@ -2491,6 +2482,54 @@ class ControladorGRBL:
         except Exception as exc:
             self._falha_protocolo_nolock("Falha recuperando status Home/Z: " + str(exc), epoch)
             return ""
+
+    def consultar_status_xy_job(self, timeout=None, *, epoch=None):
+        """Uma espera total, varias janelas de telemetria; nunca repete G1.
+        O chamador ainda valida Home, envelope, destino e pausa.
+        """
+        timeout = TIMEOUT_STATUS_XY_MOV_S if timeout is None else timeout
+        prazo = time.monotonic()+timeout
+        with self.lock:
+            epoch = self._serial_epoch if epoch is None else epoch
+            recuperando = self._status_pendente
+            idle_confirmado = False
+            avisou = False
+            while time.monotonic() < prazo:
+                if (not self.ser or not self._serial_sincronizada
+                        or epoch != self._serial_epoch or operacao_cancelada()
+                        or _paradas_em_curso or self._comando_pendente is not None):
+                    return ""
+                if self._status_pendente:
+                    recuperando = True
+                    antigo = self._renovar_consulta_status_nolock(epoch,prazo,permitir_pausa=True)
+                    if antigo.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(antigo) for p in "XY"):
+                        return antigo
+                janela = min(JANELA_TENTATIVA_STATUS_XY_S, prazo-time.monotonic())
+                if janela <= 0:
+                    break
+                status = self._ler_status_nolock(janela, prazo_apos_envio=True,
+                                                prazo_absoluto=prazo)
+                if epoch != self._serial_epoch or not self._serial_sincronizada or operacao_cancelada():
+                    return ""
+                if status.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep")) or any(p in pinos_ativos(status) for p in "XY"):
+                    return status
+                leitura = self.capturar_posicao()
+                if (status and leitura.ultimo_status_raw == status and leitura.sessao == epoch
+                        and leitura.recente() and (leitura.mpos_valido or leitura.wpos_valido)
+                        and not self._status_pendente):
+                    # Uma resposta antiga pode chegar apos renovar '?'. Idle
+                    # recuperado requer segunda amostra antes de liberar XY/Z.
+                    if leitura.estado != "IDLE" or not recuperando or idle_confirmado:
+                        return status
+                    idle_confirmado = True
+                    continue
+                recuperando = True
+                idle_confirmado = False
+                if not avisou:
+                    registrar_log("XY: recuperando telemetria do job sem repetir movimento.", "aviso")
+                    avisou = True
+                abortar_job_evento.wait(min(0.05,max(0.0,prazo-time.monotonic())))
+        return ""
 
     def _status_sem_resposta_nolock(self, epoch, resposta=""):
         if epoch == self._serial_epoch and self._serial_sincronizada:
@@ -3614,12 +3653,16 @@ class ControladorGRBL:
             tempo_ativo = agora-inicio_monitor-max(0.0, pausa.tempo_pausado(agora)-base_pausa)
             if not pausado and tempo_ativo > prazo:
                 return self._falha_movimento_xy("timeout", f"GRBL nao concluiu {comando}")
-            st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
+            if _tipo_operacao == "job":
+                restante = TIMEOUT_STATUS_XY_MOV_S if pausado else min(TIMEOUT_STATUS_XY_MOV_S,max(0.0,prazo-tempo_ativo))
+                st = self.consultar_status_xy_job(restante,epoch=epoch)
+            else:
+                st = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
             if operacao_cancelada():
                 break
             if not self._sessao_xy_valida(epoch):
                 return self._falha_movimento_xy("sessao alterada", "Sessao serial mudou durante movimento; confira a parada fisica e restabeleca a comunicacao.")
-            if (not st and not pausado and not _job_pausado
+            if (_tipo_operacao != "job" and not st and not pausado and not _job_pausado
                     and self._sessao_xy_valida(epoch) and not operacao_cancelada()):
                 st = self.recuperar_status_movimento_xy(epoch)
                 if operacao_cancelada():
@@ -3629,7 +3672,8 @@ class ControladorGRBL:
             if not st:
                 return self._falha_movimento_xy("sem status", f"Status ausente durante movimento para X{alvo_x:.3f} Y{alvo_y:.3f}; parada solicitada. Confira a parada fisica e a comunicacao GRBL antes de tentar novamente.")
             leitura = self.capturar_posicao()
-            if any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD"):
+            if (st.startswith(("ALARM:", "<Alarm", "<Door", "<Sleep"))
+                    or any(p in pinos_ativos(st) for p in "XY") or leitura.estado not in ("IDLE", "RUN", "HOLD")):
                 return self._falha_movimento_xy("movimento interrompido", st)
             if (leitura.ultimo_status_raw != st or leitura.sessao != epoch
                     or not self.posicao_trabalho_confirmada(leitura)):
