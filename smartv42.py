@@ -2688,7 +2688,7 @@ class ControladorGRBL:
         finally:
             finalizar_solicitacao_parada()
 
-    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None):
+    def enviar_comando(self, comando, timeout=None, logar=True, *, leitura_xy=None, home_epoch=None, leitura_home=None, contato_home=None, jog_manual=False):
         def falha(msg, tipo=ComandoXYFalhaProtocolo):
             return False, tipo(msg) if leitura_xy is not None else msg
 
@@ -2762,7 +2762,9 @@ class ControladorGRBL:
                         if home_epoch is not None and (home_epoch != self._serial_epoch or _job_pausado):
                             return falha("Sessao do Home alterada ou operacao interrompida.")
                         if leitura_home is not None and (leitura_home is not self.capturar_posicao()
-                                or leitura_home.sessao != epoch or not leitura_home.mpos_valido or not leitura_home.recente()):
+                                or leitura_home.sessao != epoch or not leitura_home.recente()
+                                or not (leitura_home.mpos_valido or (jog_manual and leitura_home.wpos_valido))
+                                or (jog_manual and (leitura_home.estado != "IDLE" or any(p in leitura_home.pinos_pn for p in "XY")))):
                             return falha("Leitura inicial do Home mudou antes do Jog.")
                         if self._comando_pendente is not None:
                             return falha("Ja existe comando serial pendente.")
@@ -2849,7 +2851,7 @@ class ControladorGRBL:
                                 return falha(linha)
                         if jog_home:
                             estado_report, mp, wp, wc = self._interpretar_report_grbl(linha)
-                            if estado_report not in ("IDLE", "JOG") or mp is None:
+                            if estado_report not in ("IDLE", "JOG") or (mp is None and not (jog_manual and wp is not None)):
                                 raise RuntimeError("Report invalido/incompativel durante ACK de Home: " + linha)
                             if contato_home is not None:
                                 contato_home(linha)
@@ -2963,37 +2965,57 @@ class ControladorGRBL:
                 raise RuntimeError("Z em acionamento; teste bloqueado.")
             if diagnostico:
                 self.invalidar_home_xy("Diagnostico fisico XY; Home necessario apenas para plotagem.")
-            with self.lock:
-                status = self._status_parado_nolock()
-            leitura = self.capturar_posicao()
-            if (not status or leitura.estado != "IDLE" or not leitura.mpos_valido
-                    or not leitura.recente() or leitura.ultimo_status_raw != status
-                    or any(p in leitura.pinos_pn for p in "XY")):
-                raise RuntimeError("Exige Idle, MPos atual e chaves XY livres.")
+            def consultar_repouso():
+                # Consulta apenas; nunca repete um comando de movimento.
+                with self.lock:
+                    status = self._status_parado_nolock()
+                    if (not status and not diagnostico and not operacao_cancelada()
+                            and self._serial_sincronizada):
+                        registrar_log("Jog manual: aguardando nova leitura GRBL.", "aviso")
+                        status = self._status_parado_nolock()
+                leitura = self.capturar_posicao()
+                if not status or not leitura.recente() or leitura.ultimo_status_raw != status:
+                    raise RuntimeError("GRBL sem resposta atual; nenhum Jog enviado. Confira a comunicacao.")
+                if leitura.estado != "IDLE":
+                    raise RuntimeError("GRBL nao esta em Idle: " + status)
+                if any(p in leitura.pinos_pn for p in "XY"):
+                    raise RuntimeError("Fim de curso XY acionado: " + leitura.pinos_pn)
+                if diagnostico and not leitura.mpos_valido:
+                    raise RuntimeError("Diagnostico de calibracao exige MPos atual.")
+                if not (leitura.mpos_valido or leitura.wpos_valido):
+                    raise RuntimeError("Report GRBL sem coordenadas utilizaveis.")
+                return status, leitura
+
+            status, leitura = consultar_repouso()
             epoch = self._serial_epoch
-            ok, detalhe, cfg = self.consultar_configuracoes_grbl(home_epoch=epoch)
-            if not ok or float(cfg.get("$13", "nan")) != 0:
-                raise RuntimeError("Nao foi possivel confirmar unidades em mm: " + str(detalhe))
+            cfg = self.config_eeprom
+            if diagnostico or not all(k in cfg for k in ("$13", "$100", "$101")):
+                ok, detalhe, cfg = self.consultar_configuracoes_grbl(home_epoch=epoch)
+                if not ok:
+                    raise RuntimeError("Nao foi possivel consultar configuracoes GRBL: " + str(detalhe))
+                status, leitura = consultar_repouso()
+            if float(cfg.get("$13", "nan")) != 0:
+                raise RuntimeError("Reports GRBL devem estar em mm ($13=0).")
             passos = [float(cfg.get(k, "nan")) for k in ("$100", "$101")]
             if any(not math.isfinite(v) or v <= 0 or v * max(abs(d) for d in delta) < 5 for v in passos):
                 raise RuntimeError("Resolucao de passos/mm insuficiente ou invalida.")
             tol = tuple(max(0.002, 1.5/v + 0.001) for v in passos)
-            status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True)
-            leitura = self.capturar_posicao()
-            if (not self._serial_sincronizada or epoch != self._serial_epoch or not status
-                    or leitura.sessao != epoch or not leitura.recente() or not leitura.mpos_valido
-                    or leitura.ultimo_status_raw != status or leitura.estado != "IDLE"
-                    or any(p in leitura.pinos_pn for p in "XY")
-                    or self._status_pendente or self._comando_pendente is not None
-                    or operacao_cancelada()):
-                raise RuntimeError("Posicao/estado inicial nao confirmado; nenhum Jog enviado.")
-            inicio = leitura.mpos[:2]
+            if (not self._serial_sincronizada or epoch != self._serial_epoch
+                    or leitura.sessao != epoch or self._status_pendente
+                    or self._comando_pendente is not None or operacao_cancelada()):
+                raise RuntimeError("Sessao ou estado alterado; nenhum Jog enviado.")
+            _, mp_inicial, wp_inicial, _ = self._interpretar_report_grbl(status)
+            usar_mpos = mp_inicial is not None
+            inicio = mp_inicial if usar_mpos else wp_inicial
+            if inicio is None or (diagnostico and not usar_mpos):
+                raise RuntimeError("Report sem coordenadas para medir deslocamento relativo.")
 
             def supervisionar(report):
-                estado, mp, _, _ = self._interpretar_report_grbl(report)
-                if estado not in ("IDLE", "JOG") or mp is None or any(p in pinos_ativos(report) for p in "XY"):
+                estado, mp, wp, _ = self._interpretar_report_grbl(report)
+                pos = mp if usar_mpos else wp
+                if estado not in ("IDLE", "JOG") or pos is None or any(p in pinos_ativos(report) for p in "XY"):
                     raise RuntimeError("Chave acionada ou estado inseguro: " + report)
-                atual = tuple(mp[i]-inicio[i] for i in (0,1))
+                atual = tuple(pos[i]-inicio[i] for i in (0,1))
                 if any(not min(0,delta[i])-tol[i] <= atual[i] <= max(0,delta[i])+tol[i] for i in (0,1)):
                     raise RuntimeError("Deslocamento reportado fora do trecho de diagnostico.")
                 return estado, atual
@@ -3002,20 +3024,28 @@ class ControladorGRBL:
             tentou = True
             ok, detalhe = self.enviar_comando(comando, timeout=HOME_TIMEOUT_ACK_JOG_S,
                                              home_epoch=epoch, leitura_home=leitura,
-                                             contato_home=supervisionar)
+                                             contato_home=supervisionar, jog_manual=not diagnostico)
             if not ok:
                 raise RuntimeError("Jog sem confirmacao: " + str(detalhe))
             prazo = time.monotonic() + self.estimar_timeout_xy(*delta, feed)
+            faltas = 0
             while time.monotonic() < prazo:
                 if operacao_cancelada() or epoch != self._serial_epoch or not self._serial_sincronizada:
                     raise RuntimeError("Diagnostico interrompido; confirme parada fisica.")
                 status = self.ler_status_grbl(timeout=TIMEOUT_STATUS_XY_MOV_S, prazo_apos_envio=True,
                                               prazo_absoluto=prazo)
                 leitura = self.capturar_posicao()
+                if (not status and not diagnostico and faltas == 0
+                        and self._serial_sincronizada and epoch == self._serial_epoch
+                        and not operacao_cancelada() and self._status_pendente):
+                    faltas += 1
+                    continue
                 if (not status or not self._serial_sincronizada or epoch != self._serial_epoch
-                        or leitura.sessao != epoch or not leitura.recente() or not leitura.mpos_valido
+                        or leitura.sessao != epoch or not leitura.recente()
+                        or not (leitura.mpos_valido if diagnostico else (leitura.mpos_valido or leitura.wpos_valido))
                         or leitura.ultimo_status_raw != status or operacao_cancelada()):
                     raise RuntimeError("Status perdido durante diagnostico.")
+                faltas = 0
                 estado, atual = supervisionar(status)
                 if estado == "IDLE":
                     if any(abs(atual[i]-delta[i]) > tol[i] for i in (0,1)):
@@ -3023,7 +3053,7 @@ class ControladorGRBL:
                     self._home_movimento_pendente = False
                     if diagnostico:
                         self.invalidar_home_xy("Diagnostico concluido; Home necessario apenas para plotagem.")
-                    registrar_log("Jog XY: deslocamento MPos " + str(atual), "info")
+                    registrar_log("Jog XY: deslocamento reportado " + str(atual), "info")
                     return True, "Jog concluido. Home necessario apenas para plotagem.", list(atual)
             raise RuntimeError("Prazo de diagnostico esgotado.")
         except Exception as exc:
