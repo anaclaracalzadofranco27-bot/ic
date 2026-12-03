@@ -11,7 +11,7 @@ python -m pip install numpy Pillow
 python smartv46.py --simulado
 ```
 
-O navegador abre a interface local; o terminal informa a URL. Para hardware real, configure as dependencias da bancada (pyserial, gpiozero e demais bibliotecas opcionais), portas e protecoes antes de iniciar. O arquivo utiliza /dev/ttyACM0 por padrao (prensa em /dev/ttyACM1) e permite --porta. O modelo ONNX e dependencias de IA sao opcionais e nao estao inclusos no repositorio.
+O navegador abre a interface local; o terminal informa a URL. Para hardware real, configure as dependencias da bancada (pyserial, gpiozero e demais bibliotecas opcionais), portas e protecoes antes de iniciar. O arquivo utiliza /dev/ttyACM0 por padrao (prensa em /dev/ttyUSB0) e permite --porta. O modelo ONNX e dependencias de IA sao opcionais e nao estao inclusos no repositorio.
 
 ## Diagnostico de simulacao
 
@@ -104,12 +104,12 @@ EstadoPosicaoGRBL e um registro imutavel por publicacao: MPos, WPos logico, WCO,
 
 A prensa e controlada por um Arduino Mega separado, com o firmware proprio ja gravado (9600 baud): `I` + Enter inicia o ciclo e qualquer caractere durante o ciclo aborta (a chapa sobe e o carro volta ao Home da prensa). Nao e necessario instalar a IDE do Arduino no Raspberry.
 
-- Porta padrao `/dev/ttyACM1` (GRBL em `/dev/ttyACM0`). Altere com `--porta-prensa` ou `SMART_MATRIX_PORTA_PRENSA`. O GRBL nunca abre a porta da prensa, e a prensa recusa a porta do GRBL.
+- Porta padrao `/dev/ttyUSB0` (GRBL em `/dev/ttyACM0`). Altere com `--porta-prensa` ou `SMART_MATRIX_PORTA_PRENSA`. O GRBL nunca abre a porta da prensa, e a prensa recusa a porta do GRBL.
 - Botao **Resetar pinos (prensa)** no Controle de plotagem, somente manual, com confirmacao. Exige Home valido: o cabecote vai primeiro para a origem (0,0) e so entao o ciclo comeca. Depois de Abortar, faca Home XY (ele termina na origem) e acione a prensa.
 - Durante o ciclo a maquina fica reservada (sem plotagem, Home, jog ou Z) e o programa so escuta o Arduino. A tela mostra ciclo, etapa e tempo.
 - Abortar interrompe a prensa. Prazo do ciclo: 5 minutos (`PRENSA_PRAZO_CICLO_S`); acima disso o abortar e enviado automaticamente.
 - Abrir ou fechar a USB do Mega o reinicia (relés desligados). Ao fechar o programa durante um ciclo, ele aborta e espera ate 20 s pelo recolhimento antes de fechar a porta.
-- Com dois Arduinos, `ttyACM0` e `ttyACM1` podem trocar depois de reiniciar o Raspberry. Se a porta da prensa responder como GRBL, o programa avisa e bloqueia o botao. Para nomes fixos, use os caminhos de `/dev/serial/by-id/`.
+- Os nomes das portas USB podem mudar depois de reiniciar o Raspberry ou trocar cabos. Se a porta da prensa responder como GRBL, o programa avisa e bloqueia o botao. Para nomes fixos, use os caminhos de `/dev/serial/by-id/`.
 
 ## Valores vigentes de prazos e Home
 

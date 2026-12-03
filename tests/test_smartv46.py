@@ -1786,7 +1786,7 @@ class SmartV46Tests(unittest.TestCase):
                          grbl.listar_portas_disponiveis().index('/dev/ttyACM1'))
         self.assertIn('<option value="/dev/ttyACM0" selected>', m.HTML_CONCEITUAL)
         self.assertIn('<option value="/dev/ttyACM1">', m.HTML_CONCEITUAL)
-        self.assertEqual((m.PORTA_GRBL, m.PORTA_PRENSA), ('/dev/ttyACM0', '/dev/ttyACM1'))
+        self.assertEqual((m.PORTA_GRBL, m.PORTA_PRENSA), ('/dev/ttyACM0', '/dev/ttyUSB0'))
 
     def test_codigo_legado_removido(self):
         import inspect

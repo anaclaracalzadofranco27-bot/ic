@@ -56,7 +56,7 @@ except ImportError:
 # =============================================================================
 PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
 # Prensa de reset dos pinos: Arduino Mega separado, firmware proprio a 9600.
-PORTA_PRENSA = os.environ.get("SMART_MATRIX_PORTA_PRENSA", "/dev/ttyACM1")
+PORTA_PRENSA = os.environ.get("SMART_MATRIX_PORTA_PRENSA", "/dev/ttyUSB0")
 BAUD_PRENSA = 9600
 PRENSA_ESPERA_INICIO_S = 4.0    # abrir a USB reinicia o Mega; espera "Sistema pronto"
 PRENSA_PRAZO_CICLO_S = 300.0    # ciclo completo; acima disso o abortar e enviado
