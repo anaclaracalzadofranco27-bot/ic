@@ -54,9 +54,9 @@ except ImportError:
 # =============================================================================
 # CONFIGURAÇÕES E CONSTANTES GLOBAIS (SINCRONIZADAS COM A FOTO / SMARTV13)
 # =============================================================================
-PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM1")
+PORTA_GRBL = os.environ.get("SMART_MATRIX_PORTA_GRBL", "/dev/ttyACM0")
 # Prensa de reset dos pinos: Arduino Mega separado, firmware proprio a 9600.
-PORTA_PRENSA = os.environ.get("SMART_MATRIX_PORTA_PRENSA", "/dev/ttyACM0")
+PORTA_PRENSA = os.environ.get("SMART_MATRIX_PORTA_PRENSA", "/dev/ttyACM1")
 BAUD_PRENSA = 9600
 PRENSA_ESPERA_INICIO_S = 4.0    # abrir a USB reinicia o Mega; espera "Sistema pronto"
 PRENSA_PRAZO_CICLO_S = 300.0    # ciclo completo; acima disso o abortar e enviado
@@ -2205,7 +2205,7 @@ class ControladorGRBL:
         self._modais_xy_epoch = None
 
     def listar_portas_disponiveis(self):
-        portas = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "SIMULADO"]
+        portas = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "SIMULADO"]
         if serial is not None and hasattr(serial, "tools"):
             try:
                 for p in serial.tools.list_ports.comports():
@@ -2264,7 +2264,7 @@ class ControladorGRBL:
                     return False
                 candidatas = [porta]
                 if procurar_alternativas:
-                    for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                    for p_alt in ("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
                         if p_alt not in candidatas and p_alt not in self.portas_reservadas and os.path.exists(p_alt):
                             candidatas.append(p_alt)
                 conectou_real = False
@@ -6629,8 +6629,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label for="sel-porta-grbl">Conexões USB</label>
         <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
         <select id="sel-porta-grbl">
-          <option value="/dev/ttyACM1" selected>GRBL: /dev/ttyACM1</option>
-          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM0" selected>GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
         </select>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
