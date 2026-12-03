@@ -1782,10 +1782,11 @@ class SmartV46Tests(unittest.TestCase):
     def test_porta_grbl_padrao_acm1_interface(self):
         grbl = m.ControladorGRBL()
         self.assertEqual(grbl.porta_atual, m.PORTA_GRBL)
-        self.assertEqual(grbl.listar_portas_disponiveis().index('/dev/ttyACM1')+1,
-                         grbl.listar_portas_disponiveis().index('/dev/ttyACM0'))
-        self.assertIn('<option value="/dev/ttyACM1" selected>', m.HTML_CONCEITUAL)
-        self.assertIn('<option value="/dev/ttyACM0">', m.HTML_CONCEITUAL)
+        self.assertEqual(grbl.listar_portas_disponiveis().index('/dev/ttyACM0')+1,
+                         grbl.listar_portas_disponiveis().index('/dev/ttyACM1'))
+        self.assertIn('<option value="/dev/ttyACM0" selected>', m.HTML_CONCEITUAL)
+        self.assertIn('<option value="/dev/ttyACM1">', m.HTML_CONCEITUAL)
+        self.assertEqual((m.PORTA_GRBL, m.PORTA_PRENSA), ('/dev/ttyACM0', '/dev/ttyACM1'))
 
     def test_codigo_legado_removido(self):
         import inspect

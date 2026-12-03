@@ -85,7 +85,7 @@ class ControladorGRBL:
         self._modais_xy_epoch = None
 
     def listar_portas_disponiveis(self):
-        portas = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "SIMULADO"]
+        portas = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "SIMULADO"]
         if serial is not None and hasattr(serial, "tools"):
             try:
                 for p in serial.tools.list_ports.comports():
@@ -144,7 +144,7 @@ class ControladorGRBL:
                     return False
                 candidatas = [porta]
                 if procurar_alternativas:
-                    for p_alt in ("/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
+                    for p_alt in ("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2", "/dev/ttyUSB0", "/dev/ttyUSB1"):
                         if p_alt not in candidatas and p_alt not in self.portas_reservadas and os.path.exists(p_alt):
                             candidatas.append(p_alt)
                 conectou_real = False
