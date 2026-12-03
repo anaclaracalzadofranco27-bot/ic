@@ -490,8 +490,8 @@ HTML_CONCEITUAL = r"""<!DOCTYPE html>
         <label for="sel-porta-grbl">Conexões USB</label>
         <span id="status-porta-pill" style="color:var(--muted);font-size:11px;">Aguardando status</span>
         <select id="sel-porta-grbl">
-          <option value="/dev/ttyACM1" selected>GRBL: /dev/ttyACM1</option>
-          <option value="/dev/ttyACM0">GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM0" selected>GRBL: /dev/ttyACM0</option>
+          <option value="/dev/ttyACM1">GRBL: /dev/ttyACM1</option>
           <option value="/dev/ttyUSB0">GRBL: /dev/ttyUSB0</option>
         </select>
         <button class="btn btn-sky" onclick="conectarPortas()" style="white-space:nowrap;">↻ Conectar</button>
