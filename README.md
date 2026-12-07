@@ -56,11 +56,6 @@ O gerador concatena os 21 fragmentos em ordem explicita (o executor vem apos a t
 
 Os fragmentos de metodos de ControladorGRBL continuam formando **uma unica classe**, na ordem explicita de tools/build_smartv46.py; nao sao arquivos importaveis separadamente. A divisao inicial preserva integralmente o codigo executavel (concatenacao identica byte a byte). Nao corrige ainda os problemas de comportamento apontados na auditoria. Os dois fragmentos de compatibilidade obsoletos foram retirados da versao ativa na etapa 5. O historico anterior continua disponivel no Git e em legacy_v42.
 
-## Atualizacao automatica pelo ChatGPT ou Codex
-
-Ao solicitar uma alteracao no projeto com o GitHub conectado, o assistente pode editar e publicar os fragmentos em smartv46_src/ diretamente na main. O bot GitHub Actions inicia automaticamente a cada push na main, reconstrui smartv46.py e smartv42.py, valida a sintaxe e executa os testes sem hardware. Se houver mudancas nos arquivos finais e todos os testes passarem, publica um commit automatico. Nao e necessario executar o gerador manualmente.
-
-Edicoes apenas no texto de uma conversa, sem commit no GitHub, nao acionam o bot. Caso uma verificacao falhe, o bot nao publica os arquivos gerados. Consulte a aba [Actions](https://github.com/anaclaracalzadofranco27-bot/ic/actions) para acompanhar o resultado; a execucao manual do workflow na main tambem permite resincronizar. Uma atualizacao no GitHub nao instala automaticamente o codigo na Raspberry Pi.
 
 ## Importar imagem em tons de cinza (sem IA)
 
